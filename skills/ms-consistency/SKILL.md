@@ -25,7 +25,7 @@ Read [report_contract.md](../../shared/references/report_contract.md), [writing_
 ## Procedure
 
 ### Step 1 — Deterministic Preflight Check
-1. Discover `draft.md` (or `*.template.md`), `SUPPLEMENTARY*.md`, `REFERENCES*.md`, `numbers.json`, `FIGURE_SPEC.md`, `COVER_LETTER.md`, `Source_Data_*`, and any local `verify_*.py`. Compute manuscript SHA-256 hashes.
+1. Discover `draft.md` (or `*.template.md`), `SUPPLEMENTARY*.md`, `REFERENCES*.md`, `numbers.json`, `FIGURE_SPEC.md`, `COVER_LETTER.md`, `Source_Data_*`, and any local `verify_*.py`. Generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`. If a sibling `*.template.md` exists alongside a build-rendered `.md`, audit the `*.template.md` source (noting any companion rendered `.md`).
 2. Run `report_tools.py preflight` with active venue hard caps (`--max-main-words`, `--max-abstract-words`, `--max-legend-words`, `--spelling`):
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
@@ -37,7 +37,7 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
 
 ### Step 2 — Full Semantic Cross-Document Audit
 Audit all 7 dimensions across Abstract ↔ Main Text ↔ Tables ↔ Figures/Placeholders/Legends ↔ Methods ↔ Supplement ↔ `numbers.json` ↔ References ↔ Cover Letter:
-1. **Internal Numerical Contradictions (`IC-*`):** Cross-check every shared `n`, percentage, effect size, CI, *P*-value, threshold, and denominator across sections and against `numbers.json` / `Source_Data_*`. Distinguish valid precision rounding (`84.2%` vs. `84.18%`) from genuine contradictions (`84.1%` vs. `84.2%`, mismatched `n`, broken subtraction arithmetic).
+1. **Internal Numerical Contradictions (Table rows `IC-01`, `IC-02`, ... linked from `[CON-*]` `numeric_contradiction` cards):** Cross-check every shared `n`, percentage, effect size, CI, *P*-value, threshold, and denominator across sections and against `numbers.json` / `Source_Data_*`. Distinguish valid precision rounding (`84.2%` vs. `84.18%`) from genuine contradictions (`84.1%` vs. `84.2%`, mismatched `n`, broken subtraction arithmetic).
 2. **Unit, Denominator & Provenance Lock:** Verify genomes vs. trios vs. clades vs. pairs are never conflated; verify statistical-metric wording (`OR` vs. relative risk); check for compound-subject provenance re-binding, actor-bound trailing scalar ambiguity, scope-anchor deletion, or rounded-equality overstatement (`writing_contract.md` §5).
 3. **Claim-Strength Calibration Across Sections:** Check whether the Title, Abstract, Discussion, or Cover Letter overstates a finding relative to the actual Results, controls, or CIs (e.g., association in Results upgraded to causation in Abstract).
 4. **Terminology & Acronym Consistency ("Banana Rule"):** Verify group names, model names, variable names, and abbreviations match Methods identically across all sections; verify non-universal acronyms are defined at first use in both Abstract and Main Text; flag leaked raw codebase/pipeline IDs (`Track-B`, `exp042`, column names).

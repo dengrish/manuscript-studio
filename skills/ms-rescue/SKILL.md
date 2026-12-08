@@ -24,7 +24,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) before sta
 ## Procedure
 
 ### Step 1 — Understand Current Manuscript State & Open Needs
-1. Read `draft.md`, `SUPPLEMENTARY*.md`, and (if present) skim `01_lit_novelty.md`, `03_prune_cut.md`, `04_analysis_audit.md`, and `09_peer_review.md` to understand the paper's *current* thesis, evidence gaps, and anticipated reviewer objections. Compute manuscript SHA-256 hashes.
+1. Read `draft.md`, `SUPPLEMENTARY*.md`, and (if present) skim `01_lit_novelty.md`, `03_prune_cut.md`, `04_analysis_audit.md`, `09_peer_review.md`, and `DEFERRED_BACKLOG.md` to understand the paper's *current* thesis, evidence gaps, and anticipated reviewer objections. Generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
 2. List the top 3–6 active narrative or evidentiary needs where a past analysis could help.
 
 ### Step 2 — Audit All Archival & Past-Work Sources
@@ -46,7 +46,7 @@ Systematically inspect every available historical source:
 Invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, Role `Archive Provenance & Viability Auditor`) to verify every `[RES-*]` card:
 1. **Artifact Existence Check:** Confirm every referenced archive entry, script, output file, or git commit actually exists and contains the numbers/analysis claimed.
 2. **Original Flaw Resolution Check:** Challenge each `rescue_candidate` and `re_include`—if the original reason it was dropped (e.g., irredeemable confound, severe bloat, length overrun) still holds unresolved, drop or downgrade the card.
-3. **Cross-Report Conflict Check:** Explicitly populate `Potential Conflicts` whenever a card revives material currently targeted by `03_prune_cut.md` or overlapping `05_analysis_expand.md`.
+3. **Cross-Report Conflict Check:** Explicitly populate `Potential Conflicts` whenever a card revives material currently targeted by `03_prune_cut.md` (if present) or overlapping `05_analysis_expand.md` (if present).
 
 Apply verifier edits, append `## Self-Review Audit Log`, write `<manuscript_dir>/manuscript_reports/06_archive_rescue.md`, and validate:
 ```bash

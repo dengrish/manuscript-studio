@@ -13,7 +13,7 @@ description: >-
 
 # `/ms-figures` — Figure Architecture, Text Placeholders, Visual Critique & Final Rendering
 
-Design figure architecture, propose and review structured text figure descriptions/placeholders, and visually audit any existing rendered figures—**deferring actual figure rendering to the very end unless explicitly requested**. Subsumes the figure engineering checklist of `analysis-gate` and figure-legend parity checks.
+Design figure architecture, propose and review structured text figure descriptions/placeholders, and visually audit any existing rendered figures—**deferring actual figure rendering to the very end unless explicitly requested**. Enforces publication-grade visual engineering and PNG ↔ caption ↔ Source-Data parity.
 
 Read [report_contract.md](../../shared/references/report_contract.md), [section_guidelines.md](../../shared/references/section_guidelines.md) §6, and [venue_guides.md](../../shared/references/venue_guides.md) before starting.
 
@@ -31,7 +31,7 @@ Read [report_contract.md](../../shared/references/report_contract.md), [section_
 ## Mode 1: Default `spec-and-review` Procedure (Read-Only)
 
 ### Step 1 — Inventory Manuscript Figures, Placeholders, Scripts & Data
-1. Read `draft.md`, `SUPPLEMENTARY*.md`, `FIGURE_SPEC.md` (if present), and compute manuscript SHA-256 hashes.
+1. Read `draft.md`, `SUPPLEMENTARY*.md`, `FIGURE_SPEC.md` (if present), and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
 2. Inventory every display item:
    - Existing rendered figures (`figures/*.png`, `*.pdf`, `*.svg`, inline `![Fig. N](...)`);
    - Existing `<!-- FIGURE-PLACEHOLDER: Fig. N -->` blocks;
@@ -51,10 +51,10 @@ For every existing rendered PNG/image on disk, **open and visually inspect it wi
    - Propose **removing or demoting a figure** to Extended Data / Supplement (or `SHELVED_RESULTS.md`) when redundant or off-story.
    - Refine existing `<!-- FIGURE-PLACEHOLDER -->` descriptions against the latest Results and legends.
 2. Emit structured Recommendation Cards (`[FIG-01]`, `[FIG-02]`, ...) using categories: `figure_placeholder_add`, `figure_placeholder_revise`, `figure_visual_fix`, `figure_remove_or_demote`, `legend_parity_fix`, `source_data_fix`.
-3. Every `figure_placeholder_add`, `figure_placeholder_revise`, or `figure_visual_fix` card MUST include a complete, copy-ready placeholder block in **Action** following [report_contract.md](../../shared/references/report_contract.md) §3 (`<!-- FIGURE-PLACEHOLDER: Fig. N | status: pending-render -->` ... `<!-- /FIGURE-PLACEHOLDER -->`), naming exact data files, plotting scripts (if existing), panel-by-panel encodings, statistical annotations, and a concise draft legend within the venue's `--max-legend-words` cap.
+3. Every `figure_placeholder_add`, `figure_placeholder_revise`, or `figure_visual_fix` card MUST include a complete, copy-ready placeholder block in **Action** (either fenced in ```` ```markdown ```` or embedded directly) following [report_contract.md](../../shared/references/report_contract.md) §3 (`<!-- FIGURE-PLACEHOLDER: Fig. N | status: pending-render -->` ... `<!-- /FIGURE-PLACEHOLDER -->`), naming exact data files, plotting scripts (if existing), panel-by-panel encodings, statistical annotations, and a concise draft legend within the venue's `--max-legend-words` cap.
 
 ### Step 4 — Mandatory Independent Self-Review Pass
-Invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `self` when PNG visual verification via `read_file` is needed, else `research`, Role `Figure Visual & Data Parity Verifier`) to verify every `[FIG-*]` card:
+Invoke a **fresh subagent instructed strictly read-only** (`invoke_subagent`, TypeName `self` when PNG visual verification via `read_file` is needed—explicitly instructing it not to modify any files—else `research`, Role `Figure Visual & Data Parity Verifier`) to verify every `[FIG-*]` card:
 1. **Visual Grounding Check:** For critiques of existing PNGs, open each PNG via `read_file` and verify the reported visual defect is genuinely visible (eliminate hallucinated critiques).
 2. **Data & Script Traceability Check:** Verify every data path, column/metric, and `n` named in proposed placeholders exists in the workspace or is explicitly marked as depending on an `[EXP-*]` / `[SCR-*]` card.
 3. **Legend Cap & Encoding Check:** Verify draft legends obey venue word caps and avoid 1-use acronyms.

@@ -24,7 +24,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) and [venue
 ## Procedure
 
 ### Step 1 — Inventory Manuscript Gaps & Workspace Assets
-1. Read `draft.md`, `SUPPLEMENTARY*.md`, and (if already present in `manuscript_reports/`) skim `01_lit_novelty.md` and `04_analysis_audit.md` to build on them without duplicating verification bugs. Also skim `SHELVED_RESULTS.md` (if present) so you do not re-propose already-done shelved work. Compute manuscript SHA-256 hashes.
+1. Read `draft.md`, `SUPPLEMENTARY*.md`, and (if already present in `manuscript_reports/`) skim `01_lit_novelty.md` and `04_analysis_audit.md` to build on them without duplicating verification bugs. Also skim `SHELVED_RESULTS.md` (if present) so you do not re-propose already-done shelved work. Generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
 2. Inspect the workspace directory (`data/`, `results/`, `src/`, `scripts/`, `README.md`, environment specs) to see what raw datasets, embeddings, models, annotations, and compute resources are already available on disk.
 
 ### Step 2 — Identify High-Leverage Strengthening Opportunities

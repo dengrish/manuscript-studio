@@ -25,7 +25,7 @@ Read [report_contract.md](../../shared/references/report_contract.md), [section_
 ## Procedure
 
 ### Step 1 — Discover Bundle & Build Current Reverse Outline
-1. Locate `draft.md` (or `*.template.md`), `SUPPLEMENTARY*.md`, `REFERENCES*.md`, and any local `verify_*.py` (noting hard word/heading/legend caps). Compute real SHA-256 hashes.
+1. Locate `draft.md` (or `*.template.md`), `SUPPLEMENTARY*.md`, `REFERENCES*.md`, and any local `verify_*.py` (noting hard word/heading/legend caps). Generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
 2. Run `report_tools.py preflight` (read-only) to capture current Abstract, Main Body, and Legend word counts plus active venue profile & archetype (`venue_guides.md`).
 3. Build a **Current Reverse Outline** in the report:
    - Manuscript title + every `##` / `###` heading + every figure title (`Fig. N`, `Extended Data Fig. N`, or `<!-- FIGURE-PLACEHOLDER -->`);

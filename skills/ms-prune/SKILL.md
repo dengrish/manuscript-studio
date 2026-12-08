@@ -27,7 +27,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) and [venue
 ## Procedure
 
 ### Step 1 — Measure Word Budgets & Map Every Result to the Core Thesis
-1. Discover `draft.md` (or `*.template.md`), `SUPPLEMENTARY*.md`, `REFERENCES*.md`, and any existing `SHELVED_RESULTS.md` (or legacy `CUT_FINDINGS.md`). Compute SHA-256 hashes.
+1. Discover `draft.md` (or `*.template.md`), `SUPPLEMENTARY*.md`, `REFERENCES*.md`, and any existing `SHELVED_RESULTS.md` (or legacy `CUT_FINDINGS.md`). Generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
 2. Run `report_tools.py preflight` with active venue hard caps (`--max-main-words`, `--max-abstract-words`, `--max-legend-words`) to compute exact word deficits.
 3. State the manuscript's **1-sentence core thesis** and map every subsection, paragraph, table, figure/placeholder panel, and supplementary note to whether it is `ESSENTIAL`, `SUPPORTING`, `TANGENTIAL`, or `BLOAT`.
 

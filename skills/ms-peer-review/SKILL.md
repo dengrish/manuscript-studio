@@ -25,12 +25,12 @@ Read [report_contract.md](../../shared/references/report_contract.md) and [venue
 ## Operating Modes
 
 - **Simulated Panel Mode (Default):** Evaluates the manuscript against the active target venue (`venue_guides.md`) using 4 distinct perspectives.
-- **External Rebuttal Mode (when the user provides real referee reports):** Parses every reviewer point into discrete `[REV-NN]` cards classified as `experiment_required`, `manuscript_edit`, `clarification_only`, or `respectful_pushback`, cross-referenced against existing results and `SHELVED_RESULTS.md`.
+- **External Rebuttal Mode (when the user provides real referee reports):** Parses every reviewer point into discrete `[REV-NN]` cards using categories `rebuttal_experiment`, `rebuttal_edit`, `rebuttal_clarification`, or `rebuttal_pushback`, cross-referenced against existing results and `SHELVED_RESULTS.md`.
 
 ## Procedure (Simulated Panel Mode)
 
 ### Step 1 — Read Full Bundle & Archive Context
-1. Read `draft.md`, `SUPPLEMENTARY*.md`, `REFERENCES*.md`, `COVER_LETTER.md` (if present), and `SHELVED_RESULTS.md` (if present, solely to map which held-back `REVIEWER_RESERVE` analyses already answer predicted reviewer questions!). Compute manuscript SHA-256 hashes.
+1. Read `draft.md`, `SUPPLEMENTARY*.md`, `REFERENCES*.md`, `COVER_LETTER.md` (if present), and `SHELVED_RESULTS.md` (if present, solely to map which held-back `REVIEWER_RESERVE` analyses already answer predicted reviewer questions!). Generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
 2. Lock the target journal and paper archetype (`venue_guides.md`).
 
 ### Step 2 — Run 4 Independent Perspectives
@@ -45,7 +45,7 @@ Evaluate the manuscript systematically from four distinct lenses:
    - Predicted outcome band for the target venue (`Likely Desk Reject`, `Borderline / High-Risk Review`, `Major Revision Expected`, `Minor Revision Expected`) + top 3 decisive reasons;
    - **Cross-Reviewer Issue Matrix** (`Issue | Raised By | Severity (Desk-Reject / Major / Minor) | Fixable Pre-Submission? | Covered by SHELVED_RESULTS.md?`);
    - **R1 Reviewer-Ammo Map:** Explicitly notes which items currently in `SHELVED_RESULTS.md` (or proposed in `03_prune_cut.md`) directly preempt predicted Major/Minor objections—distinguishing what should be pulled into Main/Supplement *now* vs. kept in reserve for R1.
-2. Emit structured Recommendation Cards (`[REV-01]`, `[REV-02]`, ...) using categories: `desk_reject_risk`, `major_revision_blocker`, `minor_reviewer_concern`, `r1_reserve_match`, `rebuttal_action` (in Rebuttal Mode).
+2. Emit structured Recommendation Cards (`[REV-01]`, `[REV-02]`, ...) using categories: `desk_reject_risk`, `major_revision_blocker`, `minor_reviewer_concern`, `r1_reserve_match` (Simulated Panel Mode), or `rebuttal_experiment`, `rebuttal_edit`, `rebuttal_clarification`, `rebuttal_pushback` (External Rebuttal Mode).
 
 ### Step 4 — Mandatory Independent Self-Review Pass
 Invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, Role `Peer-Review Grounding Verifier`) to audit every `[REV-*]` card:

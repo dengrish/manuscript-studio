@@ -23,7 +23,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) and [venue
 ## Procedure
 
 ### Step 1 — Extract Claims, Methods & Current Bibliography
-1. Discover the manuscript bundle (`draft.md` or `*.template.md`, `SUPPLEMENTARY*.md`, `REFERENCES*.md`) and record SHA-256 hashes of every inspected file.
+1. Discover the manuscript bundle (`draft.md` or `*.template.md`, `SUPPLEMENTARY*.md`, `REFERENCES*.md`) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
 2. Extract:
    - Core thesis and headline claims (numbered `C1..Ck`);
    - Named datasets, organisms/systems, algorithms, statistical models, and benchmarks;
@@ -45,7 +45,7 @@ For each discrete claim `C1..Ck` and core methodological component, conduct syst
    - `novelty_analysis` — A concrete new analysis or head-to-head comparison against prior work that would create unmistakable novelty (specifying data source, test, and falsification criterion; note potential synergy with `/ms-expand`).
 
 ### Step 4 — Mandatory Independent Self-Review Pass
-Before saving the final report, invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, Role `Citation & Novelty Verifier`) with the draft report and manuscript paths to audit every `[LIT-*]` card:
+Before saving the final report, invoke a **fresh subagent instructed strictly read-only** (`invoke_subagent`, TypeName `self`, Role `Citation & Novelty Verifier`, instructing it not to modify any files—using `self` rather than `research` so it retains live web/DOI verification access) with the draft report and manuscript paths to audit every `[LIT-*]` card:
 1. **4-Level Citation Verification:** Re-check every recommended DOI/arXiv/bioRxiv/PubMed ID and confirm the paper exists, metadata match, and the cited work actually supports the proposed text. Drop any unverified citation immediately.
 2. **Claim Fidelity:** Verify the report did not misstate what the manuscript currently claims or miss a citation that is *already* in `REFERENCES*.md`.
 3. **Anti-Hype Check:** Reject or tone down any `reframe` suggestion that overstates evidence or dismisses legitimate prior art.
