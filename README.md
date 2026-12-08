@@ -10,7 +10,7 @@
 
 - **9 focused, read-only specialist skills** that each inspect one clear dimension of your manuscript/codebase, verify their own findings through an independent self-review subagent, and write one structured Markdown report into `<manuscript_dir>/manuscript_reports/`. Because every skill writes its own file and never touches your manuscript, you can run any subset in any order—or in parallel—and review, edit, or mark `approved`/`rejected` on individual recommendations before anything changes.
 - **1 single executing skill (`/ms-synthesize`)** that ingests whatever reports are present, resolves inter-report conflicts, runs approved experiments under adversarial rigor gates, archives cut results to `SHELVED_RESULTS.md`, embeds structured figure text placeholders, edits prose using **lossless statistical density (`scidedense`) + `/sciwrite` + `/humanizer`**, and verifies its own diff (falling back to a pure density-aware `/sciwrite` + `/humanizer` polish pass when zero reports exist).
-- **1 global rigor rule (`rules/AGENTS.md`)** preserving core computational-science guardrails (adversarial diagnostics before writing/plotting, falsificationist compute briefs, hard in-code invariants, canonical claim contracts, end-to-end verification) across all sessions.
+- **100% opt-in (zero always-on rules):** Skills load on demand only, adding zero token overhead to unrelated conversations.
 
 ---
 

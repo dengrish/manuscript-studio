@@ -63,10 +63,8 @@ class TestPluginPackaging(unittest.TestCase):
         self.assertLessEqual(len(pj.get("suggestedPrompts", [])), 3)
         self.assertGreaterEqual(len(pj.get("suggestedPrompts", [])), 1)
 
-    def test_global_rules_no_frontmatter(self) -> None:
-        rules = (PLUGIN_ROOT / "rules" / "AGENTS.md").read_text(encoding="utf-8")
-        self.assertFalse(rules.lstrip().startswith("---"), "rules/AGENTS.md must not have YAML frontmatter")
-        self.assertIn("/ms-scrutinize", rules)
+    def test_no_always_on_rules(self) -> None:
+        self.assertFalse((PLUGIN_ROOT / "rules").exists(), "manuscript-studio should ship with no always-on rules/")
 
     def test_all_skills_valid_frontmatter_and_links(self) -> None:
         skills_dir = PLUGIN_ROOT / "skills"
