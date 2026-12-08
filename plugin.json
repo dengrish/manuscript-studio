@@ -1,8 +1,8 @@
 {
   "name": "manuscript-studio",
   "displayName": "Manuscript Studio",
-  "version": "0.2.0",
-  "description": "Modular scientific manuscript review, analysis, and synthesis suite for Markdown papers: 9 focused read-only specialist skills (novelty, structure, pruning, statistical scrutiny, new analyses, past-analysis rescue, figure specs/rendering, consistency, simulated peer review) plus a single causality-ordered Synthesizer following density, /sciwrite, and /humanizer standards.",
+  "version": "0.3.0",
+  "description": "Modular scientific manuscript review, analysis, and synthesis suite for Markdown papers: 10 focused read-only specialist skills (novelty, structure, pruning, statistical scrutiny, new analyses, past-analysis rescue, figure specs/rendering, consistency, simulated peer review, computational tool audit) plus a single causality-ordered Synthesizer following density, /sciwrite, and /humanizer standards.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Run /ms-novelty, /ms-structure, and /ms-scrutinize on my manuscript draft to generate review reports",

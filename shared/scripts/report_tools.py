@@ -309,6 +309,7 @@ SKILL_PREFIX_MAP = {
     "ms-figures": "FIG",
     "ms-consistency": "CON",
     "ms-peer-review": "REV",
+    "ms-tool": "TOOL",
 }
 
 REQUIRED_FM_KEYS = [
@@ -577,12 +578,12 @@ def _opposing_categories(cat_a: str, cat_b: str, id_a: str, id_b: str) -> str | 
     cb = cat_b.strip("` ").lower()
     is_cut_a = pref_a == "CUT" or "cut" in ca or "remove" in ca or "prune" in ca or "bloat" in ca
     is_cut_b = pref_b == "CUT" or "cut" in cb or "remove" in cb or "prune" in cb or "bloat" in cb
-    keep_prefixes = {"EXP", "RES", "LIT", "STR", "FIG", "REV", "CON"}
+    keep_prefixes = {"EXP", "RES", "LIT", "STR", "FIG", "REV", "CON", "TOOL"}
     is_keep_a = pref_a in keep_prefixes and not is_cut_a
     is_keep_b = pref_b in keep_prefixes and not is_cut_b
     if (is_cut_a and is_keep_b) or (is_cut_b and is_keep_a):
         return "cut_vs_keep_or_expand"
-    if (pref_a == "SCR" and is_cut_b) or (pref_b == "SCR" and is_cut_a):
+    if (pref_a in {"SCR", "TOOL"} and is_cut_b) or (pref_b in {"SCR", "TOOL"} and is_cut_a):
         return "scrutinize_vs_cut"
     if pref_a != pref_b and {pref_a, pref_b} <= (keep_prefixes | {"SCR"}):
         return "multi_skill_same_target"

@@ -54,11 +54,11 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
    - Flag any **stale** (`manuscript_sha256` drift) or **`[INVALID]`** reports and verify affected targets against current text.
    - Build `manuscript_reports/SYNTHESIS_PLAN.md` containing:
      1. **Conflict Resolution Table:** Explicitly resolve every conflict detected by `inventory` or noticed across reports using scientific causality:
-        - `SCR-*` vs. `CUT-*` -> Run verification check first (Stage 1), then decide cut vs. keep at Gate 2;
-        - `CUT-*` vs. `LIT-*` / `EXP-*` / `RES-*` / `FIG-*` / `REV-*` / `CON-*` -> Recommend a clear winner with rationale and let the user override at Gate 1;
+        - `SCR-*` / `TOOL-*` vs. `CUT-*` -> Run verification check or tool-bug check first (Stage 1), then decide cut vs. keep at Gate 2;
+        - `CUT-*` vs. `LIT-*` / `EXP-*` / `RES-*` / `FIG-*` / `REV-*` / `CON-*` / `TOOL-*` -> Recommend a clear winner with rationale and let the user override at Gate 1;
         - `STR-*` Option A vs. Option B -> Recommend one clearly and ask the user to confirm.
-     2. **Ordered Execution Plan:** Map every proposed/approved `Rec-ID` across Stages 1–5 (including `REV-*` cards, noting `render_figures: OFF` unless `--render-figures` was explicitly requested).
-     3. **Compute, Snapshot & Cap Budget:** List all Stage 1 scripts/experiments, every file to include in the Gate-1 snapshot (`draft`, supplements, refs, active shelved archive—`SHELVED_RESULTS.md` or legacy `CUT_FINDINGS.md`, `numbers.json`, companion docs, and modified scripts), active venue hard caps, locked spelling variety, and sequential renumbering policy (`--citations`, `--supp-notes`, `--figures`, `--tables`).
+     2. **Ordered Execution Plan:** Map every proposed/approved `Rec-ID` across Stages 1–5 (including `REV-*` and `TOOL-*` cards, noting `render_figures: OFF` unless `--render-figures` was explicitly requested).
+     3. **Compute, Snapshot & Cap Budget:** List all Stage 1 scripts/experiments and any tool source files to patch, every file to include in the Gate-1 snapshot (`draft`, supplements, refs, active shelved archive—`SHELVED_RESULTS.md` or legacy `CUT_FINDINGS.md`, `numbers.json`, companion docs, and modified scripts/tool files), active venue hard caps, locked spelling variety, and sequential renumbering policy (`--citations`, `--supp-notes`, `--figures`, `--tables`).
 
 ### Gate 1 — User Approval & Pre-Edit Safety Snapshot
 Present a concise summary of `SYNTHESIS_PLAN.md` (linking the file, highlighting conflicts, template-source selection, major rewrites/cuts, and Stage 1 compute) and **wait for user approval**.
@@ -77,10 +77,11 @@ Record the printed rollback command for the final closeout report.
 ### Stage 1 — Science First (Verification, Rescues & New Analyses)
 *(Skip straight to Stage 2 if zero computational/experimental items were approved.)*
 
-1. Execute approved compute cards strictly in causality order:
-   1. **`/ms-scrutinize` (`SCR-*`):** Fix verified code bugs and run falsificationist verification & sensitivity checks first (so bad findings don't propagate).
-   2. **`/ms-rescue` (`RES-*`):** Run approved `rescue_candidate` analyses.
-   3. **`/ms-expand` (`EXP-*`), `/ms-novelty` (`LIT-*` `novelty_analysis`), and `/ms-peer-review` (`REV-*` `rebuttal_experiment` / `major_revision_blocker`):** Run approved new analyses and reviewer-requested experiments.
+1. Execute approved compute and result-affecting tool cards strictly in causality order:
+   1. **`/ms-tool` (`TOOL-*` result-affecting `tool_bug` / `default_param_drift`):** Fix verified tool bugs that affect reported numbers/benchmarks FIRST and re-run the affected evaluations (confirming unit tests pass).
+   2. **`/ms-scrutinize` (`SCR-*`):** Fix verified analysis bugs and run falsificationist verification & sensitivity checks (so bad findings don't propagate).
+   3. **`/ms-rescue` (`RES-*`):** Run approved `rescue_candidate` analyses.
+   4. **`/ms-expand` (`EXP-*`), `/ms-novelty` (`LIT-*` `novelty_analysis`), and `/ms-peer-review` (`REV-*` `rebuttal_experiment` / `major_revision_blocker`):** Run approved new analyses and reviewer-requested experiments.
 2. Enforce strict compute hygiene on every script: one focused question per script, falsificationist framing (never tune to "confirm"), explicit in-code assertions (optimizer bounds, physical validity, `None` lookups), log raw inputs, exact denominators, all tested subgroups, and negative controls.
 3. **Mandatory Adversarial Diagnostics Gate:** Before updating `numbers.json` or writing any new result into the draft, invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, Role `Adversarial Compute Auditor`) to audit every newly produced script and output against the 8-point `/ms-scrutinize` checklist. Downgrade or flag any failing claim.
 4. Write `manuscript_reports/EXPERIMENT_LOG.md` documenting each executed `Rec-ID`, script path, exact raw/rounded metrics, units/denominators, statistical test, falsification outcome (`CONFIRMED` / `PARTIAL_OR_NARROWED` / `FALSIFIED` / `NULL`), and adversarial audit verdict.
@@ -103,8 +104,9 @@ Record the printed rollback command for the final closeout report.
 Apply all approved substantive and structural changes in clean logical order:
 1. **Macro-Structure & Moves (`STR-*`):** Reorder/merge/split sections, execute Main ↔ Supplement relocations (updating Supplement Guide/TOC and enforcing Transfer Precision Matching so 3-decimal Main numbers never break 4-decimal SI equations), and upgrade Title, declarative Results subheadings, and Figure Titles per [section_guidelines.md](../../shared/references/section_guidelines.md).
 2. **Literature & Verified Citations (`LIT-*`, `CON-*`):** Insert only 4-level-verified citations, replace secondary "telephone-game" citations with primary sources, and apply approved truthful novelty reframings.
-3. **Integrate Verified/Rescued/New Results & Peer-Review Revisions (`SCR-*`, `RES-*`, `EXP-*`, `CON-*`, `REV-*`):**
+3. **Integrate Verified/Rescued/New Results, Tool Alignment & Peer-Review Revisions (`SCR-*`, `RES-*`, `EXP-*`, `CON-*`, `REV-*`, `TOOL-*`):**
    - Write Gate-2-approved findings from `EXPERIMENT_LOG.md` and approved internal-contradiction reconciliations (`[CON-*]` cards referencing `IC-*` rows) directly from locked exact values/units/denominators (keeping `{{placeholder}}` tokens intact on `*.template.md`).
+   - Apply approved non-result-changing `TOOL-*` fixes (packaging, CLI docs/tutorials, tests, removing hardcoded local paths, `LICENSE`/`CITATION.cff`) and align Methods defaults, CLI usage examples, scaling claims, and `Code Availability` in the manuscript with the released tool.
    - Apply approved `REV-*` actions: pull `r1_reserve_match` items from `SHELVED_RESULTS.md` if approved for pre-submission inclusion, address `desk_reject_risk` / `minor_reviewer_concern` / `rebuttal_edit` items, and (in External Rebuttal Mode) draft or update `RESPONSE_TO_REVIEWERS.md` covering `rebuttal_clarification` and `rebuttal_pushback` points.
 4. **Embed Structured Figure Placeholders (`FIG-*`):** Insert or update approved `<!-- FIGURE-PLACEHOLDER: Fig. N | status: pending-render -->` blocks (bold title, panel-by-panel encodings, data/script sources, draft legend within venue cap) and align all in-text `Fig. Na` callouts—**without rendering images**.
 
@@ -133,7 +135,7 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" audit-diff \
   [--max-main-words <N>] [--max-abstract-words <N>] [--max-legend-words <N>] \
   [--max-ed-legend-words <N>] [--spelling <auto|uk|us>] [--strict-no-numeric-change]
 ```
-Also run any project-local `verify_*.py` (on `*.template.md`, remind the user to rebuild via `build.py` before running rendered-only verifiers live).
+Also run any project-local `verify_*.py` (on `*.template.md`, remind the user to rebuild via `build.py` before running rendered-only verifiers live), and if any `TOOL-*` edits modified the released computational tool, re-run the tool's unit/smoke tests to confirm they pass.
 3. **Optional Final Figure Rendering (`--render-figures` ONLY when explicitly requested at Gate 1):**
    - Run **after** Steps 1–2 pass so final figure numbers and data are locked, and **before** Step 4's diff audit and Step 6's round archiving:
    - Follow [ms-figures](../ms-figures/SKILL.md) **Mode 2 (`render`)** for every finalized `<!-- FIGURE-PLACEHOLDER: Fig. N -->` block: code-driven quantitative plots with clipping/`None`/Source-Data assertions (`PDF`/`SVG` + `300+ DPI PNG`), clean vector schematics, and mandatory visual inspection of every rendered PNG via `read_file`.

@@ -39,6 +39,7 @@ EXPECTED_SKILLS = [
     "ms-figures",
     "ms-consistency",
     "ms-peer-review",
+    "ms-tool",
     "ms-synthesize",
 ]
 
@@ -304,6 +305,53 @@ No changes recommended.
             self.assertEqual(inv["stale_reports"], [], "Uppercase SHA-256 should match case-insensitively")
             self.assertEqual(len(inv["conflicts"]), 1, f"Expected exactly 1 conflict (CUT-01 vs REV-01), got {inv['conflicts']}")
             self.assertEqual(set(inv["conflicts"][0]["ids"]), {"CUT-01", "REV-01"})
+
+    def test_ms_tool_report_validation_and_conflict(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            draft.write_text("# Tool Paper\n\n## Methods\nDefault min_len = 80 aa.\n", encoding="utf-8")
+            sha = hashlib.sha256(draft.read_bytes()).hexdigest()
+            rdir = root / "manuscript_reports"
+            rdir.mkdir()
+
+            tool_card = """### [TOOL-01] Fix min_len CLI default mismatch (50 vs 80 aa in Methods)
+- **Priority:** HIGH
+- **Category:** `default_param_drift`
+- **Target:** `draft.md :: Methods`
+- **Status:** `proposed`
+- **Depends On:** `none`
+- **Potential Conflicts:** `none`
+- **Evidence & Rationale:** `src/cli.py:42` defaults `--min-len` to `50`, while `draft.md` Methods states `80 aa`.
+- **Action:** Update `--min-len` default to `80` in `src/cli.py:42` and add unit test; affects_manuscript_numbers: no (paper ran with explicit `--min-len 80`).
+- **Self-Review Check:** `VERIFIED` — checked `src/cli.py:42` and `draft.md:4`.
+"""
+            tool_rep = rdir / "10_tool_audit.md"
+            tool_rep.write_text(self._make_report("ms-tool", sha, tool_card, 1), encoding="utf-8")
+            cp_v = run_cli("validate", str(tool_rep), "--json")
+            self.assertEqual(cp_v.returncode, 0, cp_v.stdout + cp_v.stderr)
+            self.assertTrue(json.loads(cp_v.stdout)["valid"])
+
+            con_card = """### [CON-01] Clarify Methods min_len wording
+- **Priority:** MEDIUM
+- **Category:** `terminology_acronym`
+- **Target:** `draft.md :: Methods`
+- **Status:** `proposed`
+- **Depends On:** `none`
+- **Potential Conflicts:** `none`
+- **Evidence & Rationale:** Methods uses `min_len` and `minimum length`.
+- **Action:** Standardize to `minimum length`.
+- **Self-Review Check:** `VERIFIED` — checked Methods.
+"""
+            (rdir / "08_consistency_audit.md").write_text(
+                self._make_report("ms-consistency", sha, con_card, 1), encoding="utf-8"
+            )
+            cp_i = run_cli("inventory", "--reports-dir", str(rdir), "--manuscript", str(draft), "--strict", "--json")
+            self.assertEqual(cp_i.returncode, 0, cp_i.stdout + cp_i.stderr)
+            inv = json.loads(cp_i.stdout)
+            self.assertEqual(inv["report_count"], 2)
+            self.assertEqual(len(inv["conflicts"]), 1)
+            self.assertEqual(set(inv["conflicts"][0]["ids"]), {"TOOL-01", "CON-01"})
 
 
 class TestPreflightAuditRenumberArchive(unittest.TestCase):

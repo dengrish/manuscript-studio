@@ -1,6 +1,6 @@
 # Shared Report Contract & Blackboard Protocol
 
-All 9 specialist skills in `manuscript-studio` are **read-only on manuscript files** during review and report generation (with `/ms-figures render` as the sole explicit, user-triggered end-of-pipeline rendering exception). They communicate exclusively by writing one standardized Markdown report into a shared blackboard directory, which `/ms-synthesize` ingests, reconciles, and executes.
+All 10 specialist skills in `manuscript-studio` are **read-only on manuscript and codebase files** during review and report generation (with `/ms-figures render` as the sole explicit, user-triggered end-of-pipeline rendering exception). They communicate exclusively by writing one standardized Markdown report into a shared blackboard directory, which `/ms-synthesize` ingests, reconciles, and executes.
 
 > **Resolving `<plugin_dir>`:** Throughout all `SKILL.md` commands, `<plugin_dir>` is the `manuscript-studio` root directory—two directory levels above any `skills/<name>/SKILL.md` file (default global install path: `~/.gemini/config/plugins/manuscript-studio`).
 
@@ -21,6 +21,7 @@ Default location: `<manuscript_dir>/manuscript_reports/` (overrideable if the us
 | `07_figure_studio.md` | `/ms-figures` | `FIG-NN` | Text figure placeholders, existing-PNG visual critiques & on-demand render specs |
 | `08_consistency_audit.md` | `/ms-consistency` | `CON-NN` | Cross-doc numbers, claims, citations, placeholders, caps & reporting checks |
 | `09_peer_review.md` | `/ms-peer-review` | `REV-NN` | Simulated multi-referee + editor panel (or external rebuttal plan) |
+| `10_tool_audit.md` | `/ms-tool` | `TOOL-NN` | Released computational tool bugs, packaging, reproducibility & manuscript alignment |
 
 Files written ONLY by `/ms-synthesize`:
 - `SYNTHESIS_PLAN.md` — Conflict Resolution Table + causality-ordered execution plan (presented at Gate 1).
@@ -85,7 +86,7 @@ Every specialist skill MUST run an independent self-review BEFORE finalizing its
 1. Draft the candidate recommendations.
 2. Invoke a **fresh read-only subagent** (`invoke_subagent`) with the draft report, manuscript/code paths, and the skill's adversarial verification checklist:
    - Use **`TypeName: self`** with an explicit **"Strictly read-only: do not modify any files"** prompt whenever external web/DOI/database verification (`/ms-novelty`) or visual PNG image inspection via `read_file` (`/ms-figures`) is required (since `research` subagents run in an offline sandbox without network access).
-   - Use **`TypeName: research`** for offline local text/codebase verification (`/ms-structure`, `/ms-prune`, `/ms-scrutinize`, `/ms-expand`, `/ms-rescue`, `/ms-consistency`, `/ms-peer-review`).
+   - Use **`TypeName: research`** for offline local text/codebase verification (`/ms-structure`, `/ms-prune`, `/ms-scrutinize`, `/ms-expand`, `/ms-rescue`, `/ms-consistency`, `/ms-peer-review`, `/ms-tool`).
 3. Drop or downgrade every recommendation that fails independent verification (hallucinated citation, false-positive code bug, broken dependency, cherry-picking violation, or unseen visual defect).
 4. Append a `## Self-Review Audit Log` section summarizing checked items, dropped/revised items, and remaining caveats:
 
