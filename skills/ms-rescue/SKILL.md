@@ -1,0 +1,54 @@
+---
+name: ms-rescue
+description: >-
+  Read-only archaeology and rescue audit of SHELVED_RESULTS.md (and legacy
+  CUT_FINDINGS.md), past experiment logs, docs/, results/, and bounded git
+  history to find shelved or abandoned analyses worth re-including or rescuing
+  given the manuscript's current thesis and state. Writes
+  manuscript_reports/06_archive_rescue.md after independent self-review. Never
+  edits manuscript or code files.
+---
+
+# `/ms-rescue` — Past-Analysis & Shelved-Results Archaeology
+
+Review `SHELVED_RESULTS.md` (and legacy `CUT_FINDINGS.md`), past revision history, project `docs/`, experiment logs, `results/`, and bounded `git log` history to find earlier analyses worth revisiting now—either **solid shelved results newly relevant** to the evolved story, or **abandoned experiments that can now be rescued** with a concrete fix. **Strictly read-only on manuscript and code files.**
+
+Read [report_contract.md](../../shared/references/report_contract.md) before starting.
+
+## Guardrails
+
+1. **Read-Only on Manuscript & Codebase:** Write ONLY `<manuscript_dir>/manuscript_reports/06_archive_rescue.md`. Never edit the manuscript, `SHELVED_RESULTS.md`, or scripts.
+2. **Prevent Zombie Resurrections:** Never recommend reviving a shelved or failed experiment unless you explicitly state **(a) why it was originally shelved or abandoned** and **(b) what concretely changed** (shifted thesis, new dataset, fixed bug, cleaner cohort/model, anticipated reviewer critique) that resolves the original reason.
+3. **Bounded History Scan:** Keep `git log` inspection bounded (e.g., last ~30 relevant commits on manuscript/analysis directories) so archaeology stays high-signal rather than drowning in noise.
+
+## Procedure
+
+### Step 1 — Understand Current Manuscript State & Open Needs
+1. Read `draft.md`, `SUPPLEMENTARY*.md`, and (if present) skim `01_lit_novelty.md`, `03_prune_cut.md`, `04_analysis_audit.md`, and `09_peer_review.md` to understand the paper's *current* thesis, evidence gaps, and anticipated reviewer objections. Compute manuscript SHA-256 hashes.
+2. List the top 3–6 active narrative or evidentiary needs where a past analysis could help.
+
+### Step 2 — Audit All Archival & Past-Work Sources
+Systematically inspect every available historical source:
+1. **`SHELVED_RESULTS.md`** (and legacy **`CUT_FINDINGS.md`** if present) — every previously cut result, figure, or reviewer-reserve entry.
+2. **`manuscript_reports/history/`** — past synthesis logs (`EXPERIMENT_LOG.md`, `IMPLEMENTATION_LOG.md`, prior `03_prune_cut.md` / `05_analysis_expand.md`).
+3. **Project `docs/`, `results/`, `scripts/`, and experiment notebooks** — analyses completed earlier in the project that never made it into the current draft.
+4. **Bounded `git log`** (when inside a git repo) — check recent commits that removed or superseded analysis scripts or draft sections (`git log -n 30 --stat -- <project_dir>`).
+
+### Step 3 — Classify Viable Candidates (`RE_INCLUDE` vs. `RESCUE_CANDIDATE`)
+1. Include a **Past-Analysis Triage Table** listing every inspected candidate and its verdict (`RE_INCLUDE`, `RESCUE_CANDIDATE`, or `KEEP_SHELVED` with 1-line reason why it stays shelved).
+2. Emit structured Recommendation Cards (`[RES-01]`, `[RES-02]`, ...) for actionable items only, using categories:
+   - `re_include` — Previously shelved valid analysis/result whose relevance jumped given the current manuscript thesis, reframing, or reviewer anticipation (ready to integrate into Main Results or Supplement without major recomputation).
+   - `rescue_candidate` — Previously failed, noisy, confounded, or incomplete analysis that can now be salvaged with a specific, concrete fix (e.g., applying the corrected normalization, running on the expanded dataset, fixing a known bug, or using a proper phylogenetic/clustered model).
+   - `promote_to_reviewer_reserve` — Uncatalogued past experiment in `docs/`/`results/` that shouldn't enter Main Text now but should be documented in `SHELVED_RESULTS.md` as ready R1 rebuttal ammo.
+3. For every card, **Evidence & Rationale** MUST state: exact file/commit provenance, *original reason dropped/abandoned*, and *what changed now*. For `rescue_candidate` cards, **Action** MUST include the exact fix script/data plan and a **falsification criterion**.
+
+### Step 4 — Mandatory Independent Self-Review Pass
+Invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, Role `Archive Provenance & Viability Auditor`) to verify every `[RES-*]` card:
+1. **Artifact Existence Check:** Confirm every referenced archive entry, script, output file, or git commit actually exists and contains the numbers/analysis claimed.
+2. **Original Flaw Resolution Check:** Challenge each `rescue_candidate` and `re_include`—if the original reason it was dropped (e.g., irredeemable confound, severe bloat, length overrun) still holds unresolved, drop or downgrade the card.
+3. **Cross-Report Conflict Check:** Explicitly populate `Potential Conflicts` whenever a card revives material currently targeted by `03_prune_cut.md` or overlapping `05_analysis_expand.md`.
+
+Apply verifier edits, append `## Self-Review Audit Log`, write `<manuscript_dir>/manuscript_reports/06_archive_rescue.md`, and validate:
+```bash
+python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<manuscript_dir>/manuscript_reports/06_archive_rescue.md"
+```

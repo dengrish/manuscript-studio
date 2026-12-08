@@ -1,0 +1,18 @@
+{
+  "name": "manuscript-studio",
+  "displayName": "Manuscript Studio",
+  "version": "0.1.0",
+  "description": "Modular scientific manuscript review, analysis, and synthesis suite for Markdown papers: 9 focused read-only specialist skills (novelty, structure, pruning, statistical scrutiny, new analyses, past-analysis rescue, figure specs/rendering, consistency, simulated peer review) plus a single causality-ordered Synthesizer following density, /sciwrite, and /humanizer standards.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Run /ms-novelty, /ms-structure, and /ms-scrutinize on my manuscript draft to generate review reports",
+    "Audit my manuscript for bloat, length limits, and cross-document consistency with /ms-prune and /ms-consistency",
+    "Synthesize all reports in manuscript_reports/ and revise my draft with /ms-synthesize"
+  ],
+  "author": {
+    "name": "Dennis Grishin",
+    "url": "https://github.com/dengrish"
+  },
+  "homepage": "https://github.com/dengrish/manuscript-studio",
+  "repository": "https://github.com/dengrish/manuscript-studio"
+}

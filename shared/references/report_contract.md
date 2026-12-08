@@ -1,0 +1,138 @@
+# Shared Report Contract & Blackboard Protocol
+
+All 9 specialist skills in `manuscript-studio` are **read-only on manuscript files**. They communicate exclusively by writing one standardized Markdown report into a shared blackboard directory, which `/ms-synthesize` ingests, reconciles, and executes.
+
+---
+
+## 1. Blackboard Directory & Fixed Filenames
+
+Default location: `<manuscript_dir>/manuscript_reports/` (overrideable if the user specifies another directory). Because every specialist owns a distinct filename, any subset of skills can run in any order—or in parallel—without file-write collisions.
+
+| Filename | Skill | Rec-ID Prefix | Role |
+|---|---|---|---|
+| `01_lit_novelty.md` | `/ms-novelty` | `LIT-NN` | External literature search, prior-art overlap, citations & novelty |
+| `02_structure_cohesion.md` | `/ms-structure` | `STR-NN` | Macro-structure, narrative cohesion, section rubrics & moves |
+| `03_prune_cut.md` | `/ms-prune` | `CUT-NN` | Length limits, general bloat, off-story/density/reserve/unreliable cuts & orphaned refs |
+| `04_analysis_audit.md` | `/ms-scrutinize` | `SCR-NN` | Statistical/code scrutiny & verification experiments |
+| `05_analysis_expand.md` | `/ms-expand` | `EXP-NN` | New strengthening analyses, baselines & validations |
+| `06_archive_rescue.md` | `/ms-rescue` | `RES-NN` | Past-analysis & `SHELVED_RESULTS.md` archaeology / rescue |
+| `07_figure_studio.md` | `/ms-figures` | `FIG-NN` | Text figure placeholders, existing-PNG visual critiques & on-demand render specs |
+| `08_consistency_audit.md` | `/ms-consistency` | `CON-NN` | Cross-doc numbers, claims, citations, placeholders, caps & reporting checks |
+| `09_peer_review.md` | `/ms-peer-review` | `REV-NN` | Simulated multi-referee + editor panel (or external rebuttal plan) |
+
+Files written ONLY by `/ms-synthesize`:
+- `SYNTHESIS_PLAN.md` — Conflict Resolution Table + causality-ordered execution plan (presented at Gate 1).
+- `EXPERIMENT_LOG.md` — Exact outcomes, metrics, caveats, and adversarial audit verdicts from Stage 1 compute (presented at Gate 2).
+- `IMPLEMENTATION_LOG.md` — Final mapping of every `Rec-ID` to `IMPLEMENTED`, `REJECTED`, `DEFERRED`, or `BLOCKED` plus diff & audit summary.
+- `backups/<timestamp>/` — Pre-edit SHA-256-verified snapshot created via `report_tools.py snapshot`.
+- `history/round_<YYYYMMDD_HHMMSS>/` — Processed reports archived by `report_tools.py archive-round` at the end of a completed synthesis round so the next iteration starts clean.
+
+---
+
+## 2. Mandatory Report Structure
+
+Every specialist report MUST contain:
+
+### A. YAML Frontmatter
+```yaml
+---
+skill: ms-novelty
+generated_at: "2026-12-08T22:45:00Z"
+manuscript_files:
+  - draft.md
+  - SUPPLEMENTARY.md
+  - REFERENCES.md
+manuscript_sha256:
+  draft.md: "<64-char sha256>"
+target_venue: "Nature Methods"
+self_review_status: PASSED # PASSED | PASSED_WITH_CAVEATS
+recommendation_count: 4
+---
+```
+*(Compute real SHA-256 hashes of all inspected manuscript files—never fabricate placeholder hashes. If a skill inspects a `*.template.md`, list the template path and note its companion rendered `.md`.)*
+
+### B. Executive Summary & Skill-Specific Tables
+A concise 3–6 sentence executive summary followed by any structured diagnostic tables required by that skill (e.g., Prior-Art Overlap Matrix, Reverse Outline, Word-Budget Savings Table, Statistical Audit Matrix).
+
+### C. Recommendation Cards
+Every actionable recommendation MUST use this exact heading and bullet schema so both humans and `report_tools.py` can parse, triage, and cross-check it:
+
+```markdown
+### [LIT-01] Short imperative recommendation title
+- **Priority:** HIGH
+- **Category:** `add_citation`
+- **Target:** `draft.md :: Results — Section 2`
+- **Status:** `proposed`
+- **Depends On:** `none`
+- **Potential Conflicts:** `none`
+- **Evidence & Rationale:** Exact observations citing file paths, section names, line numbers, verified numbers, or DOIs.
+- **Action:** Concrete, self-contained implementation instruction (including exact text/citation/move, or runnable script plan + falsification criterion if analytical).
+- **Self-Review Check:** `VERIFIED` — 1-sentence proof of what the independent verifier checked.
+```
+
+Field rules:
+- **ID:** `[PREFIX-01]`, `[PREFIX-02]`, ... unique within the report, matching the skill's assigned prefix.
+- **Priority:** `HIGH`, `MEDIUM`, or `LOW`.
+- **Status:** Always written as `proposed` by specialist skills. Humans may edit `proposed` to `approved` or `rejected` directly in the Markdown file before running `/ms-synthesize`, which honors those decisions automatically.
+- **Target:** `<filename> :: <section / Fig. N / Table N / script path>` using consistent section/figure names so `report_tools.py inventory` can detect cross-report target overlaps.
+- **Zero-Recommendation Reports:** If a specialist finds the manuscript genuinely clean on its axis, set `recommendation_count: 0`, write `No changes recommended.` under `## Recommendations`, and still include `## Self-Review Audit Log`.
+
+### D. Mandatory Independent Self-Review Audit Log
+Every specialist skill MUST run an independent self-review BEFORE finalizing its report:
+1. Draft the candidate recommendations.
+2. Invoke a **fresh read-only subagent** (`invoke_subagent` using `research` for text/code/web checks, or `self` when PNG image inspection via `read_file` is required) with the draft report, manuscript/code paths, and the skill's adversarial verification checklist.
+3. Drop or downgrade every recommendation that fails independent verification (hallucinated citation, false-positive code bug, broken dependency, cherry-picking violation, or unseen visual defect).
+4. Append a `## Self-Review Audit Log` section summarizing checked items, dropped/revised items, and remaining caveats:
+
+```markdown
+## Self-Review Audit Log
+- **Verifier:** Fresh read-only subagent (`research` / `self`)
+- **Items Checked:** 6
+- **Passed:** 4 | **Revised:** 1 | **Dropped:** 1
+- **Notes:** Dropped `[LIT-05]` because primary paper used a different assay; narrowed `[LIT-02]` claim to match abstract.
+```
+
+5. Validate the saved report via:
+```bash
+python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<report_path>"
+```
+Fix any validation errors before finishing.
+
+---
+
+## 3. Standardized Figure Placeholder Syntax
+
+Figures are **never rendered by default**. `/ms-figures` proposes and reviews text figure blueprints, and `/ms-synthesize` embeds them directly in the manuscript using this exact delimited block:
+
+```markdown
+<!-- FIGURE-PLACEHOLDER: Fig. 2 | status: pending-render -->
+**Fig. 2 | Declarative one-sentence title capturing the figure's main finding.**
+*(Figure placeholder — pending final render)*
+- **Panel a:** Plot type, x/y axes with units, visual encodings, color/marker semantics, sample size (`n`), and exact data/script source (`data/...`, `scripts/...`).
+- **Panel b:** Plot type, comparators, uncertainty definition (e.g., 95% CI, IQR), statistical test annotation, and source.
+- **Draft legend:** Concise standalone legend decoding every panel, error bar, test, and `n` (within venue word cap).
+<!-- /FIGURE-PLACEHOLDER -->
+```
+
+Use `Extended Data Fig. N` or `Supplementary Fig. N` in place of `Fig. N` when appropriate. `report_tools.py` recognizes these blocks as valid figure/panel cross-reference anchors, excludes placeholder design bullets from Main Body word counts and `[TODO]` leak errors, and lists all `pending-render` placeholders in `PLACEHOLDER_STATUS` until final rendering replaces them.
+
+---
+
+## 4. Curated Archive Format (`SHELVED_RESULTS.md`)
+
+Substantive results cut during `/ms-synthesize` Stage 2 are archived verbatim in `<manuscript_dir>/SHELVED_RESULTS.md` (if a legacy `CUT_FINDINGS.md` already exists in the project, honor or migrate it rather than losing history). Never archive pure prose filler (`GENERAL_BLOAT` with zero unique empirical findings)—delete pure filler cleanly.
+
+Every archived entry in `SHELVED_RESULTS.md` uses this structured header so `/ms-rescue` and R1 rebuttal prep can search and revive items cleanly:
+
+```markdown
+## [CUT-01] Short title of shelved result
+- **Shelved On:** 2026-12-08
+- **Original Location:** `draft.md :: Results — Section 3`
+- **Category:** `REVIEWER_RESERVE` <!-- LENGTH_LIMIT | OFF_STORY | DENSITY_OVERLOAD | REVIEWER_RESERVE | LOW_POWER_OR_UNRELIABLE -->
+- **Rationale:** Concrete reason the result was shelved (and methodological/QC note if `LOW_POWER_OR_UNRELIABLE`).
+- **Associated Data / Scripts:** `scripts/exp07.py`, `results/exp07_summary.tsv`
+- **Associated References:** `[14] Author et al. (2024)` (kept or removed from main Refs)
+
+### Verbatim Shelved Content
+<Exact original text, numbers, table, or figure placeholder preserved verbatim>
+```

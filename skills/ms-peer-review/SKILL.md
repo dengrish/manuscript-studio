@@ -1,0 +1,59 @@
+---
+name: ms-peer-review
+description: >-
+  Read-only simulated multi-referee and Handling Editor review (plus external
+  rebuttal planning mode) for Markdown scientific manuscripts. Simulates a
+  target-journal Editor and 3 distinct referees (Domain Specialist, Statistical
+  Skeptic, Broad-Audience Reviewer) to surface desk-reject risks, Major Revision
+  blockers, and which SHELVED_RESULTS.md items provide best R1 rebuttal ammo.
+  Writes manuscript_reports/09_peer_review.md after independent self-review.
+  Never edits manuscript files.
+---
+
+# `/ms-peer-review` — Simulated Peer Review Panel & Rebuttal Planner
+
+Stress-test the manuscript through the eyes of a target-journal **Handling Editor** and **three distinct adversarial referees**—predicting desk-reject triggers, Major Revision blockers, and likely R1 questions (or, when given real external referee comments, synthesizing a structured point-by-point **Rebuttal Plan**). **Strictly read-only on manuscript files.**
+
+Read [report_contract.md](../../shared/references/report_contract.md) and [venue_guides.md](../../shared/references/venue_guides.md) before starting.
+
+## Guardrails
+
+1. **Read-Only on Manuscript Files:** Write ONLY `<manuscript_dir>/manuscript_reports/09_peer_review.md`. Never edit manuscript files or code.
+2. **Constructive, Grounded Critique Only:** Every criticism must cite an exact passage, table, figure/placeholder, or missing control in the actual manuscript. Never fabricate fake missing experiments that are already present in the Supplement or Methods.
+3. **Simulated Review Disclaimer:** Clearly label simulated referee assessments as internal pre-submission stress tests—not an official editorial decision.
+
+## Operating Modes
+
+- **Simulated Panel Mode (Default):** Evaluates the manuscript against the active target venue (`venue_guides.md`) using 4 distinct perspectives.
+- **External Rebuttal Mode (when the user provides real referee reports):** Parses every reviewer point into discrete `[REV-NN]` cards classified as `experiment_required`, `manuscript_edit`, `clarification_only`, or `respectful_pushback`, cross-referenced against existing results and `SHELVED_RESULTS.md`.
+
+## Procedure (Simulated Panel Mode)
+
+### Step 1 — Read Full Bundle & Archive Context
+1. Read `draft.md`, `SUPPLEMENTARY*.md`, `REFERENCES*.md`, `COVER_LETTER.md` (if present), and `SHELVED_RESULTS.md` (if present, solely to map which held-back `REVIEWER_RESERVE` analyses already answer predicted reviewer questions!). Compute manuscript SHA-256 hashes.
+2. Lock the target journal and paper archetype (`venue_guides.md`).
+
+### Step 2 — Run 4 Independent Perspectives
+Evaluate the manuscript systematically from four distinct lenses:
+1. **Handling Editor (Desk-Triage Lens):** Assesses Title, Abstract, Cover Letter, conceptual advance, breadth of interest for the target journal, figure polish/readiness, and immediate desk-reject triggers.
+2. **Referee 1 — Domain Specialist:** Assesses biological/domain validity, missing foundational citations or competing methods, biological plausibility of interpretations, and domain-specific edge cases.
+3. **Referee 2 — Statistical & Methods Skeptic:** Assesses experimental design, confounders, baseline fairness, statistical rigor, sample independence, effect-size vs. *P*-value substance, negative controls, and reproducibility.
+4. **Referee 3 — Broad-Audience / Clarity Reviewer:** Assesses accessibility outside the narrow sub-field, narrative coherence, figure interpretability, jargon load, and whether the Discussion stays bounded by the evidence.
+
+### Step 3 — Synthesize Consensus Matrix, Reserve Mapping & Actionable Cards
+1. Write a **Simulated Editorial Summary** with:
+   - Predicted outcome band for the target venue (`Likely Desk Reject`, `Borderline / High-Risk Review`, `Major Revision Expected`, `Minor Revision Expected`) + top 3 decisive reasons;
+   - **Cross-Reviewer Issue Matrix** (`Issue | Raised By | Severity (Desk-Reject / Major / Minor) | Fixable Pre-Submission? | Covered by SHELVED_RESULTS.md?`);
+   - **R1 Reviewer-Ammo Map:** Explicitly notes which items currently in `SHELVED_RESULTS.md` (or proposed in `03_prune_cut.md`) directly preempt predicted Major/Minor objections—distinguishing what should be pulled into Main/Supplement *now* vs. kept in reserve for R1.
+2. Emit structured Recommendation Cards (`[REV-01]`, `[REV-02]`, ...) using categories: `desk_reject_risk`, `major_revision_blocker`, `minor_reviewer_concern`, `r1_reserve_match`, `rebuttal_action` (in Rebuttal Mode).
+
+### Step 4 — Mandatory Independent Self-Review Pass
+Invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, Role `Peer-Review Grounding Verifier`) to audit every `[REV-*]` card:
+1. **Already-Addressed Check:** Search `draft.md`, `Methods`, and `SUPPLEMENTARY*.md` for every "missing control / missing detail / missing citation" raised by the simulated referees—drop any critique that the manuscript already addresses (or reclassify it as a *signposting/visibility* issue rather than a missing experiment!).
+2. **Evidence Grounding Check:** Confirm every quoted claim or number matches the manuscript verbatim and that every `r1_reserve_match` actually exists in `SHELVED_RESULTS.md`.
+3. **Signal-to-Noise Trim:** Consolidate duplicate criticisms raised by multiple referees into one canonical card rather than inflating card counts.
+
+Apply verifier edits, append `## Self-Review Audit Log`, write `<manuscript_dir>/manuscript_reports/09_peer_review.md`, and validate:
+```bash
+python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<manuscript_dir>/manuscript_reports/09_peer_review.md"
+```
