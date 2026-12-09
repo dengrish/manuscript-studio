@@ -9,8 +9,10 @@ description: >-
   literature, tool-alignment, and peer-review revisions, embeds figure text
   placeholders (deferring figure rendering unless --render-figures is explicitly
   requested), revises prose following lossless density (scidedense) + /sciwrite
-  + /humanizer, and independently audits its own diff. With 0 reports present,
-  runs a clean density-aware /sciwrite + /humanizer polish pass.
+  + /humanizer (or skips Stage 4 polish/renumbering under --skip-polish for an
+  intermediate Wave-1 synthesis pass before /ms-review --wave 2), and
+  independently audits its own diff. With 0 reports present, runs a clean
+  density-aware /sciwrite + /humanizer polish pass.
 ---
 
 # `/ms-synthesize` — Report Synthesizer, Experiment Runner & Manuscript Editor
@@ -58,6 +60,7 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
      - Confirm target files, active spelling/venue caps, and whether high-density Results stats (if flagged in `STYLE_DIAGNOSTICS`) should be polished in-place only (`--strict-no-numeric-change`) or also offloaded losslessly to Supplement (`scidedense` Rule 2).
      - Take a pre-edit `snapshot`, then jump directly to **Stage 4** (full Main Body polish following `writing_contract.md`) and **Stage 5** (`audit-diff --strict-no-numeric-change` unless Supplement offloads were approved + fresh diff-auditor subagent comparing edited files against the pre-edit snapshot and `writing_contract.md`). Do **not** write an unarchived `IMPLEMENTATION_LOG.md` or run `archive-round` in polish-only mode.
 5. **Report Synthesis Mode (`>= 1` report present):**
+   - **Staged Wave-1 Pass (`--skip-polish`):** When invoked with `--skip-polish` (typically after `/ms-review --wave 1` and before `/ms-review --wave 2`), run Gate 1, Stage 1 compute/tool fixes + Gate 2, Stage 2 (if any cuts), Stage 3 substantive edits, and Stage 5 `audit-diff` + diff audit + `archive-round --label wave1`—while **skipping Stage 4 full prose polish, Stage 5 Step 1 citation renumbering, and `--render-figures`** so polishing and renumbering happen once after Wave 2. If `manuscript_reports/` contains **only Wave-1 reports** (zero `02`/`03`/`05`/`07` reports) and the user did not specify `--skip-polish`, ask at Gate 1 whether to run in `--skip-polish` mode before `/ms-review --wave 2` or run the full polish pass now.
    - Read every report in `manuscript_reports/` (plus `DEFERRED_BACKLOG.md` if present). Respect every `approved` / `rejected` status the user already marked in the Markdown cards.
    - Flag any **stale** (`manuscript_sha256` drift, or `tool_git_head` drift on `10_tool_audit.md`) or **`[INVALID]`** reports and verify affected targets against current files.
    - Build `manuscript_reports/SYNTHESIS_PLAN.md` containing:
@@ -122,6 +125,8 @@ Apply all approved substantive and structural changes in clean logical order:
 ---
 
 ### Stage 4 — Unified Density, Clarity & Voice Pass (`scidedense` + `/sciwrite` + `/humanizer`)
+*(Skipped under `--skip-polish` so Wave-2 structural/pruning edits are not prematurely polished; still keep Stage 3 new text clear and free of em dashes or AI puffery.)*
+
 Load [writing_contract.md](../../shared/references/writing_contract.md) (plus installed `/sciwrite` and `/humanizer` `SKILL.md` files if present) and revise edited/new sections (or full Main Body in zero-report polish mode) via surgical `edit_file` calls:
 1. **Statistical Density (`scidedense` Rule 1–3):** On genuinely crowded Results paragraphs (or approved density targets), keep Rule-1 primary effects/CIs/denominators/controls in Main and route Rule-2 secondary sweeps/ablation grids to Supplement with exact pointers—stopping as soon as the paragraph reads clearly (never chasing `nums/sent` or `% <=20w` quotas or creating staccato prose).
 2. **Clarity & Precision (`/sciwrite`):** Cut dead-weight clutter, revive smothered verbs, untangle buried predicates and `>60w` walls, vary sentence length naturally (`15–35w` mix), enforce Banana Rule terminology consistency and acronym definitions, strip leaked internal pipeline IDs, and ensure Abstract/Intro/Discussion hit their structural moves.
@@ -130,7 +135,7 @@ Load [writing_contract.md](../../shared/references/writing_contract.md) (plus in
 ---
 
 ### Stage 5 — Final Verification, Renumbering & Optional Figure Rendering
-1. **Sequential Numbering Alignment (if citations, figures, tables, or Supplementary Notes shifted and alignment was approved at Gate 1):**
+1. **Sequential Numbering Alignment (skip under `--skip-polish`; otherwise run if citations, figures, tables, or Supplementary Notes shifted and alignment was approved at Gate 1):**
    - **Numbered Citations:** Preview with `--dry-run`, then run deterministic transactional citation renumbering:
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" renumber \
@@ -165,8 +170,9 @@ Also run any project-local `verify_*.py` (on `*.template.md`, remind the user to
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" archive-round \
   --reports-dir "<manuscript_dir>/manuscript_reports" \
-  [--keep-file DEFERRED_BACKLOG.md]
+  [--label wave1] [--keep-file DEFERRED_BACKLOG.md]
 ```
+   *(Pass `--label wave1` when archiving an intermediate `--skip-polish` Wave-1 pass so `/ms-review --wave 2` can easily identify its archived `IMPLEMENTATION_LOG.md` and `EXPERIMENT_LOG.md`.)*
 
 ---
 
@@ -176,4 +182,4 @@ Deliver a concise summary containing:
 2. **Science & Experiments Summary:** Headline outcomes from `EXPERIMENT_LOG.md` (if Stage 1 ran).
 3. **Key Manuscript & Tool Changes:** Cuts shelved to `SHELVED_RESULTS.md` (+ pure bloat deleted + orphaned refs removed), structural/literature/peer-review updates, tool patches/packaging/Methods alignment (noting any separate tool repo with uncommitted changes to review/commit), figure placeholders embedded (or final rendered figures if `--render-figures`), and density/prose highlights.
 4. **Verification Verdict:** `audit-diff` (`HARD_INVARIANTS`, numeric & `{{placeholder}}` diff accounting, word counts, `STYLE_DIAGNOSTICS`), local `verify_*.py`, tool unit/smoke test verdict (if `TOOL-*` ran), and fresh diff-auditor verdict.
-5. **Pending Figure Placeholders, Rollback & Optional Plugin Evolution:** List of `<!-- FIGURE-PLACEHOLDER -->` blocks ready for `/ms-figures render` when finalized, any `build.py` rebuild reminder on `*.template.md`, plus the persistent backup path and exact `report_tools.py restore` rollback command. Check `report_tools.py config check --action plugin --reports-dir "<manuscript_dir>/manuscript_reports"`—only if plugin edits are enabled, optionally log real friction to `manuscript_reports/skill_feedback/ms-synthesize.md` (per `report_contract.md` §5; never edit `<plugin_dir>` directly), list any `skill_feedback/*.md` files, and suggest running **`/ms-evolve`** as an optional follow-up.
+5. **Next Step, Pending Figure Placeholders, Rollback & Optional Plugin Evolution:** If `--skip-polish` ran after Wave 1, explicitly recommend running **`/ms-review --wave 2`** on the updated manuscript next (followed by a final full `/ms-synthesize`). Otherwise list any `<!-- FIGURE-PLACEHOLDER -->` blocks ready for `/ms-figures render` when finalized, any `build.py` rebuild reminder on `*.template.md`, plus the persistent backup path and exact `report_tools.py restore` rollback command. Check `report_tools.py config check --action plugin --reports-dir "<manuscript_dir>/manuscript_reports"`—only if plugin edits are enabled, optionally log real friction to `manuscript_reports/skill_feedback/ms-synthesize.md` (per `report_contract.md` §5; never edit `<plugin_dir>` directly), list any `skill_feedback/*.md` files, and suggest running **`/ms-evolve`** as an optional follow-up.

@@ -6,10 +6,10 @@ description: >-
   (/ms-novelty, /ms-scrutinize, /ms-rescue, /ms-consistency, /ms-peer-review,
   /ms-tool, /ms-open) in parallel, then runs Wave-1-informed design and strategy
   skills in Wave 2 (/ms-structure, /ms-prune, /ms-expand, /ms-figures) in
-  parallel, validates all outputs with report_tools.py inventory --strict, and
-  presents a unified triage dashboard ready for /ms-synthesize (or strictly
-  read-only review when edits are disabled). Strictly read-only on manuscript,
-  codebase, and figure files.
+  parallel—either in a single read-only pass or split via --wave 1 / --wave 2
+  around an intermediate /ms-synthesize --skip-polish pass—validates all outputs
+  with report_tools.py inventory --strict, and presents a unified triage
+  dashboard. Strictly read-only on manuscript, codebase, and figure files.
 ---
 
 # `/ms-review` — Two-Wave Parallel Manuscript Review Orchestrator
@@ -36,7 +36,14 @@ Read [report_contract.md](../../shared/references/report_contract.md) before sta
 | **Wave 1** | Blind Ground-Truth & Open-Ended Audits | `/ms-novelty`, `/ms-scrutinize`, `/ms-rescue`, `/ms-consistency`, `/ms-peer-review`, `/ms-tool`, `/ms-open` | `01`, `04`, `06`, `08`, `09`, `10`, `11` |
 | **Wave 2** | Wave-1-Informed Design, Pruning, Expansion & Figures | `/ms-structure`, `/ms-prune`, `/ms-expand`, `/ms-figures` (spec-and-review only) | `02`, `03`, `05`, `07` |
 
-*(If the user explicitly requests `--one-wave`, launch all selected skills concurrently in a single wave.)*
+**Supported Execution Flows:**
+- **Single-Pass Read-Only Review (default):** Runs Wave 1 → Wave 2 with zero manuscript edits (best for read-only mode, late-stage drafts, or seeing all 11 reports before editing).
+- **Staged Science-First Loop (`--wave 1`, then `--wave 2`, recommended for major revisions):**
+  1. Run `/ms-review --wave 1` (executes Step 1 only).
+  2. Run `/ms-synthesize --skip-polish` to settle science, tool fixes, rescues, contradictions, citations, and reframings without premature prose polish/renumbering (archiving Wave 1 as `history/round_<ts>_wave1/`).
+  3. Run `/ms-review --wave 2` on the **edited** manuscript (executes Step 2 only, passing the latest archived Wave-1 `IMPLEMENTATION_LOG.md` & `EXPERIMENT_LOG.md` as context so Wave 2 designs on settled science and real word counts without re-proposing rejected/falsified items).
+  4. Run `/ms-synthesize` (full final pass with Stage 4 prose polish + Stage 5 citation renumbering).
+- **Single-Wave Override (`--one-wave`):** Launch all selected skills concurrently in one wave.
 
 ---
 
@@ -47,13 +54,15 @@ Read [report_contract.md](../../shared/references/report_contract.md) before sta
    - Main draft (`draft.md`, or sibling `*.template.md` source when a build-compiled `.md` exists);
    - Companion files (`SUPPLEMENTARY*.md`, `REFERENCES*.md`, `numbers.json`, `SHELVED_RESULTS.md` or legacy `CUT_FINDINGS.md`, `FIGURE_SPEC.md`, `COVER_LETTER.md`);
    - Accompanying computational tool repository/package directory (if any).
-2. Check `<manuscript_dir>/manuscript_reports/`: if reports from a prior round already exist, archive them cleanly before launching subagents so stale reports never contaminate Wave 2 or Step 3 `inventory --strict`:
+2. Check `<manuscript_dir>/manuscript_reports/`:
+   - **Fresh full review or `--wave 1`:** if reports from a prior round already exist, archive them cleanly before launching subagents so stale reports never contaminate Wave 2 or Step 3 `inventory --strict`:
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" archive-round \
   --reports-dir "<manuscript_dir>/manuscript_reports" \
   --keep-file DEFERRED_BACKLOG.md
 ```
-   *(Overwriting in place without archiving is only safe when re-running ALL existing reports; never leave unselected stale reports on disk during a partial preset run.)*
+     *(Overwriting in place without archiving is only safe when re-running ALL existing reports; never leave unselected stale reports on disk during a partial preset run.)*
+   - **`--wave 2` only:** keep any fresh, current-round Wave-1 reports already in `manuscript_reports/` (do **not** archive them away before Wave 2 reads them), and if Wave 1 was already synthesized and archived (staged loop), locate the latest `manuscript_reports/history/round_*/IMPLEMENTATION_LOG.md` and `EXPERIMENT_LOG.md` (plus active `DEFERRED_BACKLOG.md` if present) to pass to Wave 2 as read-only context. If stale prior Wave-2 reports exist from an earlier round, archive only those stale Wave-2 files or start from a clean `manuscript_reports/`.
 3. Compute the canonical SHA-256 frontmatter block and inspect active write-lock settings (`studio_config.json`) ONCE so every subagent targets the exact same file snapshot:
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" hash "<draft_path>" ["<supp_path>" ...] ["<refs_path>"]
@@ -62,7 +71,8 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" config show --reports-dir 
    *(If `allow_plugin_edits` is `false`, omit `skill_feedback/` logging instructions from subagent prompts.)*
 4. Confirm target venue (from user prompt or manuscript context) and resolve the active skill set:
    - **Default (`all` applicable):** all 7 Wave-1 + all 4 Wave-2 skills, automatically omitting `/ms-tool` if no accompanying software tool/CLI/package exists and omitting `/ms-rescue` only if there is no `SHELVED_RESULTS.md`/`CUT_FINDINGS.md`, no prior `manuscript_reports/history/`, no unincluded analyses in `docs/`/`results/`, and no git history to inspect (unless explicitly requested).
-   - **Optional presets:**
+   - **Wave filters:** `--wave 1` runs only the selected Wave-1 skills (skipping Step 2); `--wave 2` runs only the selected Wave-2 skills (skipping Step 1); omitting `--wave` runs both waves sequentially.
+   - **Optional presets (combinable with `--wave 1` / `--wave 2`):**
      - `core`: Wave 1 (`ms-novelty`, `ms-scrutinize`, `ms-consistency`, `ms-peer-review`, `ms-open`) → Wave 2 (`ms-structure`, `ms-prune`)
      - `science`: Wave 1 (`ms-novelty`, `ms-scrutinize`, `ms-rescue`, `ms-tool`, `ms-open`) → Wave 2 (`ms-expand`)
      - `writing`: Wave 1 (`ms-consistency`, `ms-peer-review`, `ms-open`) → Wave 2 (`ms-structure`, `ms-prune`, `ms-figures`)
@@ -100,8 +110,8 @@ In a **single turn**, invoke one `invoke_subagent` (`TypeName: self`) per select
 Include in every Wave-2 subagent prompt:
 - Exact path to `<plugin_dir>/skills/<skill>/SKILL.md` ("Read and follow every step verbatim, including its mandatory independent self-review subagent and final `report_tools.py validate` command; if nested subagent spawning is blocked by host depth limits, save the draft report without fabricating `## Self-Review Audit Log` and return `NEEDS_TOP_LEVEL_SELF_REVIEW`"; for `ms-figures`, specify **Mode 1 `spec-and-review` ONLY — NEVER render images**);
 - Exact manuscript file paths, target venue, `<manuscript_dir>/manuscript_reports/` output path, and the precomputed `manuscript_files` / `manuscript_sha256` YAML block;
-- Exact list of completed Wave-1 report paths in `<manuscript_dir>/manuscript_reports/` to consult as factual context;
-- Explicit guardrails: **"Strictly read-only on all manuscript, Supplement, codebase, and figure files—write ONLY your assigned report file (plus an optional `manuscript_reports/skill_feedback/<skill>.md` ONLY if you hit genuine plugin/tooling friction, per `report_contract.md` §5). Include 0–3 `adjacent_insight` cards if your vantage point surfaces a genuine cross-cutting blind spot outside your checklist (`report_contract.md` §2C). Read the listed Wave-1 reports to avoid duplicating proposals and to ground your recommendations in verified Wave-1 facts, link exact Wave-1 IDs in `Depends On` / `Potential Conflicts` where relevant, verify every manuscript quote directly, and never treat unexecuted Wave-1 proposals as settled facts."**
+- Exact list of Wave-1 context paths: either the completed active Wave-1 reports in `<manuscript_dir>/manuscript_reports/`, OR—when running `--wave 2` after a Wave-1 `/ms-synthesize --skip-polish` pass—the latest archived `IMPLEMENTATION_LOG.md` and `EXPERIMENT_LOG.md` in `<manuscript_dir>/manuscript_reports/history/` (plus active `DEFERRED_BACKLOG.md` if present);
+- Explicit guardrails: **"Strictly read-only on all manuscript, Supplement, codebase, and figure files—write ONLY your assigned report file (plus an optional `manuscript_reports/skill_feedback/<skill>.md` ONLY if you hit genuine plugin/tooling friction, per `report_contract.md` §5). Include 0–3 `adjacent_insight` cards if your vantage point surfaces a genuine cross-cutting blind spot outside your checklist (`report_contract.md` §2C). Read the listed Wave-1 reports or Wave-1 synthesis logs to avoid duplicating proposals, respect already-rejected items and falsification outcomes, ground your recommendations in verified facts, link exact active Wave-1 IDs in `Depends On` / `Potential Conflicts` where relevant, verify every manuscript quote directly, and never treat unexecuted Wave-1 proposals as settled facts."**
 - Return summary required: report path, validation status, recommendation count (`HIGH`/`MEDIUM`/`LOW`), and top 3 findings.
 
 Wait for all Wave-2 subagents to complete (completing any `NEEDS_TOP_LEVEL_SELF_REVIEW` verification + specialist revision before Step 3).
@@ -119,4 +129,7 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" inventory \
    - **Reports Table:** Wave, skill, clickable report link, card count (`HIGH`/`MEDIUM`/`LOW`), self-review status, and any skipped/failed skills.
    - **Top Convergent & `HIGH`-Priority Findings:** Highlight issues flagged independently across waves (e.g., `/ms-scrutinize` + `/ms-peer-review`).
    - **Cross-Report Conflicts & Dependencies:** Summarize all conflicts detected by `inventory` and key Wave-2 → Wave-1 `Depends On` chains.
-   - **Next Step:** If `allow_plugin_edits` is enabled and `/ms-review` itself hit real orchestration friction, optionally log it to `manuscript_reports/skill_feedback/ms-review.md` per `report_contract.md` §5. Report active write-lock status from `config show`: if `allow_manuscript_edits` is `true`, invite the user to triage card statuses and run `/ms-synthesize` (and mention `/ms-evolve` only when `allow_plugin_edits` is `true` and feedback notes exist); if edits are disabled, state clearly that the studio is in read-only review mode and omit `/ms-synthesize` / `/ms-evolve` prompts.
+   - **Next Step:** If `allow_plugin_edits` is enabled and `/ms-review` itself hit real orchestration friction, optionally log it to `manuscript_reports/skill_feedback/ms-review.md` per `report_contract.md` §5. Report active write-lock status from `config show`:
+     - If `allow_manuscript_edits` is `true` and `--wave 1` ran alone: invite the user to triage Wave-1 cards and either run `/ms-synthesize --skip-polish` followed by `/ms-review --wave 2` (staged science-first loop) or run `/ms-review --wave 2` directly before a single synthesis pass.
+     - If `allow_manuscript_edits` is `true` after a full or `--wave 2` run: invite the user to triage card statuses and run `/ms-synthesize` (mentioning `/ms-evolve` only when `allow_plugin_edits` is `true` and feedback notes exist).
+     - If edits are disabled: state clearly that the studio is in read-only review mode and omit `/ms-synthesize` / `/ms-evolve` prompts.

@@ -179,6 +179,16 @@ class TestPluginPackaging(unittest.TestCase):
         self.assertIn("config check", evo)
         self.assertIn("config check", (PLUGIN_ROOT / "skills" / "ms-figures" / "SKILL.md").read_text(encoding="utf-8"))
         self.assertIn("config show", rev_orch)
+        # v0.7.2 staged two-synthesis loop (--wave 1 / --wave 2, --skip-polish, archived Wave-1 log awareness)
+        self.assertIn("--wave 1", rev_orch)
+        self.assertIn("--wave 2", rev_orch)
+        self.assertIn("--skip-polish", rev_orch)
+        self.assertIn("--skip-polish", syn)
+        self.assertIn("--label wave1", syn)
+        for sname in ("ms-structure", "ms-prune", "ms-expand", "ms-figures"):
+            w2_txt = (PLUGIN_ROOT / "skills" / sname / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("IMPLEMENTATION_LOG.md", w2_txt, f"{sname}: missing staged Wave-1 IMPLEMENTATION_LOG.md awareness")
+            self.assertIn("EXPERIMENT_LOG.md", w2_txt, f"{sname}: missing staged Wave-1 EXPERIMENT_LOG.md awareness")
 
 
 class TestHashValidateAndInventory(unittest.TestCase):

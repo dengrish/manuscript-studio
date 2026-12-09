@@ -37,19 +37,30 @@
 
 | Command | Mode | Purpose |
 |---|---|---|
-| **`/ms-review`** | Read-only orchestrator | Discovers the manuscript bundle & SHA-256 hashes once, runs selected Wave 1 blind audits in parallel followed by selected Wave 2 design/strategy skills in parallel (with presets `all`, `core`, `science`, `writing`, or `--one-wave`), validates all outputs with `report_tools.py inventory --strict`, and presents a unified triage dashboard. |
-| **`/ms-synthesize`** | Single executing writer | Ingests all reports in `manuscript_reports/`, builds a conflict-resolved `SYNTHESIS_PLAN.md` (Gate 1), snapshots all touched files, runs approved Stage 1 tool fixes & experiments (`TOOL -> SCR -> RES -> EXP / LIT / REV`) + adversarial diagnostics (`EXPERIMENT_LOG.md`, Gate 2), shelves cuts to `SHELVED_RESULTS.md`, applies structural/literature/tool-alignment/peer-review/placeholder updates, polishes prose with `scidedense` + `/sciwrite` + `/humanizer`, runs `report_tools.py renumber --citations` + `audit-diff` + fresh diff review, writes `IMPLEMENTATION_LOG.md` (plus `DEFERRED_BACKLOG.md` if needed), and archives the completed round to `manuscript_reports/history/`. With 0 reports present, runs a clean density-aware `/sciwrite` + `/humanizer` polish pass. |
+| **`/ms-review`** | Read-only orchestrator | Discovers the manuscript bundle & SHA-256 hashes once, runs selected Wave 1 blind audits in parallel followed by selected Wave 2 design/strategy skills in parallel (with presets `all`, `core`, `science`, `writing`, `--wave 1` / `--wave 2` for staged synthesis, or `--one-wave`), validates all outputs with `report_tools.py inventory --strict`, and presents a unified triage dashboard. |
+| **`/ms-synthesize`** | Single executing writer | Ingests all reports in `manuscript_reports/`, builds a conflict-resolved `SYNTHESIS_PLAN.md` (Gate 1), snapshots all touched files, runs approved Stage 1 tool fixes & experiments (`TOOL -> SCR -> RES -> EXP / LIT / REV / OPEN`) + adversarial diagnostics (`EXPERIMENT_LOG.md`, Gate 2), shelves cuts to `SHELVED_RESULTS.md`, applies structural/literature/tool-alignment/peer-review/placeholder updates, polishes prose with `scidedense` + `/sciwrite` + `/humanizer` (or skips Stage 4 polish & citation renumbering under `--skip-polish` for an intermediate Wave-1 pass before `/ms-review --wave 2`), runs `report_tools.py renumber --citations` + `audit-diff` + fresh diff review, writes `IMPLEMENTATION_LOG.md` (plus `DEFERRED_BACKLOG.md` if needed), and archives the completed round to `manuscript_reports/history/`. With 0 reports present, runs a clean density-aware `/sciwrite` + `/humanizer` polish pass. |
 | **`/ms-evolve`** | Optional plugin updater | Strictly read-only on manuscript files; the sole skill authorized to edit `manuscript-studio` itself. Triages friction-only `manuscript_reports/skill_feedback/*.md` notes (or direct user feedback), filters out one-off overfitting/bloat, applies user-approved patches under mandatory `unittest` + fresh diff-audit gates, and archives processed feedback. |
 
 ---
 
 ## Typical Workflow
 
-1. **Run a 2-wave parallel review (or invoke individual specialist skills directly):**
-   ```text
-   Run /ms-review on docs/draft.md targeting Nature Methods.
-   ```
-   *(Or run any standalone skill directly, e.g. `Run /ms-scrutinize and /ms-tool on docs/draft.md`.)*
+1. **Run a 2-wave parallel review (single-pass or staged science-first):**
+   - **Staged science-first loop (recommended for major revisions):**
+     ```text
+     Run /ms-review --wave 1 on docs/draft.md targeting Nature Methods.
+     # Triage Wave-1 reports, then settle science, tool fixes, rescues & reframings (without premature polish):
+     Run /ms-synthesize --skip-polish on docs/draft.md.
+     # Now run Wave 2 (structure, prune, expand, figures) on the updated draft + settled numbers:
+     Run /ms-review --wave 2 on docs/draft.md targeting Nature Methods.
+     # Triage Wave-2 reports, then apply final edits + one prose polish & citation renumbering pass:
+     Run /ms-synthesize on docs/draft.md.
+     ```
+   - **Single-pass read-only review (default for read-only mode or minor revisions):**
+     ```text
+     Run /ms-review on docs/draft.md targeting Nature Methods.
+     ```
+     *(Or run any standalone skill directly, e.g. `Run /ms-scrutinize and /ms-tool on docs/draft.md`.)*
 2. **Triage the Markdown reports** in `<manuscript_dir>/manuscript_reports/` (optional: mark individual cards `approved` or `rejected` right in the Markdown files).
 3. **Synthesize and implement** everything in causality order:
    ```text
