@@ -56,7 +56,7 @@ Inspect the actual code and outputs for every analysis (plus any negative/falsif
 
 ### Step 3 — Classify Findings & Write Concrete Verification Experiments
 1. Include a **Statistical Audit Summary Table** classifying each inspected analysis (both positive claims AND falsification/null checks) as `VERIFIED`, `CONCERN_NEEDS_VERIFICATION`, `FALSE_FALSIFICATION_RISK`, or `BUG_OR_MISMATCH`.
-2. Emit structured Recommendation Cards (`[SCR-01]`, `[SCR-02]`, ...) using categories: `code_bug`, `statistical_flaw`, `verify_experiment`, `sensitivity_check`, `false_falsification_check`, `leakage_audit`, `prose_code_mismatch`, `reproducibility_fix`.
+2. Emit structured Recommendation Cards (`[SCR-01]`, `[SCR-02]`, ...) using categories: `code_bug`, `statistical_flaw`, `verify_experiment`, `sensitivity_check`, `false_falsification_check`, `leakage_audit`, `prose_code_mismatch`, `reproducibility_fix` (plus optional `adjacent_insight`, 0–3 cap per `report_contract.md` §2C, for high-leverage cross-cutting findings spotted inside scripts/data).
 3. For every `verify_experiment`, `sensitivity_check`, or `false_falsification_check` card, specify in **Action**:
    - Exact focused question (one script per question);
    - Exact existing input files/tables and environment;

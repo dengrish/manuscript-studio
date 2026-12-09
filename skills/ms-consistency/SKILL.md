@@ -50,7 +50,7 @@ Audit all 7 dimensions across Abstract ↔ Main Text ↔ Tables ↔ Figures/Plac
 
 ### Step 3 — Emit Report & Structured Cards
 1. Include a **Consistency Summary Dashboard** (`HARD_INVARIANTS` pass/fail, `PLACEHOLDER_STATUS`, `STYLE_DIAGNOSTICS` telemetry, and an **Internal Contradiction Table** if any `IC-*` conflicts exist).
-2. Emit Recommendation Cards (`[CON-01]`, `[CON-02]`, ...) using categories: `numeric_contradiction`, `claim_calibration`, `provenance_binding`, `terminology_acronym`, `crossref_or_citation`, `template_or_companion_sync`, `venue_cap_or_spelling`, `reporting_checklist`, `pending_figure_placeholder`.
+2. Emit Recommendation Cards (`[CON-01]`, `[CON-02]`, ...) using categories: `numeric_contradiction`, `claim_calibration`, `provenance_binding`, `terminology_acronym`, `crossref_or_citation`, `template_or_companion_sync`, `venue_cap_or_spelling`, `reporting_checklist`, `pending_figure_placeholder` (plus optional `adjacent_insight`, 0–3 cap per `report_contract.md` §2C).
 
 ### Step 4 — Mandatory Independent Self-Review Pass
 Invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, Role `Consistency Fact-Checker`) to audit every `[CON-*]` card:

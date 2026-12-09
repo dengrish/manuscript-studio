@@ -42,7 +42,7 @@ Evaluate the manuscript against its active **Paper Archetype** (`venue_guides.md
    - `Medium` (`1–4 hrs`, new script or straightforward public dataset pull);
    - `Major` (`>1 day`, heavy compute or large external dataset);
    - `Optional Wet-Lab / External` (clearly separated if outside local computational scope).
-2. Emit structured Recommendation Cards (`[EXP-01]`, `[EXP-02]`, ...) using categories: `external_validation`, `mechanistic_analysis`, `baseline_benchmark`, `ablation_study`, `boundary_failure_analysis`, `scaling_case_study`, `optional_external_experiment`.
+2. Emit structured Recommendation Cards (`[EXP-01]`, `[EXP-02]`, ...) using categories: `external_validation`, `mechanistic_analysis`, `baseline_benchmark`, `ablation_study`, `boundary_failure_analysis`, `scaling_case_study`, `optional_external_experiment` (plus optional `adjacent_insight`, 0–3 cap per `report_contract.md` §2C).
 3. In each card's **Action**, specify:
    - Exact scientific question/hypothesis;
    - Exact input data paths (verified on disk) or named public accession/database;

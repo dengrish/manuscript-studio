@@ -49,7 +49,7 @@ Evaluate every section explicitly against [section_guidelines.md](../../shared/r
 2. If major reorganization could substantially improve the paper, present **both**:
    - **Option A — Targeted Restructuring (Preserve Core Spine):** Reorder/tighten headings, improve transitions, execute clear Main ↔ Supplement moves, and fix weak section openings/closings.
    - **Option B — Bold Re-Architecture (Major / Near-Complete Rewrite):** Present a full **Proposed Reverse Outline** and **Cross-Section Move Table** (`Item | From | To | Rationale`) showing why a fundamentally different narrative spine tells the story far more compellingly.
-3. Emit structured Recommendation Cards (`[STR-01]`, `[STR-02]`, ...) using categories: `rewrite_title_headings`, `rewrite_section`, `reorder_sections`, `merge_or_split`, `move_results`, `move_to_supplement`, `promote_from_supplement`, `legend_structure`, `methods_supplement_alignment`, `full_rearchitecture`.
+3. Emit structured Recommendation Cards (`[STR-01]`, `[STR-02]`, ...) using categories: `rewrite_title_headings`, `rewrite_section`, `reorder_sections`, `merge_or_split`, `move_results`, `move_to_supplement`, `promote_from_supplement`, `legend_structure`, `methods_supplement_alignment`, `full_rearchitecture` (plus optional `adjacent_insight`, 0–3 cap per `report_contract.md` §2C).
 
 ### Step 4 — Mandatory Independent Self-Review Pass
 Invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, Role `Structural Dependency Auditor`) with the draft report and manuscript files to check every `[STR-*]` card:

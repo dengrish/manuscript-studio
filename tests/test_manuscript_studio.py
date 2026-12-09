@@ -153,6 +153,12 @@ class TestPluginPackaging(unittest.TestCase):
         self.assertIn("Never Touch Manuscript Files", evo)
         self.assertIn("/ms-evolve", syn)
         self.assertIn("all 13:", (PLUGIN_ROOT / "shared" / "references" / "report_contract.md").read_text(encoding="utf-8"))
+        # v0.6.2 bounded adjacent_insight cross-cutting lens across all 10 specialists + orchestrators
+        self.assertIn("adjacent_insight", (PLUGIN_ROOT / "shared" / "references" / "report_contract.md").read_text(encoding="utf-8"))
+        self.assertIn("adjacent_insight", rev_orch)
+        self.assertIn("adjacent_insight", syn)
+        for sname in SPECIALIST_SKILLS:
+            self.assertIn("adjacent_insight", (PLUGIN_ROOT / "skills" / sname / "SKILL.md").read_text(encoding="utf-8"), f"{sname}: missing adjacent_insight")
 
 
 class TestHashValidateAndInventory(unittest.TestCase):

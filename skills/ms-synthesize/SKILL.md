@@ -58,7 +58,7 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
         - `SCR-*` / `TOOL-*` vs. `CUT-*` -> Run verification check or tool-bug check first (Stage 1), then decide cut vs. keep at Gate 2;
         - `CUT-*` vs. `LIT-*` / `EXP-*` / `RES-*` / `FIG-*` / `REV-*` / `CON-*` / `TOOL-*` -> Recommend a clear winner with rationale and let the user override at Gate 1;
         - `STR-*` Option A vs. Option B -> Recommend one clearly and ask the user to confirm.
-     2. **Ordered Execution Plan:** Map every proposed/approved `Rec-ID` across Stages 1–5 (including `REV-*` and `TOOL-*` cards, noting `render_figures: OFF` unless `--render-figures` was explicitly requested).
+     2. **Ordered Execution Plan:** Map every proposed/approved `Rec-ID` across Stages 1–5 (including `REV-*`, `TOOL-*`, and any `adjacent_insight` cards routed by action type to Stage 1 compute, Stage 2 prune, Stage 3 structure/tool/figures, or Stage 4 prose; noting `render_figures: OFF` unless `--render-figures` was explicitly requested).
      3. **Compute, Snapshot & Cap Budget:** List all Stage 1 scripts/experiments and any tool source files to patch, every file to include in the Gate-1 snapshot (`draft`, supplements, refs, active shelved archive—`SHELVED_RESULTS.md` or legacy `CUT_FINDINGS.md`, `numbers.json`, companion docs, and modified scripts/tool files), active venue hard caps, locked spelling variety, and sequential renumbering policy (deterministic `--citations` renumbering via `report_tools.py renumber`, plus explicit `edit_file` updates verified read-only by `preflight` for any shifted figures, tables, or Supplementary Notes).
 
 ### Gate 1 — User Approval & Pre-Edit Safety Snapshot

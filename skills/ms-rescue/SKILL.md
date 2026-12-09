@@ -40,6 +40,7 @@ Systematically inspect every available historical source:
    - `re_include` — Previously shelved valid analysis/result whose relevance jumped given the current manuscript thesis, reframing, or reviewer anticipation (ready to integrate into Main Results or Supplement without major recomputation).
    - `rescue_candidate` — Previously failed, noisy, confounded, or incomplete analysis that can now be salvaged with a specific, concrete fix (e.g., applying the corrected normalization, running on the expanded dataset, fixing a known bug, or using a proper phylogenetic/clustered model).
    - `promote_to_reviewer_reserve` — Uncatalogued past experiment in `docs/`/`results/` that shouldn't enter Main Text now but should be documented in `SHELVED_RESULTS.md` as ready R1 rebuttal ammo.
+   - `adjacent_insight` *(optional, 0–3 cap per `report_contract.md` §2C)* — Cross-cutting blind spot or framing opportunity surfaced from historical logs, archived drafts, or `git log`.
 3. For every card, **Evidence & Rationale** MUST state: exact file/commit provenance, *original reason dropped/abandoned*, and *what changed now*. For `rescue_candidate` cards, **Action** MUST include the exact fix script/data plan and a **falsification criterion**.
 
 ### Step 4 — Mandatory Independent Self-Review Pass

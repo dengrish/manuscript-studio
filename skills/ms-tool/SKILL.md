@@ -74,6 +74,7 @@ Inspect the actual tool code, configs, docs, and tests across all six axes:
    - `cli_docs_tutorial`
    - `reproducibility_test_gap`
    - `release_hygiene`
+   - `adjacent_insight` *(optional, 0–3 cap per `report_contract.md` §2C)* — High-leverage cross-cutting opportunity surfaced from inspecting the software repo (e.g., an under-emphasized scaling strength, existing repo benchmark/plot suited for `Fig. 1`, or positioning shift).
 
 ### Step 4 — Mandatory Independent Self-Review Pass
 Invoke a **fresh subagent instructed strictly read-only** (`invoke_subagent`, TypeName `self` with an explicit "Strictly read-only: do not modify any files" prompt whenever external model-weight/Zenodo download URLs were checked, else `research`, Role `Software Bug & Alignment Verifier`) with the draft report, manuscript paths, and tool repo paths to audit every `[TOOL-*]` card:

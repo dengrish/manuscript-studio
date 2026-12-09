@@ -43,6 +43,7 @@ For each discrete claim `C1..Ck` and core methodological component, conduct syst
    - `replace_secondary_citation` — Swap review/secondary citation for the verified primary source.
    - `reframe` — Concrete, truthful re-anchoring of existing results to highlight what is genuinely distinct relative to closest prior work (e.g., broader scope, stronger mechanistic resolution, overturning an assumption, unifying two separate literatures).
    - `novelty_analysis` — A concrete new analysis or head-to-head comparison against prior work that would create unmistakable novelty (specifying data source, test, and falsification criterion; note potential synergy with `/ms-expand`).
+   - `adjacent_insight` *(optional, 0–3 cap per `report_contract.md` §2C)* — High-leverage cross-cutting blind spot surfaced through the literature lens (e.g., recurring confounds or benchmark standards referees demanded on competing papers).
 
 ### Step 4 — Mandatory Independent Self-Review Pass
 Before saving the final report, invoke a **fresh subagent instructed strictly read-only** (`invoke_subagent`, TypeName `self`, Role `Citation & Novelty Verifier`, instructing it not to modify any files—using `self` rather than `research` so it retains live web/DOI verification access) with the draft report and manuscript paths to audit every `[LIT-*]` card:

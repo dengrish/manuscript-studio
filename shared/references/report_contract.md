@@ -82,6 +82,7 @@ Field rules:
 - **Priority:** `HIGH`, `MEDIUM`, or `LOW`.
 - **Status:** Always written as `proposed` by specialist skills. Humans may edit `proposed` to `approved` or `rejected` directly in the Markdown file before running `/ms-synthesize`, which honors those decisions automatically.
 - **Target:** `<filename> :: <section / Fig. N / Table N / script path>` using consistent section/figure names so `report_tools.py inventory` can detect cross-report target overlaps.
+- **Open-Ended Cross-Cutting Findings (`adjacent_insight`, 0–3 cap):** Keep ~85–90% of effort on your core mandate, then apply a brief open-ended lens: if your specific vantage point (literature, code, tool repo, archive, figures, or referee read) surfaces a genuine high-leverage issue, missed opportunity, or intersectional blind spot outside your core checklist, emit **0–3** cards in the same report with `Category: adjacent_insight` (0 if nothing high-signal emerged). Only emit findings rooted in your vantage point—never generic remarks on another skill's core job—name the adjacent skill(s) in **Evidence & Rationale**, and subject every `adjacent_insight` card to the same mandatory self-review verification.
 - **Zero-Recommendation Reports:** If a specialist finds the manuscript genuinely clean on its axis, set `recommendation_count: 0`, write `No changes recommended.` under `## Recommendations`, and still include `## Self-Review Audit Log`.
 
 ### D. Mandatory Independent Self-Review Audit Log

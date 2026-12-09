@@ -45,7 +45,7 @@ Evaluate the manuscript systematically from four distinct lenses:
    - Predicted outcome band for the target venue (`Likely Desk Reject`, `Borderline / High-Risk Review`, `Major Revision Expected`, `Minor Revision Expected`) + top 3 decisive reasons;
    - **Cross-Reviewer Issue Matrix** (`Issue | Raised By | Severity (Desk-Reject / Major / Minor) | Fixable Pre-Submission? | Covered by SHELVED_RESULTS.md?`);
    - **R1 Reviewer-Ammo Map:** Explicitly notes which items currently in `SHELVED_RESULTS.md` (and, in standalone mode only—not `/ms-review` Wave 1—proposed in `03_prune_cut.md`) directly preempt predicted Major/Minor objections—distinguishing what should be pulled into Main/Supplement *now* vs. kept in reserve for R1.
-2. Emit structured Recommendation Cards (`[REV-01]`, `[REV-02]`, ...) using categories: `desk_reject_risk`, `major_revision_blocker`, `minor_reviewer_concern`, `r1_reserve_match` (Simulated Panel Mode), or `rebuttal_experiment`, `rebuttal_edit`, `rebuttal_clarification`, `rebuttal_pushback` (External Rebuttal Mode).
+2. Emit structured Recommendation Cards (`[REV-01]`, `[REV-02]`, ...) using categories: `desk_reject_risk`, `major_revision_blocker`, `minor_reviewer_concern`, `r1_reserve_match` (Simulated Panel Mode), or `rebuttal_experiment`, `rebuttal_edit`, `rebuttal_clarification`, `rebuttal_pushback` (External Rebuttal Mode), plus optional `adjacent_insight` (0–3 cap per `report_contract.md` §2C).
 
 ## Procedure (External Rebuttal Mode)
 When the user supplies actual editor/referee comments:

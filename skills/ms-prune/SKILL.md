@@ -48,7 +48,7 @@ Evaluate every candidate cut and assign exactly one category:
    - **Display Anchors:** Any Figure/panel, Table, or Supplementary Note left uncited if this passage is removed.
    - **Acronym First-Use:** Any acronym whose sole Main-Text definition sits inside the cut passage (must move expansion to the next earliest use).
    - **Downstream Prose Dependencies:** Any Abstract, Discussion, or later Results sentence that references the cut finding and must be trimmed in lockstep.
-3. Emit a dedicated **Orphaned References Summary Table** plus cards (`category: remove_orphaned_reference`) listing exact citation numbers/keys and confirming `0` remaining occurrences outside the proposed cuts.
+3. Emit a dedicated **Orphaned References Summary Table** plus cards (`category: remove_orphaned_reference`) listing exact citation numbers/keys and confirming `0` remaining occurrences outside the proposed cuts (plus optional `adjacent_insight`, 0–3 cap per `report_contract.md` §2C, if scope-mapping surfaces a high-leverage cross-cutting gap).
 
 ### Step 4 — Mandatory Independent Self-Review Pass
 Invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, Role `Pruning & Integrity Verifier`) with the draft report and manuscript files to verify:
