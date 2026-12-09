@@ -17,7 +17,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) and [venue
 
 ## Guardrails
 
-1. **Read-Only on Manuscript & Codebase:** Write ONLY `<manuscript_dir>/manuscript_reports/05_analysis_expand.md`. Never execute new analyses or edit files (approved experiments run in `/ms-synthesize` Stage 1).
+1. **Read-Only on Manuscript & Codebase:** Write ONLY `<manuscript_dir>/manuscript_reports/05_analysis_expand.md` (plus optional `skill_feedback/ms-expand.md` per `report_contract.md` §5). Never execute new analyses or edit files (approved experiments run in `/ms-synthesize` Stage 1).
 2. **Grounded in Real Data & Feasibility:** Inspect the workspace data/code inventory first. Clearly separate **locally runnable computational analyses** (using existing workspace data or accessible public datasets) from **optional external/wet-lab experiments** so proposals stay practical.
 3. **Falsificationist Design (Zero p-Hacking):** Frame every proposed analysis to test a sharp scientific hypothesis or stress-test a boundary condition—never suggest fishing across thresholds/subsets until something becomes significant. Every proposal must state what happens if the result is null.
 

@@ -158,7 +158,12 @@ class TestPluginPackaging(unittest.TestCase):
         self.assertIn("adjacent_insight", rev_orch)
         self.assertIn("adjacent_insight", syn)
         for sname in SPECIALIST_SKILLS:
-            self.assertIn("adjacent_insight", (PLUGIN_ROOT / "skills" / sname / "SKILL.md").read_text(encoding="utf-8"), f"{sname}: missing adjacent_insight")
+            stxt = (PLUGIN_ROOT / "skills" / sname / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("adjacent_insight", stxt, f"{sname}: missing adjacent_insight")
+            self.assertIn(f"skill_feedback/{sname}.md", stxt, f"{sname}: missing skill_feedback exception in Guardrail")
+        # v0.6.3 M4: Wave-1 depth-limit fallback finishes BEFORE launching Wave 2
+        self.assertIn("before launching Wave 2", rev_orch)
+        self.assertIn("before starting Wave 2", rev_orch)
 
 
 class TestHashValidateAndInventory(unittest.TestCase):
@@ -1463,6 +1468,192 @@ Main body prose.
             cp_u = run_cli("preflight", "--draft", str(unclosed), "--json")
             self.assertEqual(cp_u.returncode, 1)
             self.assertIn("Unclosed '$$'", " ".join(json.loads(cp_u.stdout)["HARD_INVARIANTS"]["blockers"]))
+
+
+class TestRound4HardeningRegressions(unittest.TestCase):
+    def test_v063_c1_m2_underscore_italics_bio_ids_and_blank_line_doi_refs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            draft.write_text(
+                """# Study
+
+## Results
+
+First we tested *Bacillus subtilis*[2], then _Escherichia coli_[1], UniRef_50[3], E.coli[4], and each row[5] with microbial mat[6] and attention tensor[7]. Keep x_i[1] and df.iloc[2] untouched. Cost was $50/sample [2], max=$100.
+
+## References
+
+1. Ref 1 (E. coli).
+
+https://doi.org/10.1038/e-coli
+
+2. Ref 2 (B. subtilis).
+
+3. Ref 3 (UniRef).
+4. Ref 4.
+5. Ref 5.
+6. Ref 6.
+7. Ref 7.
+
+---
+*Footer stays at bottom.*
+""",
+                encoding="utf-8",
+            )
+            cp = run_cli("renumber", "--draft", str(draft), "--citations", "--json")
+            self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+            res = json.loads(cp.stdout)
+            # C1 + M2: ALL 7 refs parsed and remapped ({2:1, 1:2, 3:3, ...})
+            self.assertEqual(res["citations"]["mapping"], {"2": 1, "1": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7})
+            nd = draft.read_text(encoding="utf-8")
+            self.assertIn("*Bacillus subtilis*[1], then _Escherichia coli_[2], UniRef_50[3], E.coli[4], and each row[5]", nd)
+            self.assertIn("Cost was $50/sample [1], max=$100.", nd)
+            self.assertIn("Keep x_i[1] and df.iloc[2] untouched.", nd)
+            self.assertIn("2. Ref 1 (E. coli).\nhttps://doi.org/10.1038/e-coli", nd)
+            self.assertLess(nd.index("7. Ref 7."), nd.index("---\n*Footer stays at bottom.*"))
+
+    def test_v063_c2_c3_m2_plural_ranges_bio_panel_tails_and_placeholder_panel_titles(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            supp = root / "SUPPLEMENTARY.md"
+            draft.write_text(
+                """# Study
+
+## Results
+
+As shown in Figs. 1–2, 120 genomes were analyzed (Figs. 1a–b, 42 isolates passed QC).
+In Tables 1–2, 5 cohorts exceeded threshold, and in Figs. 1, 2, 77 samples replicated.
+See Supplementary Figs. S1–S2, 33 controls.
+Panels: (Fig. 1a, p-value < 0.001, t-test, k-mer, e.g., cohort A, s.d. = 0.2) and (Fig. 1A, E. coli, T-cell, R^2 = 0.85, F(1,20) = 5.4, N/A, I observed).
+Inline code `scores[1]` and math $M[2]$ plus $2.5 \\times 10^{-4}$ are preserved.
+
+<!-- FIGURE-PLACEHOLDER: Fig. 1 | status: pending-render -->
+**Fig. 1 | Main summary.**
+- **Panel a: Overview** of host range.
+- **Panel b:** Validation curve.
+- **Draft legend:** Concise summary.
+<!-- /FIGURE-PLACEHOLDER -->
+
+**FIG. 2 | Secondary panel.**
+**Table 1 | T1.**
+**Table 2 | T2.**
+""",
+                encoding="utf-8",
+            )
+            supp.write_text("### Supplementary Fig. S1\nA.\n### Supplementary Fig. S2\nB.\n", encoding="utf-8")
+
+            # C2 + C3 + m2: ZERO false blockers!
+            cp = run_cli("preflight", "--draft", str(draft), "--supp", str(supp), "--json")
+            self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+            res = json.loads(cp.stdout)
+            self.assertTrue(res["HARD_INVARIANTS"]["passed"], res["HARD_INVARIANTS"]["blockers"])
+            # m2: both Panel a (with `: Title` inside bold) and Panel b extracted, AND uppercase FIG. 2 legend counted
+            ph1 = res["PLACEHOLDER_STATUS"]["pending_figure_placeholders"][0]
+            self.assertEqual(ph1["panels"], ["a", "b"])
+            self.assertTrue(any(l["label"] == "FIG. 2" for l in res["word_counts"]["legends"]))
+
+            # C2 + m3 + m4: audit-diff --strict-no-numeric-change catches mutating prose numbers after ranges & inline code/math indices
+            bk = root / "bk"
+            self.assertEqual(run_cli("snapshot", "--files", str(draft), str(supp), "--out", str(bk)).returncode, 0)
+            mut = (
+                draft.read_text(encoding="utf-8")
+                .replace("Figs. 1–2, 120 genomes", "Figs. 1–2, 999 genomes")
+                .replace("Tables 1–2, 5 cohorts", "Tables 1–2, 888 cohorts")
+                .replace("`scores[1]`", "`scores[7]`")
+                .replace("$M[2]$", "$M[8]$")
+            )
+            draft.write_text(mut, encoding="utf-8")
+            cp_mut = run_cli("audit-diff", "--before", str(bk), "--draft", str(draft), "--supp", str(supp), "--strict-no-numeric-change", "--json")
+            self.assertEqual(cp_mut.returncode, 1)
+            nd = json.loads(cp_mut.stdout)["numeric_diff"]
+            for tok in ("120", "5", "1", "2"):
+                self.assertIn(tok, nd["unaccounted_dropped_tokens"])
+            for tok in ("999", "888", "7", "8"):
+                self.assertIn(tok, nd["added_tokens"])
+
+            # M5: audit-diff with explicit --draft NOT in snapshot MUST fail closed (exit 1)
+            other = root / "draft.template.md"
+            other.write_text("# Other\n", encoding="utf-8")
+            self.assertEqual(run_cli("audit-diff", "--before", str(bk), "--draft", str(other)).returncode, 1)
+
+    def test_v063_m1_m1_adjacent_insight_conflicts_and_strict_rec_id_deps(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            draft.write_text("# D\n", encoding="utf-8")
+            sha = hashlib.sha256(draft.read_bytes()).hexdigest()
+            rdir = root / "manuscript_reports"
+            rdir.mkdir()
+            (rdir / "03_prune_cut.md").write_text(
+                f"""---
+skill: ms-prune
+generated_at: "2026-12-09T01:00:00Z"
+manuscript_files:
+  - draft.md
+manuscript_sha256:
+  draft.md: "{sha}"
+target_venue: "Nature"
+self_review_status: PASSED
+recommendation_count: 1
+---
+
+### [CUT-01] Cross-cutting framing idea
+- **Priority:** MEDIUM
+- **Category:** `adjacent_insight`
+- **Target:** `draft.md :: Fig. 1`
+- **Status:** `proposed`
+- **Depends On:** `reconciles IC-01 and COVID-19 subset`
+  - `[TOOL-01]`
+- **Potential Conflicts:** `none`
+- **Evidence & Rationale:** Adjacent insight, not a cut.
+- **Action:** Highlight scaling in Fig. 1.
+- **Self-Review Check:** `VERIFIED` — ok.
+
+## Self-Review Audit Log
+- Checked 1 item.
+""",
+                encoding="utf-8",
+            )
+            (rdir / "10_tool_audit.md").write_text(
+                f"""---
+skill: ms-tool
+generated_at: "2026-12-09T01:00:00Z"
+manuscript_files:
+  - draft.md
+manuscript_sha256:
+  draft.md: "{sha}"
+target_venue: "Nature"
+self_review_status: PASSED
+recommendation_count: 1
+---
+
+### [TOOL-01] Tool bug
+- **Priority:** HIGH
+- **Category:** `tool_bug`
+- **Target:** `draft.md :: Fig. 1`
+- **Status:** `proposed`
+- **Depends On:** `none`
+- **Potential Conflicts:** `none`
+- **Evidence & Rationale:** Bug.
+- **Action:** Fix bug; Affects manuscript numbers: yes.
+- **Self-Review Check:** `VERIFIED` — ok.
+
+## Self-Review Audit Log
+- Checked 1 item.
+""",
+                encoding="utf-8",
+            )
+            cp = run_cli("inventory", "--reports-dir", str(rdir), "--manuscript", str(draft), "--strict", "--json")
+            self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+            inv = json.loads(cp.stdout)
+            # M1: CUT-01 (adjacent_insight) vs TOOL-01 must NOT classify as scrutinize_vs_cut!
+            self.assertEqual(len(inv["conflicts"]), 1)
+            self.assertEqual(inv["conflicts"][0]["type"], "multi_skill_same_target")
+            # m1: Multi-line Depends On parses [TOOL-01] and ignores IC-01 / COVID-19!
+            self.assertEqual(inv["dependencies"], [{"from": "CUT-01", "depends_on": "TOOL-01"}])
+            self.assertEqual(inv["dangling_dependencies"], [])
 
 
 if __name__ == "__main__":

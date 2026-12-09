@@ -22,7 +22,7 @@ Read [report_contract.md](../../shared/references/report_contract.md), [section_
 1. **`spec-and-review` mode (DEFAULT — ZERO rendering, strictly read-only on manuscript & live figures):**
    - Never render, overwrite, or generate image files in the manuscript/figures directory.
    - Propose new figures, revise existing `<!-- FIGURE-PLACEHOLDER -->` text blocks, visually critique any *already-rendered* PNGs/PDFs on disk, and recommend figure additions, removals, or Main ↔ Extended Data / Supplement moves.
-   - Write complete, ready-to-embed `<!-- FIGURE-PLACEHOLDER: Fig. N -->` text blocks inside `manuscript_reports/07_figure_studio.md` so `/ms-synthesize` incorporates them as placeholders while the paper iterates.
+   - Write complete, ready-to-embed `<!-- FIGURE-PLACEHOLDER: Fig. N -->` text blocks inside `manuscript_reports/07_figure_studio.md` (plus optional `skill_feedback/ms-figures.md` per `report_contract.md` §5) so `/ms-synthesize` incorporates them as placeholders while the paper iterates.
 2. **`render` mode (EXPLICIT ONLY — invoke via `/ms-figures render` or `/ms-synthesize --render-figures` at the very end):**
    - Render finalized figures from locked data/placeholders once text, structure, and analyses are complete.
 

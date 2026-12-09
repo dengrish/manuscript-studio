@@ -18,7 +18,7 @@ Read [report_contract.md](../../shared/references/report_contract.md), [section_
 
 ## Guardrails
 
-1. **Read-Only on Manuscript Files:** Write ONLY `<manuscript_dir>/manuscript_reports/02_structure_cohesion.md`. Never edit manuscript files.
+1. **Read-Only on Manuscript Files:** Write ONLY `<manuscript_dir>/manuscript_reports/02_structure_cohesion.md` (plus optional `skill_feedback/ms-structure.md` per `report_contract.md` §5). Never edit manuscript files.
 2. **Evidence & Logical-Order Integrity:** Never invent findings to smooth a story arc, and never propose moving a result ahead of a metric, cohort, or control required to understand it.
 3. **No Cosmetic Churn:** If a section is already well structured and cohesive, explicitly mark it `KEEP` rather than inventing busywork rewrites.
 

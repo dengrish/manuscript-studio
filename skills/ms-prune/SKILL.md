@@ -18,7 +18,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) and [venue
 
 ## Guardrails
 
-1. **Read-Only on Manuscript Files:** Write ONLY `<manuscript_dir>/manuscript_reports/03_prune_cut.md`. Never edit `draft.md`, `REFERENCES*.md`, or `SHELVED_RESULTS.md`.
+1. **Read-Only on Manuscript Files:** Write ONLY `<manuscript_dir>/manuscript_reports/03_prune_cut.md` (plus optional `skill_feedback/ms-prune.md` per `report_contract.md` §5). Never edit `draft.md`, `REFERENCES*.md`, or `SHELVED_RESULTS.md`.
 2. **Hard Integrity Guardrail (`NO_CHERRY_PICKING`):**
    - Cutting a **methodologically unreliable, confounded, underpowered, or failed-QC** exploratory analysis (`LOW_POWER_OR_UNRELIABLE`) to `SHELVED_RESULTS.md` is valid **only** when the report documents the exact reliability/QC flaw and cross-links `/ms-scrutinize` to confirm whether it should be fixed or dropped.
    - **Never** recommend silently cutting a *methodologically valid* negative control, failed replication, or contradicting subgroup that directly undermines a headline claim remaining in the manuscript. Flag such items explicitly as `MUST_RECONCILE_OR_QUALIFY` (either narrow/qualify the headline claim, keep the caveat, or fix a genuine bug via `/ms-scrutinize`).

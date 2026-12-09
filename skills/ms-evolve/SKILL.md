@@ -26,7 +26,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) §5 before
    - bloats concise skills without a concrete observed failure (prefer tightening or replacing an unclear line over appending new sections; never re-introduce always-on `rules/`);
    - adds fragile regex heuristics to `shared/scripts/ms_manuscript.py` where downgrading a check to an advisory warning or clarifying a `SKILL.md` instruction is safer.
 3. **Human Approval Before Any Plugin Edit:** Present the filtered change plan first and wait for explicit approval before editing any file in `<plugin_dir>`.
-4. **Mandatory Unit-Test & Fresh Diff Gate:** Never leave `<plugin_dir>` with failing tests or broken skill links. If `unittest` fails and cannot be cleanly fixed, revert `<plugin_dir>` changes immediately. Never push to git remotes without explicit user confirmation.
+4. **Mandatory Unit-Test & Fresh Diff Gate:** Never leave `<plugin_dir>` with failing tests or broken skill links. If `unittest` fails and cannot be cleanly fixed, revert **only the specific files modified by `/ms-evolve`** immediately (never run `git reset --hard` on a dirty plugin tree). Never push to git remotes without explicit user confirmation.
 
 ---
 
@@ -59,7 +59,7 @@ Present a compact **Plugin Evolution Plan** to the user:
 ```bash
 python3 -m unittest discover -s "<plugin_dir>/tests" -v
 ```
-   - Every test MUST pass (`OK`). If any failure cannot be resolved cleanly, revert edits immediately.
+   - Every test MUST pass (`OK`). If any failure cannot be resolved cleanly, revert only the files modified by `/ms-evolve` immediately.
 4. **Fresh-Context Plugin Diff Audit:** Invoke a fresh read-only subagent (`invoke_subagent`, TypeName `research`, Role `Plugin Evolution Diff Auditor`) with `git -C "<plugin_dir>" diff` to verify:
    - No unintended side effects, prompt bloat, or contradictions with other skills or `report_contract.md`;
    - No hardcoded manuscript-specific names, paths, or values leaked into the plugin;

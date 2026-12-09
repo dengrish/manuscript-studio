@@ -157,8 +157,8 @@ def mask_spans(
 
     def _save_inline_math(m: re.Match[str]) -> str:
         inner = m.group(1)
-        # Preserve currency prose ("$5 per run ... $10") rather than masking it as LaTeX math
-        if re.match(r"^\d[\d,.]*\s+[a-zA-Z]", inner) or re.search(
+        # Preserve currency prose ("$5 per run ... $10", "$50/sample ... $100") rather than masking as LaTeX math
+        if re.match(r"^\d[\d,.]*(?:\s+|/)[a-zA-Z]", inner) or re.search(
             r"\b(?:Fig|Table|Note|Supplementary)\b", inner
         ):
             return m.group(0)
@@ -220,7 +220,7 @@ def extract_figure_placeholders(
 
     panel_re = re.compile(
         r"^\s*-\s+\*\*Panels?\s+([a-zA-Z](?:\s*(?:,\s*and\s*|,\s*|\band\b|&|–|-)\s*[a-zA-Z])*)"
-        r"(?:\s*\([^)]*\))?\s*:?\*\*",
+        r"(?:\s*\([^)]*\))?(?:\s*[:—-][^*]*)?\*\*",
         re.IGNORECASE,
     )
 

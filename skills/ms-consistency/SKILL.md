@@ -18,7 +18,7 @@ Read [report_contract.md](../../shared/references/report_contract.md), [writing_
 
 ## Guardrails
 
-1. **Read-Only on Manuscript Files:** Write ONLY `<manuscript_dir>/manuscript_reports/08_consistency_audit.md`. Never edit manuscript files or `numbers.json`.
+1. **Read-Only on Manuscript Files:** Write ONLY `<manuscript_dir>/manuscript_reports/08_consistency_audit.md` (plus optional `skill_feedback/ms-consistency.md` per `report_contract.md` §5). Never edit manuscript files or `numbers.json`.
 2. **Hard Invariants vs. Human-Only Style Diagnostics:** Strictly preserve the separation from `report_tools.py preflight`—never escalate human-only style diagnostics (sentence cadence, inline numeric density, soft margins) into `HIGH` blockers.
 3. **Exact Evidence Quotes:** Every contradiction or inconsistency must quote the exact conflicting passages, files, and line numbers verbatim. Never guess which conflicting number is correct unless a canonical `numbers.json` or raw output script proves it.
 

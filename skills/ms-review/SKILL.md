@@ -24,7 +24,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) before sta
 1. **Strictly Read-Only on Manuscript, Code & Figures:** Never edit manuscript files, Supplements, `SHELVED_RESULTS.md`, analysis scripts, tool-repo files, or rendered figures. Never invoke `/ms-figures` in `render` mode during `/ms-review`—always run it in default read-only `spec-and-review` mode.
 2. **Preserve Wave-1 Epistemic Independence:** Wave-1 subagents must NOT read each other's reports; they audit primary sources directly (literature, code/data, archives, numeric parity, tool repo, and blind referee read) so convergent findings stay genuinely independent.
 3. **No Cascading Groupthink in Wave 2:** Wave-2 subagents read completed Wave-1 reports as factual context (avoiding duplicate proposals and declaring explicit `Depends On` / `Potential Conflicts` IDs), while independently verifying all manuscript quotes and never treating unexecuted Wave-1 proposals as settled facts.
-4. **Always Invoke `TypeName: self` for Specialist Subagents (with Depth-Limit Fallback):** Each specialist skill must write its own report into `manuscript_reports/`, run `report_tools.py validate`, and spawn its own independent self-review subagent (which requires `TypeName: self`, not read-only `research`). Instruct every subagent explicitly to write ONLY its assigned report file. **Nesting-depth fallback:** if the host runtime blocks nested subagent spawning inside a specialist (depth-1 cap), instruct the specialist to save its draft report without fabricating a self-review log and return `NEEDS_TOP_LEVEL_SELF_REVIEW`; `/ms-review` then runs the independent self-review verifier subagents directly from the top level before Step 3 `inventory --strict`.
+4. **Always Invoke `TypeName: self` for Specialist Subagents (with Wave-Scoped Depth-Limit Fallback):** Each specialist skill must write its own report into `manuscript_reports/`, run `report_tools.py validate`, and spawn its own independent self-review subagent (which requires `TypeName: self`, not read-only `research`). Instruct every subagent explicitly to write ONLY its assigned report file (plus an optional `skill_feedback/<skill>.md` per `report_contract.md` §5). **Nesting-depth fallback:** if the host runtime blocks nested subagent spawning inside a specialist (depth-1 cap), instruct the specialist to save its draft report without fabricating a self-review log and return `NEEDS_TOP_LEVEL_SELF_REVIEW`; `/ms-review` then runs the independent self-review verifier subagents from the top level and messages each specialist via `send_message` to apply verifier drops/revisions, append `## Self-Review Audit Log`, and re-run `validate`—completing Wave-1 verification **before launching Wave 2** (never feeding unverified Wave-1 drafts to Wave 2) and Wave-2 verification before Step 3 `inventory --strict`.
 
 ---
 
@@ -77,12 +77,12 @@ In a **single turn**, invoke one `invoke_subagent` (`TypeName: self`) per select
 - `ms-tool` → Role `Computational Tool Auditor`
 
 Include in every Wave-1 subagent prompt:
-- Exact path to `<plugin_dir>/skills/<skill>/SKILL.md` ("Read and follow every step verbatim, including its mandatory independent self-review subagent and final `report_tools.py validate` command");
+- Exact path to `<plugin_dir>/skills/<skill>/SKILL.md` ("Read and follow every step verbatim, including its mandatory independent self-review subagent and final `report_tools.py validate` command; if nested subagent spawning is blocked by host depth limits, save the draft report without fabricating `## Self-Review Audit Log` and return `NEEDS_TOP_LEVEL_SELF_REVIEW`");
 - Exact manuscript file paths, target venue, `<manuscript_dir>/manuscript_reports/` output path, and the precomputed `manuscript_files` / `manuscript_sha256` YAML block (plus the tool repo path for `ms-tool`);
 - Explicit guardrails: **"Strictly read-only on all manuscript, Supplement, codebase, and tool files—write ONLY your assigned report file (plus an optional `manuscript_reports/skill_feedback/<skill>.md` ONLY if you hit genuine plugin/tooling friction, per `report_contract.md` §5). Include 0–3 `adjacent_insight` cards if your vantage point surfaces a genuine cross-cutting blind spot outside your checklist (`report_contract.md` §2C). Do NOT read other specialist reports in `manuscript_reports/`."**
 - Return summary required: report path, validation status, recommendation count (`HIGH`/`MEDIUM`/`LOW`), and top 3 findings.
 
-Wait for all Wave-1 subagents to complete before starting Wave 2. Record which Wave-1 reports succeeded and flag any failed/blocked skill clearly.
+Wait for all Wave-1 subagents to complete. If any returned `NEEDS_TOP_LEVEL_SELF_REVIEW`, run its independent verifier subagent from the top level and resume that specialist via `send_message` to apply verifier edits, append `## Self-Review Audit Log`, and pass `report_tools.py validate` **before starting Wave 2**. Record which Wave-1 reports succeeded and flag any failed/blocked skill clearly.
 
 ### Step 2 — Launch Wave 2 in Parallel (Wave-1-Informed Design & Strategy)
 *(Skip straight to Step 3 if no Wave-2 skills were selected.)*
@@ -94,13 +94,13 @@ In a **single turn**, invoke one `invoke_subagent` (`TypeName: self`) per select
 - `ms-figures` → Role `Figure Studio Designer`
 
 Include in every Wave-2 subagent prompt:
-- Exact path to `<plugin_dir>/skills/<skill>/SKILL.md` ("Read and follow every step verbatim, including its mandatory independent self-review subagent and final `report_tools.py validate` command"; for `ms-figures`, specify **Mode 1 `spec-and-review` ONLY — NEVER render images**);
+- Exact path to `<plugin_dir>/skills/<skill>/SKILL.md` ("Read and follow every step verbatim, including its mandatory independent self-review subagent and final `report_tools.py validate` command; if nested subagent spawning is blocked by host depth limits, save the draft report without fabricating `## Self-Review Audit Log` and return `NEEDS_TOP_LEVEL_SELF_REVIEW`"; for `ms-figures`, specify **Mode 1 `spec-and-review` ONLY — NEVER render images**);
 - Exact manuscript file paths, target venue, `<manuscript_dir>/manuscript_reports/` output path, and the precomputed `manuscript_files` / `manuscript_sha256` YAML block;
 - Exact list of completed Wave-1 report paths in `<manuscript_dir>/manuscript_reports/` to consult as factual context;
 - Explicit guardrails: **"Strictly read-only on all manuscript, Supplement, codebase, and figure files—write ONLY your assigned report file (plus an optional `manuscript_reports/skill_feedback/<skill>.md` ONLY if you hit genuine plugin/tooling friction, per `report_contract.md` §5). Include 0–3 `adjacent_insight` cards if your vantage point surfaces a genuine cross-cutting blind spot outside your checklist (`report_contract.md` §2C). Read the listed Wave-1 reports to avoid duplicating proposals and to ground your recommendations in verified Wave-1 facts, link exact Wave-1 IDs in `Depends On` / `Potential Conflicts` where relevant, verify every manuscript quote directly, and never treat unexecuted Wave-1 proposals as settled facts."**
 - Return summary required: report path, validation status, recommendation count (`HIGH`/`MEDIUM`/`LOW`), and top 3 findings.
 
-Wait for all Wave-2 subagents to complete.
+Wait for all Wave-2 subagents to complete (completing any `NEEDS_TOP_LEVEL_SELF_REVIEW` verification + specialist revision before Step 3).
 
 ### Step 3 — Strict Inventory, Repair & Unified Triage Dashboard
 1. Run strict inventory across the blackboard directory:

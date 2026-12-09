@@ -20,7 +20,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) and [venue
 
 ## Guardrails
 
-1. **Read-Only on Manuscript & Tool Repo:** Write ONLY `<manuscript_dir>/manuscript_reports/10_tool_audit.md`. Never edit source code, configs, `README.md`, or manuscript files (fixes execute in `/ms-synthesize` after Gate 1 approval).
+1. **Read-Only on Manuscript & Tool Repo:** Write ONLY `<manuscript_dir>/manuscript_reports/10_tool_audit.md` (plus optional `skill_feedback/ms-tool.md` per `report_contract.md` §5). Never edit source code, configs, `README.md`, or manuscript files (fixes execute in `/ms-synthesize` after Gate 1 approval).
 2. **Zero-Side-Effect Read-Only Execution:** Before running any read-only check (`pytest`, `--help`, version/import checks), inspect `pyproject.toml`/`pytest.ini`/`tests/` for side effects (coverage files, fixture writes, weight downloads) and check `git status --porcelain` before and after. Always run Python/pytest with `PYTHONDONTWRITEBYTECODE=1 pytest -p no:cacheprovider -o addopts=""` and route any temporary test outputs to `/tmp` so zero `.pytest_cache/`, `__pycache__/`, or `.coverage` artifacts mutate the tool repository. Never install into global environments or launch long/expensive compute.
 3. **Zero Speculative Bug Reports:** Every bug or code–manuscript mismatch MUST cite exact file paths, line numbers, and verbatim quotes from both the tool code and the manuscript.
 

@@ -32,7 +32,9 @@ Files written ONLY by `/ms-synthesize`:
 - `DEFERRED_BACKLOG.md` — Optional carry-forward list of `DEFERRED` / `BLOCKED` recommendations kept active across rounds via `report_tools.py archive-round --keep-file DEFERRED_BACKLOG.md`.
 - `backups/<timestamp>/` — Pre-edit SHA-256-verified snapshot created via `report_tools.py snapshot`.
 - `history/round_<YYYYMMDD_HHMMSS>/` — Processed reports archived by `report_tools.py archive-round` at the end of a completed synthesis round so the next iteration starts clean.
-- `skill_feedback/<skill>.md` — Optional, friction-only notes written by any skill when it encounters a real plugin/tooling gap (ignored by `inventory` and `archive-round`; reviewed and applied later only via `/ms-evolve`).
+
+Optional friction-only feedback file (written by any skill ONLY when genuine plugin/tooling friction occurs; see §5):
+- `skill_feedback/<skill>.md` — Ignored by `inventory` and preserved by `archive-round`; reviewed and applied later only via `/ms-evolve`.
 
 ---
 
@@ -154,7 +156,7 @@ Every archived entry in `SHELVED_RESULTS.md` uses this structured header so `/ms
 Every skill in `manuscript-studio` (all 13: the 10 specialists, `/ms-review`, `/ms-synthesize`, and `/ms-evolve`) may **optionally** write `<manuscript_dir>/manuscript_reports/skill_feedback/<skill>.md` **ONLY when it hits genuine, concrete friction during execution** (e.g., a `report_tools.py` false positive/bug, a recurring computational-biology pitfall missing from a checklist, a missing venue rule, or a cross-skill contract ambiguity):
 
 - **Default is write nothing:** If the skill ran smoothly, create **zero** feedback files—never invent busywork suggestions.
-- **Parallel-safe & `inventory`-safe:** Each skill owns its own filename inside `skill_feedback/`, avoiding parallel write collisions and staying invisible to `report_tools.py inventory` and `archive-round`.
+- **Parallel-safe, append-safe & `inventory`-safe:** Each skill owns its own filename inside `skill_feedback/`, avoiding parallel write collisions and staying invisible to `report_tools.py inventory` and `archive-round`. If `skill_feedback/<skill>.md` already exists from an earlier un-evolved round, **append** new dated entries rather than overwriting prior notes.
 - **Entry format (concise, max 1–3 items per run):**
 ```markdown
 # Skill Feedback: <skill>

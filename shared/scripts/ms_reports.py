@@ -319,16 +319,19 @@ def _normalize_target_key(target: str) -> str:
 def _opposing_categories(cat_a: str, cat_b: str, id_a: str, id_b: str) -> str | None:
     pref_a, pref_b = id_a.split("-")[0], id_b.split("-")[0]
     ca, cb = cat_a.strip("` ").lower(), cat_b.strip("` ").lower()
-    is_cut_a = pref_a == "CUT" or any(k in ca for k in ("cut", "remove", "prune", "bloat"))
-    is_cut_b = pref_b == "CUT" or any(k in cb for k in ("cut", "remove", "prune", "bloat"))
-    if (pref_a in {"SCR", "TOOL"} and is_cut_b) or (pref_b in {"SCR", "TOOL"} and is_cut_a):
+    is_adj_a, is_adj_b = ca == "adjacent_insight", cb == "adjacent_insight"
+    is_cut_a = (pref_a == "CUT" and not is_adj_a) or any(k in ca for k in ("cut", "remove", "prune", "bloat"))
+    is_cut_b = (pref_b == "CUT" and not is_adj_b) or any(k in cb for k in ("cut", "remove", "prune", "bloat"))
+    is_scr_a = pref_a in {"SCR", "TOOL"} and not is_adj_a
+    is_scr_b = pref_b in {"SCR", "TOOL"} and not is_adj_b
+    if (is_scr_a and is_cut_b) or (is_scr_b and is_cut_a):
         return "scrutinize_vs_cut"
     keep_prefixes = {"EXP", "RES", "LIT", "STR", "FIG", "REV", "CON"}
-    is_keep_a = pref_a in keep_prefixes and not is_cut_a
-    is_keep_b = pref_b in keep_prefixes and not is_cut_b
+    is_keep_a = (pref_a in keep_prefixes or is_adj_a) and not is_cut_a
+    is_keep_b = (pref_b in keep_prefixes or is_adj_b) and not is_cut_b
     if (is_cut_a and is_keep_b) or (is_cut_b and is_keep_a):
         return "cut_vs_keep_or_expand"
-    if pref_a != pref_b and {pref_a, pref_b} <= (keep_prefixes | {"SCR", "TOOL"}):
+    if pref_a != pref_b and {pref_a, pref_b} <= (keep_prefixes | {"SCR", "TOOL", "CUT"}):
         return "multi_skill_same_target"
     return None
 
@@ -443,8 +446,8 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                 "target": tgt,
                 "target_key": _normalize_target_key(tgt),
                 "status": st,
-                "depends_on": _first_line(flds, "Depends On", "none").strip("` "),
-                "declared_conflicts": _first_line(flds, "Potential Conflicts", "none").strip("` "),
+                "depends_on": (flds.get("Depends On") or "none").strip("` \n"),
+                "declared_conflicts": (flds.get("Potential Conflicts") or "none").strip("` \n"),
             }
             card_items.append(item)
             if st != "rejected":
@@ -485,22 +488,25 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                         "summary": f"{a['id']} ({a['category']}) vs {b['id']} ({b['category']}) on '{tkey}'",
                     })
 
+    rec_id_re = re.compile(r"\b(?:LIT|STR|CUT|SCR|EXP|RES|FIG|CON|REV|TOOL)-\d{2,4}\b")
     id_set = {x["id"] for x in all_active_cards}
     dependencies: list[dict[str, Any]] = []
     dangling_dependencies: list[dict[str, Any]] = []
+    seen_deps: set[tuple[str, str]] = set()
     for item in all_active_cards:
         dep = item["depends_on"]
         if dep and dep.lower() != "none":
-            for dep_id in re.findall(r"[A-Z]{2,6}-\d{2,4}", dep):
-                if dep_id == item["id"]:
+            for dep_id in rec_id_re.findall(dep):
+                if dep_id == item["id"] or (item["id"], dep_id) in seen_deps:
                     continue
+                seen_deps.add((item["id"], dep_id))
                 if dep_id in id_set:
                     dependencies.append({"from": item["id"], "depends_on": dep_id})
                 else:
                     dangling_dependencies.append({"from": item["id"], "missing_id": dep_id})
         dc = item["declared_conflicts"]
         if dc and dc.lower() != "none":
-            for ref_id in re.findall(r"[A-Z]{2,6}-\d{2,4}", dc):
+            for ref_id in rec_id_re.findall(dc):
                 if ref_id in id_set and ref_id != item["id"]:
                     pair = tuple(sorted((item["id"], ref_id)))
                     if pair not in seen_pairs:

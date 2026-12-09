@@ -16,7 +16,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) and [venue
 
 ## Guardrails
 
-1. **Read-Only on Manuscript Files:** Write ONLY `<manuscript_dir>/manuscript_reports/01_lit_novelty.md`. Never edit `draft.md`, `SUPPLEMENTARY*.md`, `REFERENCES*.md`, or code.
+1. **Read-Only on Manuscript Files:** Write ONLY `<manuscript_dir>/manuscript_reports/01_lit_novelty.md` (plus optional `skill_feedback/ms-novelty.md` per `report_contract.md` §5). Never edit `draft.md`, `SUPPLEMENTARY*.md`, `REFERENCES*.md`, or code.
 2. **Zero Hallucinated Citations (4-Level Faithfulness Gate):** Every recommended reference must be verified via live search/database lookup for: (1) existence, (2) exact authors/year/title/journal/DOI or preprint ID, (3) accessible URL/source, and (4) actual claim match in abstract or full text. Never cite a paper from memory alone.
 3. **Truthful Novelty Framing Only:** Recommend stronger positioning, synthesis angles, or genuinely new analyses—never hype, priority overclaims, or suppression of closely related prior art.
 

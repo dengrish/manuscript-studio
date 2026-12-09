@@ -17,7 +17,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) before sta
 
 ## Guardrails
 
-1. **Read-Only on Manuscript & Codebase:** Write ONLY `<manuscript_dir>/manuscript_reports/06_archive_rescue.md`. Never edit the manuscript, `SHELVED_RESULTS.md`, or scripts.
+1. **Read-Only on Manuscript & Codebase:** Write ONLY `<manuscript_dir>/manuscript_reports/06_archive_rescue.md` (plus optional `skill_feedback/ms-rescue.md` per `report_contract.md` §5). Never edit the manuscript, `SHELVED_RESULTS.md`, or scripts.
 2. **Prevent Zombie Resurrections:** Never recommend reviving a shelved or failed experiment unless you explicitly state **(a) why it was originally shelved or abandoned** and **(b) what concretely changed** (shifted thesis, new dataset, fixed bug, cleaner cohort/model, anticipated reviewer critique) that resolves the original reason.
 3. **Bounded History Scan:** Keep `git log` inspection bounded (e.g., last ~30 relevant commits on manuscript/analysis directories) so archaeology stays high-signal rather than drowning in noise.
 

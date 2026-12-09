@@ -83,31 +83,54 @@ SUPERSCRIPT_MAP = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789
 
 # Unified read-only display-item patterns (Nature, Science/Cell, PLOS)
 # Singular labels match ONE item/range/panel-list (preventing "Fig. 1, 120 genomes" or "Table 1, 5 cohorts").
-# Plural labels match comma lists terminating cleanly after "and"/"&" (preventing "Figs. 1 and 2, 120 genomes").
-# Panel continuations require a panel letter on the anchor, same letter case, and no trailing comparison operator ("P = 0.001").
-_LO_PTAIL = r"(?:(?:\s*,\s*and\s+|\s*,\s*|\s+and\s+|\s*&\s*)(?-i:[b-z])(?:\s*[–-]\s*(?-i:[b-z]))?(?!\w|\s*[=<>≈≤≥~]))*"
-_HI_PTAIL = r"(?:(?:\s*,\s*and\s+|\s*,\s*|\s+and\s+|\s*&\s*)(?-i:[B-Z])(?:\s*[–-]\s*(?-i:[B-Z]))?(?!\w|\s*[=<>≈≤≥~]))*"
+# Plural labels disallow comma-only continuation after ranges ("Figs. 1–2, 120 genomes") and require comma-only lists
+# without "and"/"&" to terminate cleanly at punctuation/EOS (preventing "Figs. 1, 2, 120 genomes").
+# Panel continuations require an anchored panel letter, same case, and reject stats/bio tokens ("p-value", "e.g.", "E. coli", "R^2", "N/A").
+_PTAIL_GUARD = r"(?!\w|[-–]\w|\.[A-Za-z]|\.\s+[a-z]|[\^/(]|\s*[=<>≈≤≥~])"
+_LO_PTAIL = rf"(?:(?:\s*,\s*and\s+|\s*,\s*|\s+and\s+|\s*&\s*)(?-i:[b-z])(?:\s*[–-]\s*(?-i:[b-z]))?{_PTAIL_GUARD})*"
+_HI_PTAIL = rf"(?:(?:\s*,\s*and\s+|\s*,\s*|\s+and\s+|\s*&\s*)(?!I\s+[a-z])(?-i:[B-Z])(?:\s*[–-]\s*(?-i:[B-Z]))?{_PTAIL_GUARD})*"
+
+
+def _fig_range(pfx: str) -> str:
+    return (
+        rf"{pfx}\d+(?:"
+        rf"(?-i:[a-z])\s*[–-]\s*(?:{pfx}\d+)?(?-i:[a-z])(?!\w){_LO_PTAIL}"
+        rf"|(?-i:[A-Z])\s*[–-]\s*(?:{pfx}\d+)?(?-i:[A-Z])(?!\w){_HI_PTAIL}"
+        rf"|\s*[–-]\s*{pfx}\d+(?:[a-zA-Z](?!\w))?"
+        rf")"
+    )
+
+
+def _fig_nonrange(pfx: str) -> str:
+    return (
+        rf"{pfx}\d+(?:"
+        rf"(?-i:[a-z])(?!\w){_LO_PTAIL}"
+        rf"|(?-i:[A-Z])(?!\w){_HI_PTAIL}"
+        rf")?"
+    )
 
 
 def _fig_single(pfx: str) -> str:
-    return (
-        rf"{pfx}\d+(?:"
-        rf"(?-i:[a-z])(?:\s*[–-]\s*(?:{pfx}\d+)?(?-i:[a-z]))?(?!\w){_LO_PTAIL}"
-        rf"|(?-i:[A-Z])(?:\s*[–-]\s*(?:{pfx}\d+)?(?-i:[A-Z]))?(?!\w){_HI_PTAIL}"
-        rf"|\s*[–-]\s*{pfx}\d+(?:[a-zA-Z](?!\w))?"
-        rf")?"
-    )
+    return rf"(?:{_fig_range(pfx)}|{_fig_nonrange(pfx)})"
+
+
+def _num_range(pfx: str) -> str:
+    return rf"{pfx}\d+\s*[–-]\s*{pfx}\d+"
+
+
+def _num_nonrange(pfx: str) -> str:
+    return rf"{pfx}\d+"
 
 
 def _num_only_single(pfx: str) -> str:
     return rf"{pfx}\d+(?:\s*[–-]\s*{pfx}\d+)?"
 
 
-def _plural_list(first_atom: str, next_atom: str) -> str:
+def _plural_list(first_nonrange: str, first_range: str, next_atom: str) -> str:
     return (
-        rf"({first_atom}"
-        rf"(?:(?:\s*,\s*{next_atom})*(?:\s*,\s*and\s+|\s+and\s+|\s*&\s*){next_atom}"
-        rf"|(?:\s*,\s*{next_atom})+)?)"
+        rf"({first_range}(?:(?:\s*,\s*and\s+|\s+and\s+|\s*&\s*){next_atom})?"
+        rf"|{first_nonrange}(?:(?:\s*,\s*{next_atom})*(?:\s*,\s*and\s+|\s+and\s+|\s*&\s*){next_atom}"
+        rf"|(?:(?:\s*,\s*{next_atom})+(?=[,.;:)\]]|$)))?)"
     )
 
 
@@ -130,28 +153,28 @@ DISPLAY_LABELS = {
 
 # Order matters: more specific prefixes (Extended Data / Supplementary / S-prefix) precede generic Fig./Table
 CITE_DISPLAY_PATTERNS: list[tuple[str, str]] = [
-    (rf"\bExtended Data Fig(?:ure)?s\.?\s+{_plural_list(_MAIN_FIG_ATOM, _MAIN_FIG_ATOM)}", "ed_fig"),
+    (rf"\bExtended Data Fig(?:ure)?s\.?\s+{_plural_list(_fig_nonrange(''), _fig_range(''), _MAIN_FIG_ATOM)}", "ed_fig"),
     (rf"\bExtended Data Fig(?:ure)?\.?\s+({_MAIN_FIG_ATOM})", "ed_fig"),
-    (rf"\bExtended Data Tables\s+{_plural_list(_MAIN_NUM_ATOM, _MAIN_NUM_ATOM)}", "ed_table"),
+    (rf"\bExtended Data Tables\s+{_plural_list(_num_nonrange(''), _num_range(''), _MAIN_NUM_ATOM)}", "ed_table"),
     (rf"\bExtended Data Table\s+({_MAIN_NUM_ATOM})", "ed_table"),
-    (rf"\bSupplementary Fig(?:ure)?s\.?\s+{_plural_list(_SUPP_FIG_ATOM, _SUPP_FIG_ATOM)}", "supp_fig"),
+    (rf"\bSupplementary Fig(?:ure)?s\.?\s+{_plural_list(_fig_nonrange('[sS]?'), _fig_range('[sS]?'), _SUPP_FIG_ATOM)}", "supp_fig"),
     (rf"\bSupplementary Fig(?:ure)?\.?\s+({_SUPP_FIG_ATOM})", "supp_fig"),
-    (rf"\bFig(?:ure)?s\.?\s+{_plural_list(_REQ_S_FIG_ATOM, _SUPP_FIG_ATOM)}", "supp_fig"),
+    (rf"\bFig(?:ure)?s\.?\s+{_plural_list(_fig_nonrange('[sS]'), _fig_range('[sS]'), _SUPP_FIG_ATOM)}", "supp_fig"),
     (rf"\bFig(?:ure)?\.?\s+({_REQ_S_FIG_ATOM})", "supp_fig"),
     (r"\bS(\d+)\s+Fig\b", "supp_fig"),
-    (rf"\bSupplementary Tables\s+{_plural_list(_SUPP_NUM_ATOM, _SUPP_NUM_ATOM)}", "supp_table"),
+    (rf"\bSupplementary Tables\s+{_plural_list(_num_nonrange('[sS]?'), _num_range('[sS]?'), _SUPP_NUM_ATOM)}", "supp_table"),
     (rf"\bSupplementary Table\s+({_SUPP_NUM_ATOM})", "supp_table"),
-    (rf"\bTables\s+{_plural_list(_REQ_S_NUM_ATOM, _SUPP_NUM_ATOM)}", "supp_table"),
+    (rf"\bTables\s+{_plural_list(_num_nonrange('[sS]'), _num_range('[sS]'), _SUPP_NUM_ATOM)}", "supp_table"),
     (rf"\bTable\s+({_REQ_S_NUM_ATOM})", "supp_table"),
     (r"\bS(\d+)\s+Table\b", "supp_table"),
-    (rf"\bSupplementary Notes\s+{_plural_list(_SUPP_NUM_ATOM, _SUPP_NUM_ATOM)}", "supp_note"),
+    (rf"\bSupplementary Notes\s+{_plural_list(_num_nonrange('[sS]?'), _num_range('[sS]?'), _SUPP_NUM_ATOM)}", "supp_note"),
     (rf"\bSupplementary Note\s+({_SUPP_NUM_ATOM})", "supp_note"),
-    (rf"\bNotes\s+{_plural_list(_REQ_S_NUM_ATOM, _SUPP_NUM_ATOM)}", "supp_note"),
+    (rf"\bNotes\s+{_plural_list(_num_nonrange('[sS]'), _num_range('[sS]'), _SUPP_NUM_ATOM)}", "supp_note"),
     (rf"\bNote\s+({_REQ_S_NUM_ATOM})", "supp_note"),
     (r"\bS(\d+)\s+Text\b", "supp_note"),
-    (rf"\bFig(?:ure)?s\.?\s+{_plural_list(_MAIN_FIG_ATOM, _MAIN_FIG_ATOM)}", "fig"),
+    (rf"\bFig(?:ure)?s\.?\s+{_plural_list(_fig_nonrange(''), _fig_range(''), _MAIN_FIG_ATOM)}", "fig"),
     (rf"\bFig(?:ure)?\.?\s+({_MAIN_FIG_ATOM})", "fig"),
-    (rf"\bTables\s+{_plural_list(_MAIN_NUM_ATOM, _MAIN_NUM_ATOM)}", "table"),
+    (rf"\bTables\s+{_plural_list(_num_nonrange(''), _num_range(''), _MAIN_NUM_ATOM)}", "table"),
     (rf"\bTable\s+({_MAIN_NUM_ATOM})", "table"),
 ]
 
@@ -284,7 +307,7 @@ def _extract_legends(
             i += 1
             continue
         s = ln.text.strip()
-        m_main = re.match(r"^\*\*(Fig\.?\s*\d+|Figure\s*\d+)(?:\*\*)?\s*(?:\||\.|:)", s)
+        m_main = re.match(r"^\*\*(Fig\.?\s*\d+|Figure\s*\d+)(?:\*\*)?\s*(?:\||\.|:)", s, re.IGNORECASE)
         m_ed = re.match(r"^\*\*(Extended Data Fig(?:ure)?\.?\s*\d+)(?:\*\*)?\s*(?:\||\.|:)", s, re.IGNORECASE)
         if m_main or m_ed:
             is_ed = bool(m_ed)
@@ -501,11 +524,11 @@ def _collect_cited_anchors(
 # Citations & References parsing
 # ---------------------------------------------------------------------------
 
-# Only skip explicit unbackticked code array indexing (arr[0], df[1], x_i[1], obj.attr[1]),
-# NEVER sentence-ending periods ("shown.[2]", "et al.[1]") or bio names ending in digits ("AlphaFold2[2]", "ESM2[3]").
+# Case-sensitive: skip only genuine unbackticked code array indexing (x_i[1], df.iloc[1], arr[0], df[1]),
+# NEVER Markdown underscore italics (_Escherichia coli_[1]), bio IDs (UniRef_50[5], E.coli[8], AlphaFold2[2]),
+# post-period citations (shown.[2], et al.[1]), or prose nouns (row[1], mat[2], tensor[3]).
 CITATION_CODE_PREFIX_RE = re.compile(
-    r"(?:_[A-Za-z0-9]*|\.[a-z_][a-z0-9_]*|\b(?:arr|vec|idx|row|col|df|mat|tensor|iloc|loc))$",
-    re.IGNORECASE,
+    r"(?:(?<![A-Za-z0-9_])[a-z]_[a-z0-9]|\b[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*|\b(?:arr|vec|idx|df|iloc|loc))$"
 )
 CITATION_INTERVAL_PREFIX_RE = re.compile(
     r"(?:\b(?:95%\s*CI|90%\s*CI|99%\s*CI|CI|IQR)\s*:?\s*|\b(?:range|interval)\s*[:=]\s*|[=≈≤≥∈⊂]\s*)$",
@@ -637,7 +660,7 @@ def _compute_style_diagnostics(prose: str) -> dict[str, Any]:
 
 
 def _strip_true_citations(line: str) -> str:
-    masked, saved = mask_spans(line, mask_links=True, mask_urls=True, mask_code=False, mask_math=False)
+    masked, saved = mask_spans(line, mask_links=True, mask_urls=True, mask_code=True, mask_math=True)
 
     def _blank(m: re.Match[str]) -> str:
         if _is_non_citation_prefix(masked[: m.start()], m.group(1)) or not _expand_citation_group(m.group(1)):
@@ -672,7 +695,7 @@ def _extract_numeric_tokens(text: str, *, shelved_content_only: bool = False) ->
 
         cleaned = line.replace("\u2212", "-").replace("\u2013", "–")
         cleaned = re.sub(
-            r"(\d+(?:\.\d+)?)\s*[×xX]\s*10(?:\^\{?([-+]?\d+)\}?|([⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺]+))",
+            r"(\d+(?:\.\d+)?)\s*(?:[×xX]|\\times)\s*10(?:\^\{?([-+]?\d+)\}?|([⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺]+))",
             lambda m: f"{m.group(1)}e{(m.group(2) or m.group(3).translate(SUPERSCRIPT_MAP))}",
             cleaned,
         )
@@ -1098,6 +1121,7 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
         return 1
     shelved_path: Path | None = Path(args.shelved).resolve() if args.shelved else None
     explicit_supp_set = {p.resolve() for p in supp_after}
+    explicit_draft_matched = False
     shelved_was_snapshotted = False
     shelved_before_nums: collections.Counter[str] = collections.Counter()
     shelved_after_nums: collections.Counter[str] = collections.Counter()
@@ -1117,6 +1141,7 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
             role = "shelved"
         elif explicit_draft is not None and live_res == explicit_draft:
             role = "draft"
+            explicit_draft_matched = True
         elif refs_after is not None and live_res == refs_after.resolve():
             role = "refs"
         elif live_res in explicit_supp_set:
@@ -1153,6 +1178,14 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
         after_nums += _extract_numeric_tokens(after_text)
         before_tpl += _extract_template_placeholders(before_text)
         after_tpl += _extract_template_placeholders(after_text)
+
+    if explicit_draft is not None and not explicit_draft_matched:
+        print(
+            f"ERROR: Explicit --draft '{explicit_draft}' was not included in snapshot '{bk_dir}'. "
+            "Pass the snapshotted draft path or create a new snapshot.",
+            file=sys.stderr,
+        )
+        return 1
 
     for sp in supp_after:
         if sp.is_file() and sp.resolve() not in tracked_live_paths:
@@ -1288,7 +1321,11 @@ def _parse_ref_entries(refs_text: str) -> tuple[str, dict[int, tuple[str, str]],
     saw_blank_after_entry = False
     in_trailing = False
 
-    for ln in refs_text.splitlines():
+    ref_entry_re = re.compile(r"^(\s*(?:\[(\d+)\]|\*\*(\d+)\.\*\*|(\d+)\.)\s+)(.*)$")
+    all_lines = refs_text.splitlines()
+    last_entry_idx = max((i for i, l in enumerate(all_lines) if ref_entry_re.match(l)), default=-1)
+
+    for idx, ln in enumerate(all_lines):
         if re.match(r"^\s*\[[^\]]+\]:\s+\S", ln):
             link_defs.append(ln)
             continue
@@ -1302,7 +1339,7 @@ def _parse_ref_entries(refs_text: str) -> tuple[str, dict[int, tuple[str, str]],
             in_trailing = True
             trailing_lines.append(ln)
             continue
-        m = re.match(r"^(\s*(?:\[(\d+)\]|\*\*(\d+)\.\*\*|(\d+)\.)\s+)(.*)$", ln)
+        m = ref_entry_re.match(ln)
         if m:
             num = int(m.group(2) or m.group(3) or m.group(4))
             if num in entries:
@@ -1316,7 +1353,7 @@ def _parse_ref_entries(refs_text: str) -> tuple[str, dict[int, tuple[str, str]],
             header_lines.append(ln)
         elif not ln.strip():
             saw_blank_after_entry = True
-        elif saw_blank_after_entry and not ln.startswith((" ", "\t")):
+        elif saw_blank_after_entry and not ln.startswith((" ", "\t")) and idx > last_entry_idx:
             in_trailing = True
             trailing_lines.append(ln)
         else:

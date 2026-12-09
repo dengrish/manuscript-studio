@@ -18,7 +18,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) and [venue
 
 ## Guardrails
 
-1. **Read-Only on Manuscript Files:** Write ONLY `<manuscript_dir>/manuscript_reports/09_peer_review.md`. Never edit manuscript files or code.
+1. **Read-Only on Manuscript Files:** Write ONLY `<manuscript_dir>/manuscript_reports/09_peer_review.md` (plus optional `skill_feedback/ms-peer-review.md` per `report_contract.md` §5). Never edit manuscript files or code.
 2. **Constructive, Grounded Critique Only:** Every criticism must cite an exact passage, table, figure/placeholder, or missing control in the actual manuscript. Never fabricate fake missing experiments that are already present in the Supplement or Methods.
 3. **Simulated Review Disclaimer:** Clearly label simulated referee assessments as internal pre-submission stress tests—not an official editorial decision.
 
