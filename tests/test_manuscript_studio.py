@@ -4153,5 +4153,233 @@ See Fig. 1.
             self.assertIn("Unseeded bootstrap in Methods", cp_md.stdout)
 
 
+class TestV093AuditHardening(unittest.TestCase):
+    def test_v093_c1_m2_supplementary_numbered_and_science_references(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            draft.write_text(
+                "# Study\n\n## Results\nWe analyse cohorts [2] and [1].\n\n## References\n\n1. Ref A.\n2. Ref B.\n",
+                encoding="utf-8",
+            )
+            # C1: ## Supplementary References, ## Supplemental References, ## Supporting References must be recognized as independent bibs!
+            for heading in ("## Supplementary References", "## Supplemental References", "## Supporting References"):
+                si = root / "SUPPLEMENTARY.md"
+                si_orig = f"# SI\n\nSI cites [1] and [2].\n\n{heading}\n\n[1] SI Tumor study.\n[2] SI Ref 2.\n"
+                si.write_text(si_orig, encoding="utf-8")
+
+                # Preflight under locked UK spelling must NOT flag 'Tumor' inside SI References, and must validate SI's own refs
+                cp_pre = run_cli("preflight", "--draft", str(draft), "--supp", str(si), "--spelling", "uk", "--json")
+                self.assertEqual(cp_pre.returncode, 0, f"{heading}: {cp_pre.stdout}{cp_pre.stderr}")
+
+                # Renumber on main draft must skip independent-bib SI completely (byte-for-byte untouched!)
+                cp_ren = run_cli("renumber", "--draft", str(draft), "--supp", str(si), "--citations", "--dry-run", "--json")
+                self.assertEqual(cp_ren.returncode, 0, f"{heading}: {cp_ren.stdout}{cp_ren.stderr}")
+                self.assertIn("SUPPLEMENTARY.md", json.loads(cp_ren.stdout)["citations"]["skipped_independent_bib_supplements"])
+                self.assertEqual(si.read_text(encoding="utf-8"), si_orig)
+
+            # Independent-bib SI out-of-order warning includes renumber hint
+            si_ooo = root / "SI_OOO.md"
+            si_ooo.write_text("# SI\n\nSI cites [2] then [1].\n\n## Supplementary References\n\n1. First.\n2. Second.\n", encoding="utf-8")
+            cp_ooo = run_cli("preflight", "--draft", str(draft), "--supp", str(si_ooo), "--json")
+            self.assertEqual(cp_ooo.returncode, 0, cp_ooo.stdout + cp_ooo.stderr)
+            self.assertTrue(
+                any('renumber --draft "SI_OOO.md" --citations' in w for w in json.loads(cp_ooo.stdout)["HARD_INVARIANTS"]["warnings"])
+            )
+
+            # M2: ## 2. References and Science ## References and Notes work in both preflight and renumber
+            for ref_h in ("## 2. References", "## References and Notes"):
+                d_alt = root / "alt_refs.md"
+                d_alt.write_text(
+                    f"# Study\n\n## Results\nWe analyse [2] then [1].\n\n{ref_h}\n\n1. Author A. Table 99 tumor study.\n2. Author B.\n",
+                    encoding="utf-8",
+                )
+                cp_ap = run_cli("preflight", "--draft", str(d_alt), "--spelling", "uk", "--json")
+                self.assertEqual(cp_ap.returncode, 0, f"{ref_h}: {cp_ap.stdout}{cp_ap.stderr}")
+                cp_ar = run_cli("renumber", "--draft", str(d_alt), "--citations")
+                self.assertEqual(cp_ar.returncode, 0, f"{ref_h}: {cp_ar.stderr}")
+                self.assertIn("We analyse [1] then [2].", d_alt.read_text(encoding="utf-8"))
+
+    def test_v093_c2_m1_m2_html_comment_renumber_unclosed_and_stray_backticks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # C2a: backticks inside HTML comment + live code span + citations on same line AND multi-line
+            d_bt = root / "cmt_bt.md"
+            d_bt.write_text(
+                """# Study
+
+## Results
+
+<!-- comment with `tick --> live `code` [2] and [1].
+<!-- multi-line
+old [2] `tick --> live [2] and `code` [1].
+
+## References
+
+1. Ref A.
+2. Ref B.
+""",
+                encoding="utf-8",
+            )
+            cp_r = run_cli("renumber", "--draft", str(d_bt), "--citations")
+            self.assertEqual(cp_r.returncode, 0, cp_r.stderr)
+            out = d_bt.read_text(encoding="utf-8")
+            self.assertIn("<!-- comment with `tick --> live `code` [1] and [2].", out)
+            self.assertIn("old [2] `tick --> live [1] and `code` [2].", out)
+
+            # C2b: commented-out reference inside ## References aborts cleanly with ZERO file mutation!
+            d_cref = root / "cmt_refs.md"
+            cref_orig = "# Study\n\n## Results\nCite [2] then [1].\n\n## References\n\n1. Ref A.\n<!--\n3. Commented out.\n-->\n2. Ref B.\n"
+            d_cref.write_text(cref_orig, encoding="utf-8")
+            cp_cr = run_cli("renumber", "--draft", str(d_cref), "--citations")
+            self.assertEqual(cp_cr.returncode, 1)
+            self.assertIn("HTML comment found inside References", cp_cr.stderr)
+            self.assertEqual(d_cref.read_text(encoding="utf-8"), cref_orig)
+
+            # M1: unclosed HTML comment fails preflight with explicit hard blocker (never silent PASS!)
+            d_unc = root / "unclosed_cmt.md"
+            d_unc.write_text("# Study\n\n## Results\n<!-- forgot to close\n" + ("word " * 80) + "Fig. 99 [99] TODO: fix\n", encoding="utf-8")
+            cp_unc = run_cli("preflight", "--draft", str(d_unc), "--json")
+            self.assertEqual(cp_unc.returncode, 1)
+            self.assertTrue(any("Unclosed HTML comment" in b for b in json.loads(cp_unc.stdout)["HARD_INVARIANTS"]["blockers"]))
+
+            # m2: stray unclosed backtick earlier on line does NOT disable HTML comment stripping, and inline comment after placeholder tag is stripped
+            d_m2 = root / "stray_bt.md"
+            d_m2.write_text(
+                """# Study
+
+## Results
+
+Stray ` backtick <!-- TODO: Fig. 99 --> and Fig. 1.
+
+<!-- FIGURE-PLACEHOLDER: Fig. 1 | status: pending-render --> <!-- TODO: extra note -->
+**Fig. 1 | Main.**
+- **Draft legend:** Clean legend.
+<!-- /FIGURE-PLACEHOLDER -->
+""",
+                encoding="utf-8",
+            )
+            cp_m2 = run_cli("preflight", "--draft", str(d_m2), "--json")
+            self.assertEqual(cp_m2.returncode, 0, cp_m2.stdout + cp_m2.stderr)
+
+    def test_v093_m3_m4_m5_m6_m1_m3_m4_m5_all_remaining_fixes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # M4: whitespace MS_STUDIO_GLOBAL_CONFIG prints clean ERROR without Python Traceback!
+            cp_cfg = run_cli("config", "show", env_override={"MS_STUDIO_GLOBAL_CONFIG": "   "})
+            self.assertEqual(cp_cfg.returncode, 1)
+            self.assertIn("ERROR: Config failure:", cp_cfg.stderr)
+            self.assertNotIn("Traceback", cp_cfg.stderr)
+
+            # M5: SUPPLEMENTAL.md and SUPPORTING_INFORMATION.md auto-classify as supp in audit-diff
+            d_m5 = root / "draft.md"
+            s_m5 = root / "SUPPLEMENTAL.md"
+            d_m5.write_text("# T\n\n## Results\nAccuracy was 88.8%.\n", encoding="utf-8")
+            s_m5.write_text("# Supplemental Information\n", encoding="utf-8")
+            bk_m5 = root / "bk_m5"
+            self.assertEqual(run_cli("snapshot", "--files", str(d_m5), str(s_m5), "--out", str(bk_m5)).returncode, 0)
+            d_m5.write_text("# T\n\n## Results\nSee Supplemental Note 1.\n", encoding="utf-8")
+            s_m5.write_text("# Supplemental Information\n\n## Supplemental Note 1\nAccuracy was 88.8%.\n", encoding="utf-8")
+            cp_m5 = run_cli("audit-diff", "--before", str(bk_m5), "--draft", str(d_m5), "--strict-no-numeric-change")
+            self.assertEqual(cp_m5.returncode, 0, cp_m5.stdout + cp_m5.stderr)
+
+            # M6: em-dash caption separator (**Fig. 1 — Title.**) enforces --max-legend-words and excludes legend from main_body_words
+            d_m6 = root / "emdash_cap.md"
+            d_m6.write_text(
+                "# T\n\n## Results\nTen simple words in the main results body right here. See Fig. 1.\n\n"
+                "**Fig. 1 — Main discovery.** " + ("legendword " * 40) + "\n",
+                encoding="utf-8",
+            )
+            cp_m6_ok = run_cli("preflight", "--draft", str(d_m6), "--max-main-words", "20", "--json")
+            self.assertEqual(cp_m6_ok.returncode, 0, cp_m6_ok.stdout + cp_m6_ok.stderr)
+            wc_m6 = json.loads(cp_m6_ok.stdout)["word_counts"]
+            self.assertLessEqual(wc_m6["main_body_words"], 20)
+            self.assertEqual(len(wc_m6["legends"]), 1)
+            self.assertGreaterEqual(wc_m6["legends"][0]["words"], 40)
+            self.assertEqual(run_cli("preflight", "--draft", str(d_m6), "--max-legend-words", "25").returncode, 1)
+
+            # m3: validate rejects duplicate basenames when second path-qualified entry has no hash
+            h64 = "d" * 64
+            dup_base = root / "dup_base.md"
+            dup_base.write_text(
+                f"---\nskill: ms-open\ngenerated_at: \"2026-12-09T05:20:00Z\"\nmanuscript_files:\n  - a/draft.md\n  - b/draft.md\n"
+                f"manuscript_sha256:\n  a/draft.md: \"{h64}\"\ntarget_venue: \"Nature\"\nself_review_status: PASSED\n"
+                f"recommendation_count: 0\n---\n\n## Self-Review Audit Log\n- Checked 0.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(run_cli("validate", str(dup_base)).returncode, 1)
+
+            # M3 + m4: compare-runs populates started_at/created_at, merges staged Wave 1 + Wave 2 rounds, ignores skill_feedback history, and reports invalid_reports in Markdown
+            reports_root = root / "manuscript_reports"
+            sha = hashlib.sha256(d_m5.read_bytes()).hexdigest()
+            r1 = Path(json.loads(run_cli("init-run", "--reports-root", str(reports_root), "--agent", "claude", "--model", "claude-opus-4-6", "--json").stdout)["run_dir"])
+            (r1 / "04_analysis_audit.md").write_text(
+                f"---\nskill: ms-scrutinize\ngenerated_at: \"2026-12-09T05:20:00Z\"\nmanuscript_files:\n  - draft.md\n"
+                f"manuscript_sha256:\n  draft.md: \"{sha}\"\ntarget_venue: \"Nature\"\nself_review_status: PASSED\n"
+                f"recommendation_count: 1\n---\n\n### [SCR-01] Wave-1 finding\n- **Priority:** HIGH\n- **Category:** `statistical_flaw`\n"
+                f"- **Target:** `draft.md :: Fig. 3`\n- **Status:** `proposed`\n- **Depends On:** `none`\n- **Potential Conflicts:** `none`\n"
+                f"- **Evidence & Rationale:** Ev.\n- **Action:** Fix.\n- **Self-Review Check:** `VERIFIED` — ok.\n\n## Self-Review Audit Log\n- Checked.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(run_cli("archive-round", "--reports-dir", str(r1), "--label", "wave1").returncode, 0)
+            (r1 / "02_structure_cohesion.md").write_text(
+                f"---\nskill: ms-structure\ngenerated_at: \"2026-12-09T05:21:00Z\"\nmanuscript_files:\n  - draft.md\n"
+                f"manuscript_sha256:\n  draft.md: \"{sha}\"\ntarget_venue: \"Nature\"\nself_review_status: PASSED\n"
+                f"recommendation_count: 1\n---\n\n### [STR-01] Wave-2 finding\n- **Priority:** MEDIUM\n- **Category:** `reorder_sections`\n"
+                f"- **Target:** `draft.md :: Results`\n- **Status:** `proposed`\n- **Depends On:** `none`\n- **Potential Conflicts:** `none`\n"
+                f"- **Evidence & Rationale:** Ev.\n- **Action:** Reorder.\n- **Self-Review Check:** `VERIFIED` — ok.\n\n## Self-Review Audit Log\n- Checked.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(run_cli("archive-round", "--reports-dir", str(r1), "--label", "wave2").returncode, 0)
+
+            r2 = Path(json.loads(run_cli("init-run", "--reports-root", str(reports_root), "--agent", "codex", "--model", "gpt-5.4", "--json").stdout)["run_dir"])
+            (r2 / "04_analysis_audit.md").write_text(
+                f"---\nskill: ms-scrutinize\ngenerated_at: \"2026-12-09T05:22:00Z\"\nmanuscript_files:\n  - draft.md\n"
+                f"manuscript_sha256:\n  draft.md: \"{sha}\"\ntarget_venue: \"Nature\"\nself_review_status: PASSED\n"
+                f"recommendation_count: 1\n---\n\n### [SCR-01] Codex agrees on Fig. 3\n- **Priority:** HIGH\n- **Category:** `statistical_flaw`\n"
+                f"- **Target:** `draft.md :: Fig. 3`\n- **Status:** `proposed`\n- **Depends On:** `none`\n- **Potential Conflicts:** `none`\n"
+                f"- **Evidence & Rationale:** Ev.\n- **Action:** Fix.\n- **Self-Review Check:** `VERIFIED` — ok.\n\n## Self-Review Audit Log\n- Checked.\n",
+                encoding="utf-8",
+            )
+            (r2 / "11_open_review.md").write_text("# Broken report without frontmatter\n", encoding="utf-8")
+
+            # Folder containing ONLY history/skill_feedback_* (no round_*, no run_meta.json) must be ignored
+            fb_only = reports_root / "not_a_run"
+            (fb_only / "history" / "skill_feedback_20261209_050000").mkdir(parents=True)
+            (fb_only / "history" / "skill_feedback_20261209_050000" / "ms-open.md").write_text("# fb\n", encoding="utf-8")
+
+            cp_cmp = run_cli("compare-runs", "--reports-root", str(reports_root), "--json")
+            self.assertEqual(cp_cmp.returncode, 0, cp_cmp.stderr)
+            cj = json.loads(cp_cmp.stdout)
+            self.assertEqual(cj["run_count"], 2)
+            r1_sum = [x for x in cj["runs"] if x["run_id"] == r1.name][0]
+            self.assertTrue(bool(r1_sum["started_at"]))
+            self.assertEqual(r1_sum["created_at"], r1_sum["started_at"])
+            self.assertEqual(r1_sum["report_count"], 2, "Staged Wave 1 + Wave 2 rounds must merge cleanly")
+            self.assertEqual(cj["consensus_targets"][0]["target_key"], "fig 3")
+
+            cp_cmp_md = run_cli("compare-runs", "--reports-root", str(reports_root))
+            self.assertEqual(cp_cmp_md.returncode, 0, cp_cmp_md.stderr)
+            self.assertIn("Invalid reports detected", cp_cmp_md.stdout)
+            self.assertIn("11_open_review.md", cp_cmp_md.stdout)
+
+            # m1: install.py atomic pre-flight rejects non-directory parent collision with ZERO partial links!
+            installer = PLUGIN_ROOT / "shared" / "scripts" / "install.py"
+            fake_home = root / "fake_home_m1"
+            (fake_home / ".codex").mkdir(parents=True)
+            (fake_home / ".codex" / "skills").write_text("not a dir\n", encoding="utf-8")
+            cp_inst = subprocess.run(
+                [sys.executable, str(installer), "--target", "claude", "--target", "codex", "--home", str(fake_home)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(cp_inst.returncode, 1)
+            self.assertFalse((fake_home / ".claude").exists(), "Atomic pre-flight must create zero links when codex parent is a regular file")
+
+            # m5: ms-synthesize mentions compare-runs for multi-run selection
+            self.assertIn("compare-runs", (PLUGIN_ROOT / "skills" / "ms-synthesize" / "SKILL.md").read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()

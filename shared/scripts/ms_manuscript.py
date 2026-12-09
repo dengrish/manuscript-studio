@@ -386,7 +386,10 @@ def _classify_section(heading: str) -> str:
         h_clean,
     ):
         return "legends"
-    if re.match(r"^(?:references|bibliography)(?:\s*[:—-].*)?$", h_clean):
+    if re.match(
+        r"^(?:(?:supplementary|supplemental|supporting|extended data|online\s+methods|methods)\s+)?(?:references(?:\s+and\s+notes)?|bibliography)(?:\s*[:—-].*)?$",
+        h_clean,
+    ):
         return "references"
     return "other"
 
@@ -439,8 +442,8 @@ def _extract_legends(
             i += 1
             continue
         s = ln.clean_text.strip()
-        m_main = re.match(r"^\*\*(Fig\.?\s*\d+|Figure\s*\d+)(?:\*\*)?\s*(?:\||\.|:)", s, re.IGNORECASE)
-        m_ed = re.match(r"^\*\*(Extended Data Fig(?:ure)?\.?\s*\d+)(?:\*\*)?\s*(?:\||\.|:)", s, re.IGNORECASE)
+        m_main = re.match(r"^\*\*(Fig\.?\s*\d+|Figure\s*\d+)(?:\*\*)?\s*(?:\||\.|:|—|–|-\s+(?!\d))", s, re.IGNORECASE)
+        m_ed = re.match(r"^\*\*(Extended Data Fig(?:ure)?\.?\s*\d+)(?:\*\*)?\s*(?:\||\.|:|—|–|-\s+(?!\d))", s, re.IGNORECASE)
         if m_main or m_ed:
             is_ed = bool(m_ed)
             label = (m_ed or m_main).group(1)  # type: ignore[union-attr]
@@ -989,18 +992,24 @@ def run_preflight_analysis(
     warnings: list[str] = []
     order_issues: list[dict[str, Any]] = []
 
-    # 1. Code fences, unclosed display math & GFM tables
+    # 1. Code fences, unclosed display math, unclosed HTML comments & GFM tables
     if unclosed_draft:
         blockers.append(f"{draft_path.name}: Unclosed Markdown code fence.")
     if unclosed_draft_math:
         blockers.append(f"{draft_path.name}: Unclosed '$$' display math block.")
+    if draft_scan and draft_scan[-1].ends_in_comment:
+        blockers.append(f"{draft_path.name}: Unclosed HTML comment ('<!--').")
     blockers.extend(f"{draft_path.name}: {iss}" for iss in _check_gfm_tables(draft_scan))
     for sname, _, sscan, sunc, sunc_m in supp_items:
         if sunc:
             blockers.append(f"{sname}: Unclosed Markdown code fence.")
         if sunc_m:
             blockers.append(f"{sname}: Unclosed '$$' display math block.")
+        if sscan and sscan[-1].ends_in_comment:
+            blockers.append(f"{sname}: Unclosed HTML comment ('<!--').")
         blockers.extend(f"{sname}: {iss}" for iss in _check_gfm_tables(sscan))
+    if refs_path and refs_scan is not None and refs_scan and refs_scan[-1].ends_in_comment:
+        blockers.append(f"{refs_path.name}: Unclosed HTML comment ('<!--').")
 
     # 2. Figure placeholders
     draft_phs, draft_ph_lines, draft_leg_lines = extract_figure_placeholders(draft_scan, draft_path.name)
@@ -1189,7 +1198,8 @@ def run_preflight_analysis(
             if si_order and si_order != list(range(1, len(si_order) + 1)):
                 order_issues.append({"family": f"citations:{sn}", "label": f"Citations ({sn})", "observed_order": si_order})
                 warnings.append(
-                    f"{sn}: Citation first-appearance order is {si_order} (expected {list(range(1, len(si_order) + 1))})."
+                    f"{sn}: Citation first-appearance order is {si_order} (expected {list(range(1, len(si_order) + 1))}); "
+                    f"run 'report_tools.py renumber --draft \"{sn}\" --citations' to align."
                 )
 
     # 7. Section word counts & active hard caps
@@ -1418,7 +1428,7 @@ def _classify_filename_role(path: Path) -> str:
         return "shelved"
     if re.match(r"^(?:references|refs|bibliography)(?:[._-].*)?$", stem):
         return "refs"
-    if re.match(r"^(?:supplementary|supplement|supp|si|extended_data|appendix)(?:[._-].*)?$", stem):
+    if re.match(r"^(?:supplementary|supplemental|supplement|supporting|supp|si|extended_data|appendix)(?:[._-].*)?$", stem):
         return "supp"
     if (
         name in {"cover_letter.md", "figure_spec.md", "numbers.json", "response_to_reviewers.md", "readme.md", "changelog.md", "contributing.md", "license.md", "citation.md"}
@@ -1691,9 +1701,12 @@ def _parse_ref_entries(refs_text: str) -> tuple[str, dict[int, tuple[str, str]],
         re.IGNORECASE,
     )
     all_lines = refs_text.splitlines()
+    scanned_refs, _, _ = scan_markdown(refs_text)
     seen_first_entry = False
     last_entry_idx = -1
     for i, l in enumerate(all_lines):
+        if i < len(scanned_refs) and scanned_refs[i].in_comment:
+            continue
         if seen_first_entry and hr_re.match(l):
             break
         if ref_entry_re.match(l):
@@ -1701,11 +1714,20 @@ def _parse_ref_entries(refs_text: str) -> tuple[str, dict[int, tuple[str, str]],
             last_entry_idx = i
 
     for idx, ln in enumerate(all_lines):
+        has_cmt_here = idx < len(scanned_refs) and (
+            scanned_refs[idx].in_comment or scanned_refs[idx].clean_text != scanned_refs[idx].text
+        )
         if re.match(r"^\s*\[[^\]]+\]:\s+\S", ln):
             link_defs.append(ln)
             continue
         if in_trailing:
             trailing_lines.append(ln)
+            continue
+        if cur_id is not None and has_cmt_here:
+            errors.append(
+                f"HTML comment found inside References entries (line {idx + 1} of References block); "
+                "remove or uncomment it before running renumber --citations."
+            )
             continue
         if cur_id is not None and re.match(r"^#{1,6}\s+", ln):
             errors.append(f"Subheading '{ln.strip()}' found inside References block; renumber subsections separately.")

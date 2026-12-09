@@ -81,11 +81,35 @@ def _inspect_link(src: Path, dst: Path) -> tuple[str, str]:
     return "missing", f"missing: {dst}"
 
 
+def _check_parent_chain(dst: Path) -> str | None:
+    """Return an error string if any existing ancestor of dst.parent is not a directory."""
+    cur = dst.parent
+    checked: set[Path] = set()
+    while cur not in checked:
+        checked.add(cur)
+        if cur.exists() or cur.is_symlink():
+            if not cur.is_dir():
+                return f"parent path is not a directory: {cur}"
+            return None
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return None
+
+
 def _plan_install(plan: list[tuple[str, Path, Path]], *, force: bool) -> list[tuple[str, str, Path, Path, str]]:
     """Pre-validate every destination atomically before making any filesystem change."""
     ops: list[tuple[str, str, Path, Path, str]] = []
     errors: list[str] = []
+    seen_parent_errs: set[tuple[str, str]] = set()
     for name, src, dst in plan:
+        p_err = _check_parent_chain(dst)
+        if p_err is not None:
+            key = (name, p_err)
+            if key not in seen_parent_errs:
+                seen_parent_errs.add(key)
+                errors.append(f"[{name}] Cannot install under {p_err}.")
+            continue
         state, detail = _inspect_link(src, dst)
         if state == "ok":
             ops.append((name, "noop", src, dst, detail))

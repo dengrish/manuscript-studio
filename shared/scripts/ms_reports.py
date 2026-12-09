@@ -174,7 +174,8 @@ def parse_report(path: Path) -> dict[str, Any]:
             sha_bases = {Path(k).name for k in sha_norm}
             for mf in fm["manuscript_files"]:
                 mf_norm = str(mf).replace("\\", "/")
-                if mf_norm not in sha_norm and Path(mf_norm).name not in sha_bases:
+                matched = mf_norm in sha_norm or ("/" not in mf_norm and Path(mf_norm).name in sha_bases)
+                if not matched:
                     errors.append(
                         f"Frontmatter 'manuscript_files' entry '{mf}' has no corresponding hash in 'manuscript_sha256'."
                     )
@@ -1254,10 +1255,10 @@ def cmd_config(args: argparse.Namespace) -> int:
     if args.global_config is not None and str(args.global_config).strip() == "":
         print("ERROR: --global-config cannot be empty.", file=sys.stderr)
         return 1
-    global_path = Path(os.path.abspath(args.global_config)) if args.global_config else _default_global_config_path()
-    reports_dir = Path(os.path.abspath(args.reports_dir)) if args.reports_dir else None
-
     try:
+        global_path = Path(os.path.abspath(args.global_config)) if args.global_config else _default_global_config_path()
+        reports_dir = Path(os.path.abspath(args.reports_dir)) if args.reports_dir else None
+
         if args.config_cmd == "set":
             if args.read_only and args.allow_all:
                 raise ValueError("Cannot pass both --read-only and --allow-all.")
@@ -1374,7 +1375,7 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
                 has_meta = (child / "run_meta.json").is_file()
                 has_md = any(p.is_file() and p.name not in skip_names for p in child.glob("*.md"))
                 has_hist = (child / "history").is_dir() and any(
-                    (r.is_dir() and any(p.is_file() and p.name not in skip_names for p in r.glob("*.md")))
+                    (r.is_dir() and r.name.startswith("round_") and any(p.is_file() and p.name not in skip_names for p in r.glob("*.md")))
                     for r in (child / "history").iterdir()
                 )
                 if has_meta or has_md or has_hist:
@@ -1415,20 +1416,34 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
         run_id = str(meta.get("run_id") or rdir.name)
         agent = str(meta.get("agent") or "unknown")
         model = str(meta.get("model") or "unknown")
-        created_at = str(meta.get("created_at") or "")
+        started_at = str(meta.get("started_at") or meta.get("created_at") or "")
 
-        source = "active"
-        report_paths = sorted(p for p in rdir.glob("*.md") if p.is_file() and p.name not in skip_names)
-        if not report_paths and not active_only and (rdir / "history").is_dir():
+        # Merge latest report per filename across archived rounds (oldest->newest) and active reports
+        # so staged Wave-1 + Wave-2 /ms-studio runs compare all specialist reports without double-counting.
+        active_mds = sorted(p for p in rdir.glob("*.md") if p.is_file() and p.name not in skip_names)
+        by_name: dict[str, Path] = {}
+        archived_rounds_used: list[str] = []
+        if not active_only and (rdir / "history").is_dir():
             rounds = sorted(p for p in (rdir / "history").iterdir() if p.is_dir() and p.name.startswith("round_"))
-            for cand_round in reversed(rounds):
+            for cand_round in rounds:
                 cand_mds = sorted(p for p in cand_round.glob("*.md") if p.is_file() and p.name not in skip_names)
                 if cand_mds:
-                    report_paths = cand_mds
-                    source = f"archived:{cand_round.name}"
-                    break
+                    archived_rounds_used.append(cand_round.name)
+                    for cp in cand_mds:
+                        by_name[cp.name] = cp
+        for ap in active_mds:
+            by_name[ap.name] = ap
+        report_paths = [by_name[k] for k in sorted(by_name)]
         if not report_paths:
             source = "empty"
+        elif active_mds and archived_rounds_used:
+            source = "active+archived"
+        elif active_mds:
+            source = "active"
+        elif len(archived_rounds_used) == 1:
+            source = f"archived:{archived_rounds_used[0]}"
+        else:
+            source = f"archived:{len(archived_rounds_used)}_rounds"
 
         prio_counts = {"HIGH": 0, "MEDIUM": 0, "LOW": 0}
         active_cards = 0
@@ -1468,7 +1483,8 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
             "run_dir": str(rdir),
             "agent": agent,
             "model": model,
-            "created_at": created_at,
+            "started_at": started_at,
+            "created_at": started_at,
             "source": source,
             "report_count": len(report_paths),
             "active_card_count": active_cards,
@@ -1542,5 +1558,11 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
             lines.append(
                 f"- [{u['id']}] ({u['agent']}/{u['model']}) `{u['target_key'] or 'general'}`: {u['title']}"
             )
+    invalid_runs = [r for r in runs_summary if r["invalid_reports"]]
+    if invalid_runs:
+        lines.append("")
+        lines.append(f"**Invalid reports detected across {len(invalid_runs)} run(s):**")
+        for r in invalid_runs:
+            lines.append(f"- `{r['run_id']}`: {', '.join(f'`{f}`' for f in r['invalid_reports'])}")
     emit(data, args.json, lines)
     return 0

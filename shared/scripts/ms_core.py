@@ -60,14 +60,17 @@ def heading_level(line: str) -> int:
 # Single-pass CommonMark fence, display-math & References scanner
 # ---------------------------------------------------------------------------
 
-REF_HEADING_RE = re.compile(r"^(#{1,3})\s+(?:References|Bibliography)(?:\s*[:—-].*)?$", re.IGNORECASE)
+REF_HEADING_RE = re.compile(
+    r"^(#{1,3})\s+(?:\d+[.)]\s+)?(?:(?:Supplementary|Supplemental|Supporting|Extended Data|Online\s+Methods|Methods)\s+)?(?:References(?:\s+and\s+Notes)?|Bibliography)(?:\s*[:—-].*)?$",
+    re.IGNORECASE,
+)
 PLACEHOLDER_OPEN_RE = re.compile(
     r"<!--\s*FIGURE-PLACEHOLDER:\s*([^|>]+?)(?:\|\s*status:\s*([^>]+?))?\s*-->",
     re.IGNORECASE,
 )
 PLACEHOLDER_CLOSE_RE = re.compile(r"<!--\s*/FIGURE-PLACEHOLDER\s*-->", re.IGNORECASE)
 CAPTION_START_RE = re.compile(
-    r"^\*\*(?:(?:Extended Data\s+|(?:Supplementary|Supplemental|Supporting)\s+)?(?:Fig(?:ure)?\.?|Table)\s*S?\d+|S\d+\s+(?:Fig|Table|Text))(?:\*\*)?\s*(?:\||\.|:)",
+    r"^\*\*(?:(?:Extended Data\s+|(?:Supplementary|Supplemental|Supporting)\s+)?(?:Fig(?:ure)?\.?|Table)\s*S?\d+|S\d+\s+(?:Fig|Table|Text))(?:\*\*)?\s*(?:\||\.|:|—|–|-\s+(?!\d))",
     re.IGNORECASE,
 )
 PANEL_CONT_RE = re.compile(r"^\*\*[a-zA-Z][.,:]?\*\*")
@@ -88,37 +91,68 @@ class MdLine:
     in_comment: bool = False
     clean_text: str = ""
     starts_in_comment: bool = False
+    ends_in_comment: bool = False
 
 
-def _strip_html_comments_line(line: str, in_comment: bool) -> tuple[str, bool, bool]:
-    """Strip non-placeholder HTML comments from a single line while preserving inline code spans.
+def _find_closing_backticks(line: str, start: int, run_len: int) -> int:
+    """Find the start index of a matching CommonMark backtick run of exact length `run_len`, or -1."""
+    n = len(line)
+    pos = start
+    while pos < n:
+        idx = line.find("`", pos)
+        if idx == -1:
+            return -1
+        j = idx
+        while j < n and line[j] == "`":
+            j += 1
+        if (j - idx) == run_len:
+            return idx
+        pos = j
+    return -1
 
-    Returns (clean_text, ends_in_comment, whole_line_is_comment).
+
+def _scan_code_and_comments_line(
+    line: str,
+    starts_in_comment: bool,
+    *,
+    mask_code: bool,
+    mask_comments: bool,
+    strip_comments: bool,
+    saved: list[str] | None = None,
+) -> tuple[str, bool, bool]:
+    """Single left-to-right CommonMark scanner for inline code spans and non-placeholder HTML comments.
+
+    Ensures backticks inside HTML comments never swallow '-->', real code spans protect '<!--',
+    and stray unclosed backticks do not disable subsequent comment handling.
+    Returns (processed_text, ends_in_comment, saw_comment).
     """
-    if not in_comment and "<!--" not in line:
-        return line, False, False
-
-    # Never strip FIGURE-PLACEHOLDER open/close tags when not inside an already-open comment
-    if not in_comment:
-        code_masked, _ = mask_spans(line, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)
-        if PLACEHOLDER_OPEN_RE.search(code_masked) or PLACEHOLDER_CLOSE_RE.search(code_masked):
-            return line, False, False
-        if "<!--" not in code_masked:
-            return line, False, False
-
     out_parts: list[str] = []
     i = 0
     n = len(line)
-    cur_in_comment = in_comment
-    saw_comment = in_comment
-    code_delim_len = 0
+    cur_in_comment = starts_in_comment
+    saw_comment = starts_in_comment
+
+    def _emit_masked(seg: str) -> None:
+        assert saved is not None
+        saved.append(seg)
+        out_parts.append(f"\x00MSK{len(saved) - 1}\x00")
 
     while i < n:
         if cur_in_comment:
             close_idx = line.find("-->", i)
             if close_idx == -1:
+                seg = line[i:]
+                if mask_comments and not strip_comments and saved is not None:
+                    _emit_masked(seg)
+                elif not strip_comments:
+                    out_parts.append(seg)
                 i = n
                 break
+            seg = line[i : close_idx + 3]
+            if mask_comments and not strip_comments and saved is not None:
+                _emit_masked(seg)
+            elif not strip_comments:
+                out_parts.append(seg)
             i = close_idx + 3
             cur_in_comment = False
             continue
@@ -128,15 +162,20 @@ def _strip_html_comments_line(line: str, in_comment: bool) -> tuple[str, bool, b
             while j < n and line[j] == "`":
                 j += 1
             run_len = j - i
-            if code_delim_len == 0:
-                code_delim_len = run_len
-            elif run_len == code_delim_len:
-                code_delim_len = 0
-            out_parts.append(line[i:j])
-            i = j
+            close_bt = _find_closing_backticks(line, j, run_len)
+            if close_bt != -1:
+                span = line[i : close_bt + run_len]
+                if mask_code and saved is not None:
+                    _emit_masked(span)
+                else:
+                    out_parts.append(span)
+                i = close_bt + run_len
+            else:
+                out_parts.append(line[i:j])
+                i = j
             continue
 
-        if code_delim_len == 0 and line.startswith("<!--", i):
+        if (strip_comments or mask_comments) and line.startswith("<!--", i):
             rem = line[i:]
             m_ph = PLACEHOLDER_OPEN_RE.match(rem) or PLACEHOLDER_CLOSE_RE.match(rem)
             if m_ph:
@@ -146,15 +185,33 @@ def _strip_html_comments_line(line: str, in_comment: bool) -> tuple[str, bool, b
             saw_comment = True
             close_idx = line.find("-->", i + 4)
             if close_idx == -1:
+                seg = line[i:]
+                if mask_comments and not strip_comments and saved is not None:
+                    _emit_masked(seg)
                 cur_in_comment = True
                 break
+            seg = line[i : close_idx + 3]
+            if mask_comments and not strip_comments and saved is not None:
+                _emit_masked(seg)
             i = close_idx + 3
             continue
 
         out_parts.append(line[i])
         i += 1
 
-    clean = "".join(out_parts)
+    return "".join(out_parts), cur_in_comment, saw_comment
+
+
+def _strip_html_comments_line(line: str, in_comment: bool) -> tuple[str, bool, bool]:
+    """Strip non-placeholder HTML comments from a single line while preserving inline code spans.
+
+    Returns (clean_text, ends_in_comment, whole_line_is_comment).
+    """
+    if not in_comment and "<!--" not in line:
+        return line, False, False
+    clean, cur_in_comment, saw_comment = _scan_code_and_comments_line(
+        line, in_comment, mask_code=False, mask_comments=False, strip_comments=True
+    )
     whole_comment = saw_comment and not clean.strip()
     return clean, cur_in_comment, whole_comment
 
@@ -225,7 +282,7 @@ def scan_markdown(text: str) -> tuple[list[MdLine], bool, bool]:
             clean_line, next_in_comment, whole_comment = _strip_html_comments_line(line, in_comment)
             if whole_comment:
                 in_comment = next_in_comment
-                out.append(MdLine(lineno, line, raw, False, False, in_refs, 0, False, True, "", line_starts_in_comment))
+                out.append(MdLine(lineno, line, raw, False, False, in_refs, 0, False, True, "", line_starts_in_comment, in_comment))
                 continue
         else:
             clean_line, next_in_comment = line, in_comment
@@ -256,11 +313,11 @@ def scan_markdown(text: str) -> tuple[list[MdLine], bool, bool]:
         if dd_count % 2 == 1:
             in_math = not in_math
             in_comment = next_in_comment
-            out.append(MdLine(lineno, line, raw, False, True, in_refs, 0, False, False, clean_line))
+            out.append(MdLine(lineno, line, raw, False, True, in_refs, 0, False, False, clean_line, line_starts_in_comment, in_comment))
             continue
 
         if in_math:
-            out.append(MdLine(lineno, line, raw, False, True, in_refs, 0, False, False, line))
+            out.append(MdLine(lineno, line, raw, False, True, in_refs, 0, False, False, line, line_starts_in_comment, in_comment))
             continue
 
         in_comment = next_in_comment
@@ -273,7 +330,7 @@ def scan_markdown(text: str) -> tuple[list[MdLine], bool, bool]:
             in_refs = False
             ref_level = 0
 
-        out.append(MdLine(lineno, line, raw, False, False, in_refs, hl, False, False, clean_line, line_starts_in_comment))
+        out.append(MdLine(lineno, line, raw, False, False, in_refs, hl, False, False, clean_line, line_starts_in_comment, in_comment))
 
     return out, in_fence, in_math
 
@@ -336,22 +393,15 @@ def mask_spans(
         return f"\x00MSK{len(saved) - 1}\x00"
 
     res = line
-    if mask_code:
-        res = re.sub(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)", _save, res)
-    if mask_comments:
-        # Mask non-placeholder inline HTML comments plus partial multi-line edges on mixed lines
-        def _save_cmt(m: re.Match[str]) -> str:
-            txt = m.group(0)
-            if PLACEHOLDER_OPEN_RE.match(txt) or PLACEHOLDER_CLOSE_RE.match(txt):
-                return txt
-            saved.append(txt)
-            return f"\x00MSK{len(saved) - 1}\x00"
-
-        if starts_in_comment and "-->" in res:
-            res = re.sub(r"^.*?-->", _save, res, count=1)
-        res = re.sub(r"<!--.*?-->", _save_cmt, res)
-        if "<!--" in res:
-            res = re.sub(r"<!--.*$", _save_cmt, res)
+    if mask_code or mask_comments:
+        res, _, _ = _scan_code_and_comments_line(
+            res,
+            starts_in_comment if mask_comments else False,
+            mask_code=mask_code,
+            mask_comments=mask_comments,
+            strip_comments=False,
+            saved=saved,
+        )
     if mask_math:
         res = re.sub(r"(?<!\\)(?:\\\\)*\$\$(.+?)(?<!\\)(?:\\\\)*\$\$", _save, res)
         res = re.sub(r"(?<!\\)(?:\\\\)*\$(?!\s)([^$\n]+?)(?<!\s)(?<!\\)(?:\\\\)*\$", _save_inline_math, res)
