@@ -226,23 +226,75 @@ def _count_words(text: str) -> int:
     return len(re.findall(r"[A-Za-z0-9]+(?:[.,'’–-][A-Za-z0-9]+)*", cleaned))
 
 
+def _looks_like_doc_title_h1(heading: str, role: str) -> bool:
+    return role == "other" or (bool(re.search(r"[:—-]", heading)) and len(heading.split()) >= 4)
+
+
 def _split_sections(scanned: list[MdLine]) -> list[dict[str, Any]]:
+    has_fm = any(ln.in_frontmatter for ln in scanned)
     non_fm = [ln for ln in scanned if not ln.in_fence and not ln.in_frontmatter]
-    h1_recognized = sum(
-        1 for ln in non_fm if ln.heading_level == 1 and _classify_section(ln.text[1:].strip()) != "other"
+    first_nonempty_idx = next((i for i, ln in enumerate(non_fm) if ln.text.strip()), None)
+
+    core_roles = {"abstract", "intro", "results", "discussion"}
+    hybrid_h1_roles = {"methods", "legends", "references", "backmatter"}
+
+    first_is_title_h1 = False
+    first_h1_role = "other"
+    if first_nonempty_idx is not None and non_fm[first_nonempty_idx].heading_level == 1:
+        fh = non_fm[first_nonempty_idx].text[1:].strip()
+        first_h1_role = _classify_section(fh)
+        first_is_title_h1 = _looks_like_doc_title_h1(fh, first_h1_role)
+
+    later_h1_roles: set[str] = set()
+    h1_rec_eff = 0
+    h1_core_eff = 0
+    h2_roles: list[str] = []
+    for i, ln in enumerate(non_fm):
+        if ln.heading_level == 1:
+            r = _classify_section(ln.text[1:].strip())
+            if i != first_nonempty_idx:
+                later_h1_roles.add(r)
+            if not (i == first_nonempty_idx and first_is_title_h1):
+                if r != "other":
+                    h1_rec_eff += 1
+                if r in core_roles:
+                    h1_core_eff += 1
+        elif ln.heading_level == 2:
+            h2_roles.append(_classify_section(ln.text[2:].strip()))
+
+    h2_core = sum(1 for r in h2_roles if r in core_roles)
+    split_level = (
+        1
+        if ((h1_rec_eff >= 2 and (h2_core == 0 or h1_core_eff >= 1)) or (h1_rec_eff == 1 and not h2_roles))
+        else 2
     )
-    has_h2 = any(ln.heading_level == 2 for ln in non_fm)
-    split_level = 1 if (h1_recognized >= 2 or (h1_recognized == 1 and not has_h2)) else 2
+    keep_first_h1_in_preamble = (
+        split_level == 1
+        and first_is_title_h1
+        and (
+            not has_fm
+            or bool(later_h1_roles & {"abstract", "intro", "results"})
+            or (first_h1_role != "other" and first_h1_role in later_h1_roles)
+        )
+    )
 
     sections: list[dict[str, Any]] = []
     cur_heading = "__PREAMBLE__"
     cur_lines: list[MdLine] = []
-    for ln in non_fm:
+    for i, ln in enumerate(non_fm):
         if ln.heading_level == split_level:
+            if i == first_nonempty_idx and keep_first_h1_in_preamble:
+                cur_lines.append(ln)
+                continue
             sections.append({"heading": cur_heading, "lines": cur_lines})
             cur_heading = ln.text[split_level:].strip()
             cur_lines = []
-        elif split_level == 2 and ln.heading_level == 1 and _classify_section(ln.text[1:].strip()) == "references":
+        elif (
+            split_level == 2
+            and ln.heading_level == 1
+            and i != first_nonempty_idx
+            and _classify_section(ln.text[1:].strip()) in hybrid_h1_roles
+        ):
             sections.append({"heading": cur_heading, "lines": cur_lines})
             cur_heading = ln.text[1:].strip()
             cur_lines = []
@@ -258,7 +310,7 @@ def _classify_section(heading: str) -> str:
         return "preamble"
     h_clean = re.sub(r"^\d+[.)]\s+", "", h)
     if re.match(
-        r"^(?:reporting summary|acknowledgements?|author contributions?|competing interests?|"
+        r"^(?:reporting summary|acknowledge?ments?|author contributions?|competing interests?|"
         r"data availability|code availability|data and code availability|ethics(?: statement)?|"
         r"funding|inclusion and ethics|peer review information|additional information)(?:\s*[:—-].*)?$",
         h_clean,
@@ -727,7 +779,7 @@ def _strip_true_citations(line: str) -> str:
     return unmask_spans(cleaned, saved)
 
 
-TEMPLATE_TOKEN_RE = re.compile(r"\{\{[A-Za-z0-9_.:-]+(?::[A-Za-z0-9_.,+%<>^=-]+)?\}\}")
+TEMPLATE_TOKEN_RE = re.compile(r"\{\{[A-Za-z0-9_][A-Za-z0-9_.-]*(?::[A-Za-z0-9_.-]+)*(?::[A-Za-z0-9_.,+%<>^=-]+)?\}\}")
 
 
 def _extract_numeric_tokens(text: str, *, shelved_content_only: bool = False) -> collections.Counter[str]:
@@ -776,9 +828,12 @@ def _extract_numeric_tokens(text: str, *, shelved_content_only: bool = False) ->
 
 def _extract_template_placeholders(text: str) -> collections.Counter[str]:
     scanned, _, _ = scan_markdown(text)
+    _, ph_lines, legend_lines = extract_figure_placeholders(scanned, "")
     counts: collections.Counter[str] = collections.Counter()
     for ln in scanned:
         if ln.in_fence or ln.in_math or ln.in_frontmatter:
+            continue
+        if ln.lineno in ph_lines and ln.lineno not in legend_lines:
             continue
         masked, _ = mask_spans(ln.text, mask_links=False, mask_urls=False, mask_code=True, mask_math=True)
         counts.update(TEMPLATE_TOKEN_RE.findall(masked))
@@ -1606,10 +1661,18 @@ def cmd_renumber(args: argparse.Namespace) -> int:
         for ll in lock_lines:
             print(ll, file=sys.stderr)
         return 1
-    supp_paths = [Path(p).resolve() for p in (args.supp or [])]
     refs_path = Path(args.refs).resolve() if args.refs else None
     if refs_path is not None and refs_path == draft_path:
         refs_path = None
+    supp_paths: list[Path] = []
+    seen_supps: set[Path] = set()
+    for raw_sp in (args.supp or []):
+        sp = Path(raw_sp).resolve()
+        if sp == draft_path or (refs_path is not None and sp == refs_path):
+            continue
+        if sp not in seen_supps:
+            seen_supps.add(sp)
+            supp_paths.append(sp)
 
     buffers: dict[Path, str] = {draft_path: read_text_utf8(draft_path)}
     for sp in supp_paths:

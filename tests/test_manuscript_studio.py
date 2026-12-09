@@ -2814,6 +2814,151 @@ recommendation_count: 1
             self.assertFalse(w2a.exists())
             self.assertTrue(w2b.is_file())
 
+    def test_v083_m1_pandoc_title_hybrid_h1_h2_and_minor_hardening(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # M1.1: Pandoc H1 with # Title + Authors + # Abstract + # Methods + declarative H1 Results + # Discussion
+            p1 = root / "pandoc_title_decl.md"
+            p1.write_text(
+                """# A Novel Phage Discovery Tool
+
+**Authors:** Jane Doe, John Smith, Alice Chen, Bob Patel, Carol Kim.
+**Affiliations:** Department of Computational Biology, Institute of Genomics.
+
+# Abstract
+Ten words in the structured abstract paragraph right over here.
+
+# Methods
+""" + ("methodword " * 50) + """
+
+# Receptor binding predicts host range
+Ten words in the first declarative results section right here.
+
+# Discussion
+Five words in the discussion.
+""",
+                encoding="utf-8",
+            )
+            cp1 = run_cli("preflight", "--draft", str(p1), "--json")
+            self.assertEqual(cp1.returncode, 0, cp1.stdout + cp1.stderr)
+            wc1 = json.loads(cp1.stdout)["word_counts"]
+            self.assertEqual(wc1["abstract_words"], 10)
+            self.assertEqual(wc1["main_body_words"], 15)
+
+            # M1.2: Nature-style Pandoc H1 with # Title + Authors + unheaded abstract + # Results + # Discussion + # Methods
+            p2 = root / "nature_h1.md"
+            p2.write_text(
+                """# Genome-Scale Phage Host Prediction
+
+**Authors:** Jane Doe, John Smith.
+
+Unheaded abstract paragraph containing exactly ten simple English words here.
+
+# Results
+Ten words inside the main results section of the draft.
+
+# Discussion
+Five words in the discussion.
+
+# Methods
+""" + ("methodword " * 50) + "\n",
+                encoding="utf-8",
+            )
+            cp2 = run_cli("preflight", "--draft", str(p2), "--json")
+            self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
+            wc2 = json.loads(cp2.stdout)["word_counts"]
+            self.assertEqual(wc2["abstract_words"], 10)
+            self.assertEqual(wc2["main_body_words"], 15)
+
+            # M1.3 + M1.4 + Minor 6 (US Acknowledgments): H2 manuscript with colon-prefix H1 title + hybrid # Methods & # References
+            p3 = root / "hybrid_h2.md"
+            p3.write_text(
+                """# Summary: global phage diversity across ecosystems
+
+## Introduction
+Five words in the introduction.
+
+## Results
+Ten words inside the main results section of this paper.
+
+## Acknowledgments
+""" + ("thanksword " * 30) + """
+
+# Methods
+""" + ("methodword " * 50) + """
+
+# References
+1. Ref A.
+""",
+                encoding="utf-8",
+            )
+            cp3 = run_cli("preflight", "--draft", str(p3), "--max-main-words", "20", "--json")
+            self.assertEqual(cp3.returncode, 0, cp3.stdout + cp3.stderr)
+            wc3 = json.loads(cp3.stdout)["word_counts"]
+            self.assertEqual(wc3["abstract_words"], 0)
+            self.assertEqual(wc3["main_body_words"], 15)
+
+            # Minor 1 (currency ($500) [1] vs ($1,000) [2] & $500; see [1] ($1,000) & $500–$1,000 [2]) + Minor 3 (dup --supp & --supp == --draft)
+            p_cur = root / "cur.md"
+            p_cur.write_text(
+                "# T\n\n## Results\nCosts ($500) [2] vs. ($1,000) [1]. Also $500; see [2] ($1,000) and $500–$1,000 [1].\n\n## References\n\n1. A.\n2. B.\n",
+                encoding="utf-8",
+            )
+            si = root / "SI.md"
+            si.write_text("# SI\n\nShared bib cite [2] and [1].\n", encoding="utf-8")
+            cp_cur = run_cli("preflight", "--draft", str(p_cur), "--supp", str(si), "--json")
+            self.assertEqual(cp_cur.returncode, 0, cp_cur.stdout + cp_cur.stderr)
+            self.assertNotIn("Orphaned", " ".join(json.loads(cp_cur.stdout)["HARD_INVARIANTS"]["warnings"]))
+            # Passing --supp SI.md twice and --supp draft.md must NOT double-map or drop draft.md!
+            cp_ren = run_cli("renumber", "--draft", str(p_cur), "--supp", str(si), "--supp", str(si), "--supp", str(p_cur), "--citations")
+            self.assertEqual(cp_ren.returncode, 0, cp_ren.stderr)
+            self.assertIn("Costs ($500) [1] vs. ($1,000) [2].", p_cur.read_text(encoding="utf-8"))
+            self.assertIn("Shared bib cite [1] and [2].", si.read_text(encoding="utf-8"))
+
+            # Minor 2: empty --reports-dir "" fails closed consistently across inventory, archive-round, config
+            self.assertEqual(run_cli("inventory", "--reports-dir", "").returncode, 1)
+            self.assertEqual(run_cli("archive-round", "--reports-dir", "").returncode, 1)
+            self.assertEqual(run_cli("config", "show", "--reports-dir", "").returncode, 1)
+
+            # Minor 4: malformed punctuation-only / empty-spec template tokens fail preflight
+            for bad_tok in ("{{...}}", "{{:}}", "{{n_genomes:}}"):
+                bt = root / "bad_tok.md"
+                bt.write_text(f"# T\n\n## Results\nBad {bad_tok}.\n", encoding="utf-8")
+                self.assertEqual(run_cli("preflight", "--draft", str(bt)).returncode, 1, bad_tok)
+
+            # Minor 5: {{key}} inside non-legend FIGURE-PLACEHOLDER design note does NOT fail audit-diff when swapped for rendered image
+            ph_ms = root / "ph_tpl.md"
+            ph_ms.write_text(
+                """# T
+
+## Results
+See Fig. 1 and {{main_n}}.
+
+<!-- FIGURE-PLACEHOLDER: Fig. 1 | status: pending-render -->
+**Fig. 1 | Main plot.**
+- **Panel a:** Plot {{design_only_n}} points.
+- **Draft legend:** Summary of {{main_n}} points.
+<!-- /FIGURE-PLACEHOLDER -->
+""",
+                encoding="utf-8",
+            )
+            bk = root / "bk_ph"
+            self.assertEqual(run_cli("snapshot", "--files", str(ph_ms), "--out", str(bk)).returncode, 0)
+            ph_ms.write_text(
+                """# T
+
+## Results
+See Fig. 1 and {{main_n}}.
+
+![Fig. 1](figures/fig1.png)
+**Fig. 1 | Main plot.** Summary of {{main_n}} points.
+""",
+                encoding="utf-8",
+            )
+            cp_ph = run_cli("audit-diff", "--before", str(bk), "--draft", str(ph_ms))
+            self.assertEqual(cp_ph.returncode, 0, cp_ph.stdout + cp_ph.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

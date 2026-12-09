@@ -373,6 +373,9 @@ def _md_code_cell(val: str) -> str:
 
 
 def cmd_inventory(args: argparse.Namespace) -> int:
+    if str(args.reports_dir).strip() == "":
+        print("ERROR: --reports-dir cannot be empty.", file=sys.stderr)
+        return 1
     raw_rdir = Path(os.path.abspath(args.reports_dir))
     try:
         _validate_reports_dir(raw_rdir)
@@ -806,6 +809,9 @@ def cmd_restore(args: argparse.Namespace) -> int:
 
 
 def cmd_archive_round(args: argparse.Namespace) -> int:
+    if str(args.reports_dir).strip() == "":
+        print("ERROR: --reports-dir cannot be empty.", file=sys.stderr)
+        return 1
     rdir = Path(args.reports_dir).resolve()
     if not rdir.is_dir():
         print(f"ERROR: Reports directory not found: {rdir}", file=sys.stderr)
@@ -1021,6 +1027,9 @@ def enforce_manuscript_write_lock(
 
 
 def cmd_config(args: argparse.Namespace) -> int:
+    if args.reports_dir is not None and str(args.reports_dir).strip() == "":
+        print("ERROR: --reports-dir cannot be empty.", file=sys.stderr)
+        return 1
     global_path = Path(os.path.abspath(args.global_config)) if args.global_config else _default_global_config_path()
     reports_dir = Path(os.path.abspath(args.reports_dir)) if args.reports_dir else None
 
