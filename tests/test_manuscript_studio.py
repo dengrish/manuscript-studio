@@ -146,11 +146,13 @@ class TestPluginPackaging(unittest.TestCase):
         self.assertIn("External Rebuttal Mode", (PLUGIN_ROOT / "skills" / "ms-peer-review" / "SKILL.md").read_text(encoding="utf-8"))
         # v0.6.0 /ms-evolve & skill_feedback/ contract guards
         evo = (PLUGIN_ROOT / "skills" / "ms-evolve" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("skill_feedback", evo)
+        self.assertIn("skill_feedback/ms-evolve.md", evo)
+        self.assertIn("skill_feedback/ms-review.md", rev_orch)
+        self.assertIn("skill_feedback/ms-synthesize.md", syn)
         self.assertIn("unittest", evo)
         self.assertIn("Never Touch Manuscript Files", evo)
         self.assertIn("/ms-evolve", syn)
-        self.assertIn("skill_feedback", (PLUGIN_ROOT / "shared" / "references" / "report_contract.md").read_text(encoding="utf-8"))
+        self.assertIn("all 13:", (PLUGIN_ROOT / "shared" / "references" / "report_contract.md").read_text(encoding="utf-8"))
 
 
 class TestHashValidateAndInventory(unittest.TestCase):

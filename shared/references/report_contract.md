@@ -150,7 +150,7 @@ Every archived entry in `SHELVED_RESULTS.md` uses this structured header so `/ms
 
 ## 5. Optional Skill-Feedback Protocol (`skill_feedback/<skill>.md`)
 
-Every skill in `manuscript-studio` (the 10 specialists, `/ms-review`, and `/ms-synthesize`) may **optionally** write `<manuscript_dir>/manuscript_reports/skill_feedback/<skill>.md` **ONLY when it hits genuine, concrete friction during execution** (e.g., a `report_tools.py` false positive/bug, a recurring computational-biology pitfall missing from a checklist, a missing venue rule, or a cross-skill contract ambiguity):
+Every skill in `manuscript-studio` (all 13: the 10 specialists, `/ms-review`, `/ms-synthesize`, and `/ms-evolve`) may **optionally** write `<manuscript_dir>/manuscript_reports/skill_feedback/<skill>.md` **ONLY when it hits genuine, concrete friction during execution** (e.g., a `report_tools.py` false positive/bug, a recurring computational-biology pitfall missing from a checklist, a missing venue rule, or a cross-skill contract ambiguity):
 
 - **Default is write nothing:** If the skill ran smoothly, create **zero** feedback files—never invent busywork suggestions.
 - **Parallel-safe & `inventory`-safe:** Each skill owns its own filename inside `skill_feedback/`, avoiding parallel write collisions and staying invisible to `report_tools.py inventory` and `archive-round`.

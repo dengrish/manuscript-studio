@@ -67,6 +67,6 @@ python3 -m unittest discover -s "<plugin_dir>/tests" -v
 5. Fix any issue raised by the diff auditor and re-run `unittest`.
 
 ### Step 4 — Archive Processed Feedback & Optional Git Commit
-1. Archive processed feedback files out of `manuscript_reports/skill_feedback/` into `<manuscript_dir>/manuscript_reports/history/skill_feedback_<YYYYMMDD_HHMMSS>/` so the next manuscript round starts clean (leaving any deferred/unprocessed notes if the user asks to keep them).
+1. Archive processed feedback files out of `manuscript_reports/skill_feedback/` into `<manuscript_dir>/manuscript_reports/history/skill_feedback_<YYYYMMDD_HHMMSS>/` so the next manuscript round starts clean (leaving any deferred/unprocessed notes if the user asks to keep them). If `/ms-evolve` itself hit concrete workflow friction during this run, optionally write `manuscript_reports/skill_feedback/ms-evolve.md` for the next pass (or include an explicit, user-approved `skills/ms-evolve/SKILL.md` refinement in Step 2—never silently self-modify without approval and diff audit).
 2. Summarize the applied plugin changes, `git -C "<plugin_dir>" diff --stat`, and exact `unittest` count (`N/N OK`).
 3. Ask the user whether to bump the patch/minor version in `plugin.json`, commit the changes in `<plugin_dir>`, and push to the plugin's git remote.

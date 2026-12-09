@@ -1,7 +1,7 @@
 {
   "name": "manuscript-studio",
   "displayName": "Manuscript Studio",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Modular scientific manuscript review, analysis, and synthesis suite for Markdown papers: 10 focused read-only specialist skills, a 2-wave parallel review orchestrator (/ms-review), a single causality-ordered Synthesizer (/ms-synthesize), and an opt-in gated plugin self-improvement skill (/ms-evolve).",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
