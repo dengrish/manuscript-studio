@@ -51,6 +51,52 @@ def emit(data: dict[str, Any], as_json: bool, lines: list[str]) -> None:
         print("\n".join(lines))
 
 
+def resolve_path(raw: str, label: str) -> Path:
+    if not str(raw).strip():
+        raise ValueError(f"{label} cannot be empty.")
+    try:
+        return Path(raw).resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"Invalid {label} '{raw}': {exc}") from exc
+
+
+def load_snapshot_manifest(bk_dir: Path) -> dict[str, Any]:
+    manifest_path = bk_dir / "manifest.json"
+    if not manifest_path.is_file():
+        raise ValueError(f"Snapshot manifest not found: {manifest_path}")
+    try:
+        data = json.loads(read_text_utf8(manifest_path))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Invalid snapshot manifest JSON at {manifest_path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"Invalid snapshot manifest at {manifest_path}: expected JSON object.")
+    if not isinstance(data.get("backup_dir"), str) or not isinstance(data.get("created_at"), str):
+        raise ValueError(f"Invalid snapshot manifest at {manifest_path}: missing 'backup_dir' or 'created_at'.")
+    files = data.get("files")
+    if not isinstance(files, list):
+        raise ValueError(f"Invalid snapshot manifest at {manifest_path}: missing 'files' list.")
+    for idx, entry in enumerate(files):
+        if (
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("original_path"), str)
+            or not isinstance(entry.get("existed"), bool)
+        ):
+            raise ValueError(f"Invalid snapshot manifest entry #{idx} at {manifest_path}.")
+        if entry["existed"] and (
+            not isinstance(entry.get("backup_rel"), str) or not isinstance(entry.get("sha256"), str)
+        ):
+            raise ValueError(f"Invalid snapshot manifest backup entry #{idx} at {manifest_path}.")
+    return data
+
+
+def is_valid_snapshot_manifest(manifest_path: Path) -> bool:
+    try:
+        load_snapshot_manifest(manifest_path.parent)
+        return True
+    except ValueError:
+        return False
+
+
 def heading_level(line: str) -> int:
     m = re.match(r"^(#{1,6})\s+", line)
     return len(m.group(1)) if m else 0
@@ -71,12 +117,16 @@ PLACEHOLDER_OPEN_RE = re.compile(
     re.IGNORECASE,
 )
 PLACEHOLDER_CLOSE_RE = re.compile(r"<!--\s*/FIGURE-PLACEHOLDER\s*-->", re.IGNORECASE)
-CAPTION_SEP = r"(?:\*\*\s*(?:\||\.|:|—|[–-]\s+)|\s*(?:\||\.|:|—|[–-]\s+(?![sS]?\d+[a-zA-Z]?(?:\*\*|\s*[,–-]))))"
+CAPTION_SEP = (
+    r"(?:\*\*\s*(?:\||\.|:|—(?![^.]*?\s+—\s+)|[–-]\s+(?![^.]*?\s+[–-]\s+))"
+    r"|\s*(?:\||\.|:|—|[–-]\s+(?![sS]?\d+[a-zA-Z]?(?:\s*(?:[–-]|,(?!\d{3}(?!\d))|\band\b|&)\s*[sS]?\d+[a-zA-Z]?)*\*\*)))"
+)
 CAPTION_START_RE = re.compile(
     rf"^\*\*(?:(?:(?:Extended Data|(?-i:ED))\s+|(?:Supplementary|Supplemental|Supporting)\s+)?(?:Fig(?:ure)?\.?|Table)\s*S?\d+|S\d+\s+(?:Fig|Table|Text)){CAPTION_SEP}",
     re.IGNORECASE,
 )
-PANEL_CONT_RE = re.compile(r"^\*\*[a-zA-Z](?:\s*(?:[–-]|,|&|\band\b)\s*[a-zA-Z])*[.,:]?\*\*")
+_PANEL_SEQ = r"[a-zA-Z](?:\s*(?:,\s*(?:and\b|&)|[–-]|,|&|\band\b)\s*[a-zA-Z])*"
+PANEL_CONT_RE = re.compile(rf"^\*\*(?:\({_PANEL_SEQ}\)|{_PANEL_SEQ})[.,:]?\*\*")
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 _LINK_REF_DEF_RE = re.compile(r"^\s*\[([^\]]+)\]:\s+\S")
 

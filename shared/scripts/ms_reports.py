@@ -19,9 +19,12 @@ from ms_core import (
     PLACEHOLDER_OPEN_RE,
     check_unclosed_blocks,
     emit,
+    is_valid_snapshot_manifest,
+    load_snapshot_manifest,
     mask_spans,
     parse_frontmatter,
     read_text_utf8,
+    resolve_path,
     scan_markdown,
     sha256_file,
     write_text_atomic,
@@ -90,9 +93,18 @@ def cmd_hash(args: argparse.Namespace) -> int:
     files_list: list[str] = []
     sha_map: dict[str, str] = {}
     missing: list[str] = []
-    base = Path(args.base_dir).resolve() if args.base_dir else None
-
-    resolved = [Path(f).resolve() for f in args.files]
+    try:
+        base = resolve_path(args.base_dir, "--base-dir") if args.base_dir is not None else None
+        resolved: list[Path] = []
+        seen_hash_paths: set[Path] = set()
+        for f in args.files:
+            rp = resolve_path(f, "file path")
+            if rp not in seen_hash_paths:
+                seen_hash_paths.add(rp)
+                resolved.append(rp)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     basename_counts = collections.Counter(p.name for p in resolved)
     parent_counts = collections.Counter(f"{p.parent.name}/{p.name}" for p in resolved)
 
@@ -316,16 +328,24 @@ def parse_report(path: Path) -> dict[str, Any]:
 
 
 def _normalize_target_key(target: str) -> str:
-    t = re.sub(r"\s+", " ", target.strip().strip("`").lower())
-    left, scope = ([p.strip() for p in t.split("::", 1)] if "::" in t else ("", t))
+    t_raw = re.sub(r"\s+", " ", target.strip().strip("`"))
+    left_raw, scope_raw = ([p.strip() for p in t_raw.split("::", 1)] if "::" in t_raw else ("", t_raw))
+    left, scope = left_raw.lower(), scope_raw.lower()
 
     _p = r"(?:[a-z](?:\s*[–-]\s*[a-z])?)?"
     _sp = r"(?:supplementary|supplemental|supporting)"
+    ed_patterns = [
+        (rf"\b(?:(?i:extended data)|ED)\s+(?i:fig(?:ure)?\.?\s*(\d+){_p})\b", "extended data fig"),
+        (r"\b(?:(?i:extended data)|ED)\s+(?i:table\s*(\d+))\b", "extended data table"),
+    ]
+    for pat, prefix in ed_patterns:
+        m = re.search(pat, scope_raw)
+        if m:
+            return f"{prefix} {m.group(1)}"
+
     patterns = [
-        (rf"\b(?:extended data|ed)\s+fig(?:ure)?\.?\s*(\d+){_p}\b", "extended data fig"),
         (rf"\b(?:{_sp} fig(?:ure)?\.?\s*s?(\d+)|fig(?:ure)?\.?\s*s(\d+)|s(\d+)\s+fig){_p}\b", "supplementary fig"),
         (rf"\bfig(?:ure)?\.?\s*(\d+){_p}\b", "fig"),
-        (r"\b(?:extended data|ed)\s+table\s*(\d+)\b", "extended data table"),
         (rf"\b(?:{_sp} table\s*s?(\d+)|table\s*s(\d+)|s(\d+)\s+table)\b", "supplementary table"),
         (r"\btable\s*(\d+)\b", "table"),
         (rf"\b(?:{_sp} note\s*s?(\d+)|note\s*s(\d+)|s(\d+)\s+text)\b", "supplementary note"),
@@ -362,7 +382,11 @@ def _opposing_categories(cat_a: str, cat_b: str, id_a: str, id_b: str) -> str | 
 
 
 def cmd_validate(args: argparse.Namespace) -> int:
-    path = Path(args.report).resolve()
+    try:
+        path = resolve_path(args.report, "report path")
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     if not path.is_file():
         print(f"ERROR: Report file not found: {path}", file=sys.stderr)
         return 1
@@ -401,17 +425,24 @@ def cmd_inventory(args: argparse.Namespace) -> int:
     raw_rdir = Path(os.path.abspath(args.reports_dir))
     try:
         _validate_reports_dir(raw_rdir)
-    except ValueError as exc:
+        rdir = raw_rdir.resolve()
+    except (ValueError, OSError, RuntimeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-    rdir = raw_rdir.resolve()
     ms_resolved: list[Path] = []
+    seen_ms: set[Path] = set()
     for mp in (args.manuscript or []):
-        p = Path(mp).resolve()
+        try:
+            p = resolve_path(mp, "--manuscript")
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
         if not p.is_file():
             print(f"ERROR: Manuscript file not found: {p}", file=sys.stderr)
             return 1
-        ms_resolved.append(p)
+        if p not in seen_ms:
+            seen_ms.add(p)
+            ms_resolved.append(p)
 
     if not rdir.is_dir():
         data = {
@@ -751,7 +782,17 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
     if out_dir.exists() and not out_dir.is_dir():
         print(f"ERROR: Snapshot --out path exists and is not a directory: {out_dir}", file=sys.stderr)
         return 1
-    has_manifest = (out_dir / "manifest.json").is_file()
+    manifest_path = out_dir / "manifest.json"
+    has_manifest = False
+    if manifest_path.exists() or manifest_path.is_symlink():
+        if not manifest_path.is_file() or not is_valid_snapshot_manifest(manifest_path):
+            print(
+                f"ERROR: Snapshot --out '{out_dir}' contains a non-snapshot or corrupt manifest.json; "
+                "refusing to overwrite.",
+                file=sys.stderr,
+            )
+            return 1
+        has_manifest = True
     if has_manifest and not args.overwrite:
         print(f"ERROR: Snapshot already exists at {out_dir}. Pass a fresh --out path or --overwrite.", file=sys.stderr)
         return 1
@@ -858,11 +899,11 @@ def cmd_restore(args: argparse.Namespace) -> int:
     except (OSError, RuntimeError) as exc:
         print(f"ERROR: Invalid restore --backup path '{args.backup}': {exc}", file=sys.stderr)
         return 1
-    manifest_path = bk_dir / "manifest.json"
-    if not manifest_path.is_file():
-        print(f"ERROR: Snapshot manifest not found: {manifest_path}", file=sys.stderr)
+    try:
+        manifest = load_snapshot_manifest(bk_dir)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-    manifest = json.loads(read_text_utf8(manifest_path))
 
     extra_rdirs: list[Path] = []
     for bk_cand in (raw_bk, bk_dir):
@@ -941,10 +982,11 @@ def cmd_restore(args: argparse.Namespace) -> int:
 
 
 def cmd_archive_round(args: argparse.Namespace) -> int:
-    if str(args.reports_dir).strip() == "":
-        print("ERROR: --reports-dir cannot be empty.", file=sys.stderr)
+    try:
+        rdir = resolve_path(args.reports_dir, "--reports-dir")
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-    rdir = Path(args.reports_dir).resolve()
     if not rdir.is_dir():
         print(f"ERROR: Reports directory not found: {rdir}", file=sys.stderr)
         return 1
@@ -957,8 +999,16 @@ def cmd_archive_round(args: argparse.Namespace) -> int:
         available_md = {p.name: p for p in rdir.glob("*.md") if p.is_file()}
         only_names: list[str] = []
         for raw_item in only_raw:
+            if not str(raw_item).strip():
+                print("ERROR: --only cannot contain empty file names.", file=sys.stderr)
+                return 1
             op = Path(raw_item)
-            if op.parent != Path(".") and op.resolve().parent != rdir:
+            try:
+                op_parent_resolved = op.resolve().parent if op.parent != Path(".") else None
+            except (OSError, RuntimeError) as exc:
+                print(f"ERROR: Invalid --only path '{raw_item}': {exc}", file=sys.stderr)
+                return 1
+            if op_parent_resolved is not None and op_parent_resolved != rdir:
                 print(f"ERROR: --only path '{raw_item}' is outside --reports-dir '{rdir}'.", file=sys.stderr)
                 return 1
             if op.name not in available_md:
