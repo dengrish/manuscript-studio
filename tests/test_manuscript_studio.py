@@ -50,12 +50,20 @@ EXPECTED_SKILLS = [
 SPECIALIST_SKILLS = [s for s in EXPECTED_SKILLS if s not in {"ms-review", "ms-synthesize", "ms-evolve"}]
 
 
-def run_cli(*args: str) -> subprocess.CompletedProcess[str]:
+_TEST_GLOBAL_CONFIG = str(Path(tempfile.gettempdir()) / f"ms_studio_test_nonexistent_cfg_{os.getpid()}.json")
+
+
+def run_cli(*args: str, env_override: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env.setdefault("MS_STUDIO_GLOBAL_CONFIG", _TEST_GLOBAL_CONFIG)
+    if env_override:
+        env.update(env_override)
     return subprocess.run(
         [sys.executable, str(REPORT_TOOLS), *args],
         capture_output=True,
         text=True,
         check=False,
+        env=env,
     )
 
 
@@ -1739,6 +1747,374 @@ recommendation_count: 1
             self.assertEqual(run_cli("archive-round", "--reports-dir", str(rdir)).returncode, 0)
             self.assertTrue((rdir / "studio_config.json").is_file(), "studio_config.json must survive archive-round")
             self.assertFalse(open_rep.exists())
+
+
+class TestV071HardeningAndFeatures(unittest.TestCase):
+    def test_v071_c1_m1_m2_config_hardening_and_renumber_write_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            rdir = root / "manuscript_reports"
+            rdir.mkdir()
+            gcfg = root / "global_cfg.json"
+
+            # C1: Conflicting config set flags must fail closed
+            self.assertEqual(run_cli("config", "set", "--read-only", "--allow-all", "--global-config", str(gcfg)).returncode, 1)
+            self.assertEqual(
+                run_cli("config", "set", "--read-only", "--allow-manuscript-edits", "true", "--global-config", str(gcfg)).returncode, 1
+            )
+            self.assertEqual(
+                run_cli("config", "set", "--allow-all", "--allow-plugin-edits", "false", "--global-config", str(gcfg)).returncode, 1
+            )
+
+            # C1: Unknown key in studio_config.json (typo!) must fail closed
+            typo_cfg = root / "typo_cfg.json"
+            typo_cfg.write_text('{"allow_manuscript_edit": false}\n', encoding="utf-8")
+            self.assertEqual(run_cli("config", "check", "--action", "manuscript", "--global-config", str(typo_cfg)).returncode, 1)
+            self.assertEqual(run_cli("config", "show", "--global-config", str(typo_cfg)).returncode, 1)
+
+            # C1: Regular file or broken symlink as --reports-dir must fail closed
+            not_a_dir = root / "not_a_dir.txt"
+            not_a_dir.write_text("x", encoding="utf-8")
+            self.assertEqual(
+                run_cli("config", "check", "--action", "manuscript", "--global-config", str(gcfg), "--reports-dir", str(not_a_dir)).returncode, 1
+            )
+            if os.name != "nt":
+                broken_dir = root / "broken_reports_link"
+                broken_dir.symlink_to(root / "does_not_exist_target")
+                self.assertEqual(
+                    run_cli("config", "check", "--action", "manuscript", "--global-config", str(gcfg), "--reports-dir", str(broken_dir)).returncode, 1
+                )
+                broken_cfg = root / "broken_cfg.json"
+                broken_cfg.symlink_to(root / "missing_cfg.json")
+                self.assertEqual(
+                    run_cli("config", "check", "--action", "plugin", "--global-config", str(broken_cfg)).returncode, 1
+                )
+
+            # m2: Nonexistent parent for --scope local --reports-dir must fail closed
+            bad_local = root / "nonexistent_parent" / "manuscript_reports"
+            self.assertEqual(
+                run_cli("config", "set", "--scope", "local", "--reports-dir", str(bad_local), "--read-only", "--global-config", str(gcfg)).returncode,
+                1,
+            )
+
+            # m1: Local-only lock prints exact local --reports-dir re-enable hint (and not misleading global hint)
+            self.assertEqual(
+                run_cli("config", "set", "--scope", "local", "--reports-dir", str(rdir), "--allow-manuscript-edits", "false", "--global-config", str(gcfg)).returncode,
+                0,
+            )
+            cp_chk = run_cli("config", "check", "--action", "manuscript", "--global-config", str(gcfg), "--reports-dir", str(rdir))
+            self.assertEqual(cp_chk.returncode, 1)
+            self.assertIn("--scope local --reports-dir", cp_chk.stdout)
+            self.assertNotIn("--scope global", cp_chk.stdout)
+
+            # M1: renumber --citations enforces write lock (auto-detecting local manuscript_reports/), while --dry-run succeeds
+            draft = root / "draft.md"
+            orig_draft = "# Title\n\n## Results\nSecond [2] then first [1].\n\n## References\n\n1. Ref A.\n2. Ref B.\n"
+            draft.write_text(orig_draft, encoding="utf-8")
+            cp_dry = run_cli("renumber", "--draft", str(draft), "--citations", "--dry-run", "--global-config", str(gcfg))
+            self.assertEqual(cp_dry.returncode, 0, cp_dry.stderr)
+            cp_locked = run_cli("renumber", "--draft", str(draft), "--citations", "--global-config", str(gcfg))
+            self.assertEqual(cp_locked.returncode, 1)
+            self.assertIn("LOCKED", cp_locked.stderr)
+            self.assertEqual(draft.read_text(encoding="utf-8"), orig_draft)
+
+            # Also blocked by MS_STUDIO_GLOBAL_CONFIG env override even after unlocking local
+            self.assertEqual(
+                run_cli("config", "set", "--scope", "local", "--reports-dir", str(rdir), "--allow-all", "--global-config", str(gcfg)).returncode, 0
+            )
+            self.assertEqual(run_cli("config", "set", "--read-only", "--global-config", str(gcfg)).returncode, 0)
+            cp_env_locked = run_cli("renumber", "--draft", str(draft), "--citations", env_override={"MS_STUDIO_GLOBAL_CONFIG": str(gcfg)})
+            self.assertEqual(cp_env_locked.returncode, 1)
+            self.assertEqual(draft.read_text(encoding="utf-8"), orig_draft)
+
+    def test_v071_c2_m4_last_ref_blank_line_doi_and_currency_paren_citations(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            # C2: blank-line DOI on the LAST reference + trailing prose; M4: $500 (see [2]; max=$1,000) + $500 [1], max=$1,000 + $2(x + 1)$
+            draft.write_text(
+                """# Title
+
+## Results
+Compute cost was $500 (see [2]; max=$1,000) and $500 [1], max=$1,000, with formula $2(x + 1)$ held fixed.
+
+## References
+
+1. Author A. First study. Nature (2023).
+
+doi:10.1038/first
+
+2. Author B. Last study. Science (2024).
+
+https://doi.org/10.1126/last
+
+Acknowledgements: Supported by grant XYZ.
+""",
+                encoding="utf-8",
+            )
+            # M4: preflight must detect BOTH [2] and [1] (zero orphaned-ref warning!)
+            cp_pre = run_cli("preflight", "--draft", str(draft), "--json")
+            self.assertEqual(cp_pre.returncode, 0, cp_pre.stdout + cp_pre.stderr)
+            warns = " ".join(json.loads(cp_pre.stdout)["HARD_INVARIANTS"]["warnings"])
+            self.assertNotIn("Orphaned", warns)
+
+            # C2 + M4: renumber swaps [2] -> [1] inside currency prose AND keeps https://doi.org/10.1126/last attached to Author B!
+            cp_ren = run_cli("renumber", "--draft", str(draft), "--citations")
+            self.assertEqual(cp_ren.returncode, 0, cp_ren.stderr)
+            updated = draft.read_text(encoding="utf-8")
+            self.assertIn("$500 (see [1]; max=$1,000) and $500 [2], max=$1,000", updated)
+            self.assertIn("$2(x + 1)$", updated)
+            idx_b = updated.index("1. Author B.")
+            idx_doi_b = updated.index("https://doi.org/10.1126/last")
+            idx_a = updated.index("2. Author A.")
+            idx_ack = updated.index("Acknowledgements: Supported by grant XYZ.")
+            self.assertTrue(idx_b < idx_doi_b < idx_a < idx_ack, updated)
+
+            # C2b: Horizontal rule followed by numbered footnote stays in trailing_lines (not pulled into last_entry_idx)
+            draft_hr = root / "draft_hr.md"
+            draft_hr.write_text(
+                """# Title
+
+## Results
+See [2] then [1].
+
+## References
+
+1. Alpha.
+
+2. Beta.
+
+---
+
+1. Footnote kept below rule.
+""",
+                encoding="utf-8",
+            )
+            cp_hr = run_cli("renumber", "--draft", str(draft_hr), "--citations")
+            self.assertEqual(cp_hr.returncode, 0, cp_hr.stderr)
+            hr_txt = draft_hr.read_text(encoding="utf-8")
+            self.assertLess(hr_txt.index("1. Beta."), hr_txt.index("2. Alpha."))
+            self.assertLess(hr_txt.index("---"), hr_txt.index("1. Footnote kept below rule."))
+
+    def test_v071_c3_m2_m3_m4_plural_decimals_panel_bio_terms_reversed_range_and_after_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            draft.write_text(
+                """# Title
+
+## Results
+In Figs. 1, 2, 77.5% of isolates passed QC (Fig. 1A, T cells, P value < 0.001, X chromosome, Z score).
+In Tables 1, 2, 0.85 was achieved across 1,200 samples with a 42:1 ratio (Fig. 1a, t test, x axis, p values).
+In Tables 1, 2, 1,200, the cohort median remained stable.
+
+<!-- FIGURE-PLACEHOLDER: Fig. 1 | status: pending-render -->
+**Fig. 1 | Main plot.**
+- **Panel a:** Summary.
+- **Panel b:** Breakdown.
+<!-- /FIGURE-PLACEHOLDER -->
+
+**Fig. 2 | Second plot.**
+**Table 1 | First table.**
+**Table 2 | Second table.**
+""",
+                encoding="utf-8",
+            )
+            # C3 + M2: ZERO false blockers!
+            cp = run_cli("preflight", "--draft", str(draft), "--json")
+            self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+            self.assertTrue(json.loads(cp.stdout)["HARD_INVARIANTS"]["passed"])
+
+            # C3: audit-diff --strict-no-numeric-change catches mutating 77.5%, 0.85, 1,200, 42
+            bk = root / "bk"
+            self.assertEqual(run_cli("snapshot", "--files", str(draft), "--out", str(bk)).returncode, 0)
+            # m4: nonexistent --after directory must fail closed (exit 1)
+            self.assertEqual(run_cli("audit-diff", "--before", str(bk), "--after", str(root / "no_such_dir")).returncode, 1)
+
+            draft.write_text(
+                draft.read_text(encoding="utf-8")
+                .replace("77.5%", "88.5%")
+                .replace("0.85", "0.95")
+                .replace("1,200 samples", "1,500 samples")
+                .replace("42:1", "55:1"),
+                encoding="utf-8",
+            )
+            cp_mut = run_cli("audit-diff", "--before", str(bk), "--draft", str(draft), "--strict-no-numeric-change", "--json")
+            self.assertEqual(cp_mut.returncode, 1)
+            nd = json.loads(cp_mut.stdout)["numeric_diff"]
+            for tok in ("77.5%", "0.85", "1200", "42"):
+                self.assertIn(tok, nd["unaccounted_dropped_tokens"])
+            for tok in ("88.5%", "0.95", "1500", "55"):
+                self.assertIn(tok, nd["added_tokens"])
+
+            # M2: Real undefined panel (Fig. 1a, z) and (Fig. 1A, Z) STILL caught
+            d_bad_p = root / "bad_panel.md"
+            d_bad_p.write_text(
+                """# T
+
+## Results
+See (Fig. 1a, z) and (Fig. 1A, Z).
+
+<!-- FIGURE-PLACEHOLDER: Fig. 1 | status: pending-render -->
+**Fig. 1 | Main.**
+- **Panel a:** A.
+- **Panel b:** B.
+<!-- /FIGURE-PLACEHOLDER -->
+""",
+                encoding="utf-8",
+            )
+            cp_bp = run_cli("preflight", "--draft", str(d_bad_p), "--json")
+            self.assertEqual(cp_bp.returncode, 1)
+            self.assertIn("['z']", " ".join(json.loads(cp_bp.stdout)["HARD_INVARIANTS"]["blockers"]))
+
+            # M3 + m4: 3+-item list after leading range (Figs. 1a–b, 2a–b, and 99a; Figs. 1–2, 4, and 99) AND reversed range (Figs. 99–1) catch Fig. 99!
+            for snippet in (
+                "See Figs. 1a–b, 2a–b, and 99a.",
+                "See Figs. 1–2, 4, and 99.",
+                "See Figs. 99–1.",
+            ):
+                d_rng = root / "bad_rng.md"
+                d_rng.write_text(f"# T\n\n## Results\n{snippet}\n\n**Fig. 1 | A.**\n**Fig. 2 | B.**\n**Fig. 4 | D.**\n", encoding="utf-8")
+                cp_r = run_cli("preflight", "--draft", str(d_rng), "--json")
+                self.assertEqual(cp_r.returncode, 1, snippet)
+                self.assertIn("Fig. 99", " ".join(json.loads(cp_r.stdout)["HARD_INVARIANTS"]["blockers"]), snippet)
+
+    def test_v071_yaml_frontmatter_numbers_binding_and_triage_md(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.template.md"
+            nums = root / "numbers.json"
+            nums.write_text(
+                json.dumps({"_generated_at": "2026-12-09", "n_total": 420, "cohort": {"auroc": 0.94}, "unused_metric": 12}),
+                encoding="utf-8",
+            )
+            # Idea #2 (YAML frontmatter with comment, US spelling, TODO, numbers) + Idea #1 (--numbers flat & dotted keys)
+            draft.write_text(
+                """---
+# Pandoc / Quarto metadata
+title: "Analyze color TODO: finalize 2026"
+author:
+  - Jane Doe
+bibliography: refs.bib
+---
+
+# Title
+
+## Abstract
+We analysed {{n_total}} genomes and achieved AUROC {{cohort.auroc}} [2].
+
+## Results
+Primary evaluation confirmed AUROC {{cohort.auroc}} across {{n_total}} genomes [1].
+
+## References
+
+1. First ref.
+2. Second ref.
+""",
+                encoding="utf-8",
+            )
+            cp_ok = run_cli("preflight", "--draft", str(draft), "--numbers", str(nums), "--spelling", "uk", "--max-abstract-words", "15", "--json")
+            self.assertEqual(cp_ok.returncode, 0, cp_ok.stdout + cp_ok.stderr)
+            res_ok = json.loads(cp_ok.stdout)
+            self.assertTrue(res_ok["HARD_INVARIANTS"]["passed"])
+            # YAML frontmatter must NOT inflate abstract word count or leak "color" / "TODO:"
+            self.assertLessEqual(res_ok["word_counts"]["abstract_words"], 15)
+            nb = res_ok["PLACEHOLDER_STATUS"]["numbers_binding"]
+            self.assertEqual(nb["missing_keys"], [])
+            self.assertEqual(nb["unused_keys"], ["unused_metric"])
+            self.assertTrue(any("unused_metric" in w for w in res_ok["HARD_INVARIANTS"]["warnings"]))
+
+            # Renumber must preserve leading YAML frontmatter byte-for-byte
+            cp_ren = run_cli("renumber", "--draft", str(draft), "--citations")
+            self.assertEqual(cp_ren.returncode, 0, cp_ren.stderr)
+            self.assertTrue(draft.read_text(encoding="utf-8").startswith("---\n# Pandoc / Quarto metadata\n"))
+
+            # Missing key in --numbers fails closed on BOTH preflight and audit-diff
+            bk = root / "bk"
+            self.assertEqual(run_cli("snapshot", "--files", str(draft), "--out", str(bk)).returncode, 0)
+            draft.write_text(draft.read_text(encoding="utf-8") + "\nExtra {{missing_key}}.\n", encoding="utf-8")
+            cp_miss = run_cli("preflight", "--draft", str(draft), "--numbers", str(nums), "--json")
+            self.assertEqual(cp_miss.returncode, 1)
+            self.assertIn("missing_key", " ".join(json.loads(cp_miss.stdout)["HARD_INVARIANTS"]["blockers"]))
+            cp_aud_miss = run_cli("audit-diff", "--before", str(bk), "--draft", str(draft), "--numbers", str(nums), "--json")
+            self.assertEqual(cp_aud_miss.returncode, 1)
+            self.assertIn("missing_key", " ".join(json.loads(cp_aud_miss.stdout)["blockers"]))
+
+            # Nonexistent --numbers fails closed
+            self.assertEqual(run_cli("preflight", "--draft", str(draft), "--numbers", str(root / "no.json")).returncode, 1)
+
+            # Idea #3: inventory --triage-md produces priority-grouped Markdown table with report:line, conflicts, deps
+            rdir = root / "manuscript_reports"
+            rdir.mkdir()
+            sha = hashlib.sha256(draft.read_bytes()).hexdigest()
+            (rdir / "04_analysis_audit.md").write_text(
+                f"""---
+skill: ms-scrutinize
+generated_at: "2026-12-09T01:40:00Z"
+manuscript_files:
+  - draft.template.md
+manuscript_sha256:
+  draft.template.md: "{sha}"
+target_venue: "Nature"
+self_review_status: PASSED
+recommendation_count: 1
+---
+
+### [SCR-01] Verify scaling outlier
+- **Priority:** HIGH
+- **Category:** `verification_experiment`
+- **Target:** `draft.template.md :: Results`
+- **Status:** `proposed`
+- **Depends On:** `none`
+- **Potential Conflicts:** `none`
+- **Evidence & Rationale:** Check leverage.
+- **Action:** Run leave-one-out check.
+- **Self-Review Check:** `VERIFIED` — ok.
+
+## Self-Review Audit Log
+- Checked 1.
+""",
+                encoding="utf-8",
+            )
+            (rdir / "03_prune_cut.md").write_text(
+                f"""---
+skill: ms-prune
+generated_at: "2026-12-09T01:41:00Z"
+manuscript_files:
+  - draft.template.md
+manuscript_sha256:
+  draft.template.md: "{sha}"
+target_venue: "Nature"
+self_review_status: PASSED
+recommendation_count: 1
+---
+
+### [CUT-01] Trim secondary sweep
+- **Priority:** LOW
+- **Category:** `density_overload`
+- **Target:** `draft.template.md :: Results`
+- **Status:** `proposed`
+- **Depends On:** `[SCR-01]`
+- **Potential Conflicts:** `none`
+- **Evidence & Rationale:** Dense.
+- **Action:** Move sweep to Supplement.
+- **Self-Review Check:** `VERIFIED` — ok.
+
+## Self-Review Audit Log
+- Checked 1.
+""",
+                encoding="utf-8",
+            )
+            cp_tri = run_cli("inventory", "--reports-dir", str(rdir), "--manuscript", str(draft), "--strict", "--triage-md")
+            self.assertEqual(cp_tri.returncode, 0, cp_tri.stderr)
+            out = cp_tri.stdout
+            self.assertIn("| Rec-ID | Priority | Status | Source | Category | Target | Conflicts | Depends On | Title |", out)
+            self.assertIn("`SCR-01`", out)
+            self.assertIn("`CUT-01`", out)
+            self.assertIn("scrutinize_vs_cut(CUT-01)", out)
+            self.assertIn("| SCR-01 |", out)
+            self.assertIn("04_analysis_audit.md:", out)
+            self.assertLess(out.index("`SCR-01`"), out.index("`CUT-01`"), "HIGH priority must precede LOW priority")
 
 
 if __name__ == "__main__":

@@ -441,6 +441,7 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                 "report": rp.name,
                 "skill": fm.get("skill", ""),
                 "id": c["id"],
+                "line": c["line"],
                 "title": c["title"],
                 "priority": pr,
                 "category": cat,
@@ -556,7 +557,45 @@ def cmd_inventory(args: argparse.Namespace) -> int:
         lines.append(f"Dangling Depends-On references ({len(dangling_dependencies)}):")
         lines.extend(f"  ? {d['from']} depends on missing/rejected {d['missing_id']}" for d in dangling_dependencies)
 
-    emit(data, args.json, lines)
+    if getattr(args, "triage_md", False) and not args.json:
+        prio_rank = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
+        conflict_map: dict[str, list[str]] = collections.defaultdict(list)
+        for c in conflicts:
+            a_id, b_id = c["ids"][0], c["ids"][1]
+            conflict_map[a_id].append(f"{c['type']}({b_id})")
+            conflict_map[b_id].append(f"{c['type']}({a_id})")
+        dep_map: dict[str, list[str]] = collections.defaultdict(list)
+        for d in dependencies:
+            dep_map[d["from"]].append(d["depends_on"])
+        for d in dangling_dependencies:
+            dep_map[d["from"]].append(f"{d['missing_id']}?")
+
+        md_lines = [
+            f"# Manuscript Review Triage Table ({len(all_active_cards)} active card(s) across {len(reports_summary)} report(s))",
+            "",
+            "| Rec-ID | Priority | Status | Source | Category | Target | Conflicts | Depends On | Title |",
+            "|---|---|---|---|---|---|---|---|---|",
+        ]
+        sorted_cards = sorted(
+            all_active_cards,
+            key=lambda x: (prio_rank.get(x["priority"], 9), x["report"], x["id"]),
+        )
+        for item in sorted_cards:
+            c_str = ", ".join(conflict_map.get(item["id"], [])) or "none"
+            d_str = ", ".join(dep_map.get(item["id"], [])) or "none"
+            safe_title = item["title"].replace("|", "\\|")
+            safe_target = (item["target_key"] or item["target"]).replace("|", "\\|")
+            md_lines.append(
+                f"| `{item['id']}` | {item['priority']} | `{item['status']}` | "
+                f"`{item['report']}:{item['line']}` | `{item['category']}` | `{safe_target}` | "
+                f"{c_str} | {d_str} | {safe_title} |"
+            )
+        if stale_reports:
+            md_lines.append("")
+            md_lines.append(f"**Stale reports:** {', '.join(s['report'] for s in stale_reports)}")
+        print("\n".join(md_lines))
+    else:
+        emit(data, args.json, lines)
     return 1 if (args.strict and invalid_reports) else 0
 
 
@@ -742,15 +781,29 @@ DEFAULT_STUDIO_CONFIG: dict[str, bool] = {
 
 
 def _default_global_config_path() -> Path:
+    env_override = os.environ.get("MS_STUDIO_GLOBAL_CONFIG")
+    if env_override:
+        return Path(os.path.abspath(env_override))
     return Path(__file__).resolve().parents[2] / "studio_config.json"
 
 
 def _load_config_file(path: Path | None) -> dict[str, bool]:
-    if path is None or not path.is_file():
+    if path is None:
+        return {}
+    if path.is_symlink() and not path.exists():
+        raise ValueError(f"Broken symlink at config path: {path}")
+    if path.exists() and not path.is_file():
+        raise ValueError(f"Config path is not a regular file: {path}")
+    if not path.exists():
         return {}
     raw = json.loads(read_text_utf8(path))
     if not isinstance(raw, dict):
         raise ValueError(f"Config file must be a JSON object: {path}")
+    unknown = sorted(set(raw) - set(DEFAULT_STUDIO_CONFIG))
+    if unknown:
+        raise ValueError(
+            f"Unknown config key(s) in {path}: {unknown} (allowed: {sorted(DEFAULT_STUDIO_CONFIG)})."
+        )
     out: dict[str, bool] = {}
     for k in DEFAULT_STUDIO_CONFIG:
         if k in raw:
@@ -760,45 +813,94 @@ def _load_config_file(path: Path | None) -> dict[str, bool]:
     return out
 
 
+def _validate_reports_dir(reports_dir: Path | None, *, require_parent: bool = False) -> None:
+    if reports_dir is None:
+        return
+    if reports_dir.is_symlink() and not reports_dir.exists():
+        raise ValueError(f"Broken symlink at --reports-dir: {reports_dir}")
+    if reports_dir.exists() and not reports_dir.is_dir():
+        raise ValueError(f"--reports-dir is not a directory: {reports_dir}")
+    if require_parent and not reports_dir.exists() and not reports_dir.parent.is_dir():
+        raise ValueError(f"Parent directory of --reports-dir does not exist: {reports_dir.parent}")
+
+
 def _effective_config(global_path: Path, reports_dir: Path | None) -> dict[str, Any]:
-    g_cfg = _load_config_file(global_path)
+    g_ov = _load_config_file(global_path)
     local_path = (reports_dir / "studio_config.json") if reports_dir is not None else None
-    l_cfg = _load_config_file(local_path)
-    # Fail-closed intersection: disabling in EITHER global or manuscript-local config locks the action
-    eff = {
-        k: DEFAULT_STUDIO_CONFIG[k] and g_cfg.get(k, True) and l_cfg.get(k, True)
-        for k in DEFAULT_STUDIO_CONFIG
-    }
+    l_ov = _load_config_file(local_path) if local_path is not None else {}
+    effective: dict[str, bool] = {}
+    for k, default in DEFAULT_STUDIO_CONFIG.items():
+        effective[k] = bool(g_ov.get(k, default) and l_ov.get(k, default))
     return {
-        "effective": eff,
+        "effective": effective,
         "global_config_path": str(global_path),
-        "global_overrides": g_cfg,
         "local_config_path": str(local_path) if local_path is not None else None,
-        "local_overrides": l_cfg,
+        "global_overrides": g_ov,
+        "local_overrides": l_ov,
     }
 
 
 def _parse_bool_flag(raw: str) -> bool:
-    low = raw.strip().lower()
-    if low in {"true", "1", "yes", "on"}:
+    v = raw.strip().lower()
+    if v in {"true", "1", "yes", "on"}:
         return True
-    if low in {"false", "0", "no", "off"}:
+    if v in {"false", "0", "no", "off"}:
         return False
-    raise ValueError(f"Invalid boolean value '{raw}' (expected true|false).")
+    raise ValueError(f"Expected true|false, got '{raw}'.")
+
+
+def check_write_allowed(
+    action: str, global_path: Path | None = None, reports_dir: Path | None = None
+) -> tuple[bool, dict[str, Any], list[str]]:
+    """Fail-closed programmatic write-lock check shared by cmd_config and mutating CLI commands."""
+    gpath = global_path if global_path is not None else _default_global_config_path()
+    _validate_reports_dir(reports_dir)
+    state = _effective_config(gpath, reports_dir)
+    eff = state["effective"]
+    key = "allow_manuscript_edits" if action == "manuscript" else "allow_plugin_edits"
+    allowed = eff[key]
+    res = {"action": action, "key": key, "allowed": allowed, **state}
+    if allowed:
+        return True, res, [f"ALLOWED: {action} edits are enabled ({key}=true)."]
+
+    flag = "--allow-manuscript-edits true" if action == "manuscript" else "--allow-plugin-edits true"
+    cli_path = (Path(__file__).resolve().parent / "report_tools.py").resolve()
+    re_cmds: list[str] = []
+    if state["global_overrides"].get(key) is False:
+        re_cmds.append(f'python3 "{cli_path}" config set {flag} --scope global')
+    if state["local_overrides"].get(key) is False and reports_dir is not None:
+        re_cmds.append(f'python3 "{cli_path}" config set {flag} --scope local --reports-dir "{reports_dir}"')
+    lines = [
+        f"LOCKED: {action} edits are disabled ({key}=false).",
+        f"  Global overrides: {state['global_overrides'] or '{}'} ({state['global_config_path']})",
+        f"  Local overrides:  {state['local_overrides'] or '{}'} ({state['local_config_path'] or 'none'})",
+    ] + [f"  To re-enable: {c}" for c in re_cmds]
+    return False, res, lines
 
 
 def cmd_config(args: argparse.Namespace) -> int:
-    global_path = Path(args.global_config).resolve() if args.global_config else _default_global_config_path()
-    reports_dir = Path(args.reports_dir).resolve() if args.reports_dir else None
+    global_path = Path(os.path.abspath(args.global_config)) if args.global_config else _default_global_config_path()
+    reports_dir = Path(os.path.abspath(args.reports_dir)) if args.reports_dir else None
 
     try:
         if args.config_cmd == "set":
+            if args.read_only and args.allow_all:
+                raise ValueError("Cannot pass both --read-only and --allow-all.")
+            ms_bool = _parse_bool_flag(args.allow_manuscript_edits) if args.allow_manuscript_edits is not None else None
+            pl_bool = _parse_bool_flag(args.allow_plugin_edits) if args.allow_plugin_edits is not None else None
+            if args.read_only and (ms_bool is True or pl_bool is True):
+                raise ValueError("Conflicting flags: --read-only cannot be combined with 'true' override.")
+            if args.allow_all and (ms_bool is False or pl_bool is False):
+                raise ValueError("Conflicting flags: --allow-all cannot be combined with 'false' override.")
+
             if args.scope == "local":
                 if reports_dir is None:
                     print("ERROR: --scope local requires --reports-dir <manuscript_reports_dir>.", file=sys.stderr)
                     return 1
+                _validate_reports_dir(reports_dir, require_parent=True)
                 target_path = reports_dir / "studio_config.json"
             else:
+                _validate_reports_dir(reports_dir)
                 target_path = global_path
 
             current = dict(DEFAULT_STUDIO_CONFIG)
@@ -813,11 +915,11 @@ def cmd_config(args: argparse.Namespace) -> int:
                 current["allow_manuscript_edits"] = True
                 current["allow_plugin_edits"] = True
                 changed = True
-            if args.allow_manuscript_edits is not None:
-                current["allow_manuscript_edits"] = _parse_bool_flag(args.allow_manuscript_edits)
+            if ms_bool is not None:
+                current["allow_manuscript_edits"] = ms_bool
                 changed = True
-            if args.allow_plugin_edits is not None:
-                current["allow_plugin_edits"] = _parse_bool_flag(args.allow_plugin_edits)
+            if pl_bool is not None:
+                current["allow_plugin_edits"] = pl_bool
                 changed = True
             if not changed:
                 print(
@@ -838,9 +940,10 @@ def cmd_config(args: argparse.Namespace) -> int:
             emit(state, args.json, lines)
             return 0
 
-        state = _effective_config(global_path, reports_dir)
-        eff = state["effective"]
+        _validate_reports_dir(reports_dir)
         if args.config_cmd == "show":
+            state = _effective_config(global_path, reports_dir)
+            eff = state["effective"]
             lines = [
                 f"Effective allow_manuscript_edits = {eff['allow_manuscript_edits']}",
                 f"Effective allow_plugin_edits     = {eff['allow_plugin_edits']}",
@@ -851,23 +954,9 @@ def cmd_config(args: argparse.Namespace) -> int:
             emit(state, args.json, lines)
             return 0
 
-        # args.config_cmd == "check"
-        key = "allow_manuscript_edits" if args.action == "manuscript" else "allow_plugin_edits"
-        allowed = eff[key]
-        res = {"action": args.action, "key": key, "allowed": allowed, **state}
-        if allowed:
-            emit(res, args.json, [f"ALLOWED: {args.action} edits are enabled ({key}=true)."])
-            return 0
-        flag = "--allow-manuscript-edits true" if args.action == "manuscript" else "--allow-plugin-edits true"
-        cli_path = (Path(__file__).resolve().parent / "report_tools.py").resolve()
-        lines = [
-            f"LOCKED: {args.action} edits are disabled ({key}=false).",
-            f"  Global overrides: {state['global_overrides'] or '{}'} ({state['global_config_path']})",
-            f"  Local overrides:  {state['local_overrides'] or '{}'} ({state['local_config_path'] or 'none'})",
-            f'  To re-enable: python3 "{cli_path}" config set {flag} [--scope global|local]',
-        ]
+        allowed, res, lines = check_write_allowed(args.action, global_path, reports_dir)
         emit(res, args.json, lines)
-        return 1
+        return 0 if allowed else 1
     except Exception as exc:
         print(f"ERROR: Config failure: {exc}", file=sys.stderr)
         return 1

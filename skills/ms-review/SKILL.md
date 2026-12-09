@@ -112,7 +112,7 @@ Wait for all Wave-2 subagents to complete (completing any `NEEDS_TOP_LEVEL_SELF_
 python3 "<plugin_dir>/shared/scripts/report_tools.py" inventory \
   --reports-dir "<manuscript_dir>/manuscript_reports" \
   --manuscript "<draft_path>" [--manuscript "<supp_path>" ...] [--manuscript "<refs_path>"] \
-  --strict
+  --strict [--triage-md]
 ```
 2. If any report is `[INVALID]`, message that specific subagent via `send_message` with the exact validation error to repair and re-validate its report, then re-run `inventory --strict`.
 3. Present a concise **Two-Wave Review Dashboard** to the user:

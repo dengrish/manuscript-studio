@@ -30,6 +30,7 @@ Read [report_contract.md](../../shared/references/report_contract.md), [writing_
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
   --draft "<draft_path>" [--supp "<supp_path>" ...] [--refs "<refs_path>"] \
+  [--numbers "<numbers_json>"] \
   [--max-main-words <N>] [--max-abstract-words <N>] [--max-legend-words <N>] \
   [--max-ed-legend-words <N>] [--spelling <auto|uk|us>]
 ```

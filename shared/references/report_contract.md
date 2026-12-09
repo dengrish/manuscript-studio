@@ -94,7 +94,7 @@ Every specialist skill MUST run an independent self-review BEFORE finalizing its
 1. Draft the candidate recommendations.
 2. Invoke a **fresh read-only subagent** (`invoke_subagent`) with the draft report, manuscript/code paths, and the skill's adversarial verification checklist:
    - Use **`TypeName: self`** with an explicit **"Strictly read-only: do not modify any files"** prompt whenever external web/DOI/URL verification (`/ms-novelty`, or `/ms-tool` when auditing external model-weight/Zenodo links—since `research` subagents run offline without network access) OR visual PNG image inspection via multimodal `read_file` (`/ms-figures`, or `/ms-synthesize` after `--render-figures`) is required.
-   - Use **`TypeName: research`** for offline local text/codebase verification (`/ms-structure`, `/ms-prune`, `/ms-scrutinize`, `/ms-expand`, `/ms-rescue`, `/ms-consistency`, `/ms-peer-review`, `/ms-tool`).
+   - Use **`TypeName: research`** for offline local text/codebase verification (`/ms-structure`, `/ms-prune`, `/ms-scrutinize`, `/ms-expand`, `/ms-rescue`, `/ms-consistency`, `/ms-peer-review`, `/ms-tool`, `/ms-open`).
 3. Drop or downgrade every recommendation that fails independent verification (hallucinated citation, false-positive code bug, broken dependency, cherry-picking violation, or unseen visual defect).
 4. Append a `## Self-Review Audit Log` section summarizing checked items, dropped/revised items, and remaining caveats:
 
@@ -155,7 +155,7 @@ Every archived entry in `SHELVED_RESULTS.md` uses this structured header so `/ms
 
 ## 5. Optional Skill-Feedback Protocol (`skill_feedback/<skill>.md`)
 
-Every skill in `manuscript-studio` (all 14: the 11 specialists, `/ms-review`, `/ms-synthesize`, and `/ms-evolve`) may **optionally** write `<manuscript_dir>/manuscript_reports/skill_feedback/<skill>.md` **ONLY when it hits genuine, concrete friction during execution** (skip if `allow_plugin_edits` is disabled via `report_tools.py config`, or when the run was smooth):
+Every skill in `manuscript-studio` (all 14: the 11 specialists, `/ms-review`, `/ms-synthesize`, and `/ms-evolve`) may **optionally** write `<manuscript_dir>/manuscript_reports/skill_feedback/<skill>.md` **ONLY when it hits genuine, concrete friction during execution** (skip if `allow_plugin_edits` is disabled via `report_tools.py config`, or when the run was smooth; when invoked standalone outside `/ms-review`, run `report_tools.py config check --action plugin --reports-dir "<manuscript_dir>/manuscript_reports"` before writing a feedback file):
 
 - **Default is write nothing:** If the skill ran smoothly, create **zero** feedback files—never invent busywork suggestions.
 - **Parallel-safe, append-safe & `inventory`-safe:** Each skill owns its own filename inside `skill_feedback/`, avoiding parallel write collisions and staying invisible to `report_tools.py inventory` and `archive-round`. If `skill_feedback/<skill>.md` already exists from an earlier un-evolved round, **append** new dated entries rather than overwriting prior notes.

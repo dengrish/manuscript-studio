@@ -48,15 +48,16 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" inventory \
   --manuscript "<draft_path>" [--manuscript "<supp_path>" ...] [--manuscript "<refs_path>"]
 python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
   --draft "<draft_path>" [--supp "<supp_path>" ...] [--refs "<refs_path>"] \
+  [--numbers "<numbers_json>"] \
   [--max-main-words <N>] [--max-abstract-words <N>] [--max-legend-words <N>] \
   [--max-ed-legend-words <N>] [--spelling <auto|uk|us>]
 ```
    - **Template-first check:** If `preflight` reports `detected_template_sources` (a sibling `*.template.md` compiled by `build.py`), confirm at Gate 1 that edits target the `*.template.md` source rather than the build-generated `.md` so `build.py` never overwrites your work.
-3. **Zero-Report Fast Path (`polish-only` mode):**
+4. **Zero-Report Fast Path (`polish-only` mode):**
    - If `report_count == 0` (or the user asks strictly for prose polish):
      - Confirm target files, active spelling/venue caps, and whether high-density Results stats (if flagged in `STYLE_DIAGNOSTICS`) should be polished in-place only (`--strict-no-numeric-change`) or also offloaded losslessly to Supplement (`scidedense` Rule 2).
      - Take a pre-edit `snapshot`, then jump directly to **Stage 4** (full Main Body polish following `writing_contract.md`) and **Stage 5** (`audit-diff --strict-no-numeric-change` unless Supplement offloads were approved + fresh diff-auditor subagent comparing edited files against the pre-edit snapshot and `writing_contract.md`). Do **not** write an unarchived `IMPLEMENTATION_LOG.md` or run `archive-round` in polish-only mode.
-4. **Report Synthesis Mode (`>= 1` report present):**
+5. **Report Synthesis Mode (`>= 1` report present):**
    - Read every report in `manuscript_reports/` (plus `DEFERRED_BACKLOG.md` if present). Respect every `approved` / `rejected` status the user already marked in the Markdown cards.
    - Flag any **stale** (`manuscript_sha256` drift, or `tool_git_head` drift on `10_tool_audit.md`) or **`[INVALID]`** reports and verify affected targets against current files.
    - Build `manuscript_reports/SYNTHESIS_PLAN.md` containing:
@@ -89,7 +90,7 @@ Record the printed rollback command for the final closeout report.
    1. **`/ms-tool` (`TOOL-*` result-affecting `tool_bug` / `default_param_drift`):** Fix verified tool bugs that affect reported numbers/benchmarks FIRST and re-run the affected evaluations (confirming unit tests pass).
    2. **`/ms-scrutinize` (`SCR-*`):** Fix verified analysis bugs, run falsificationist verification & sensitivity checks, and run approved `false_falsification_check` re-tests (to confirm whether previously downgraded/shelved results were falsely falsified).
    3. **`/ms-rescue` (`RES-*`):** Run approved `rescue_candidate` analyses.
-   4. **`/ms-expand` (`EXP-*`), `/ms-novelty` (`LIT-*` `novelty_analysis`), and `/ms-peer-review` (`REV-*` `rebuttal_experiment` / `major_revision_blocker`):** Run approved new analyses and reviewer-requested experiments.
+   4. **`/ms-expand` (`EXP-*`), `/ms-novelty` (`LIT-*` `novelty_analysis`), `/ms-peer-review` (`REV-*` `rebuttal_experiment` / `major_revision_blocker`), and any compute-bearing `/ms-open` (`OPEN-*`) cards:** Run approved new analyses and reviewer-requested experiments.
 2. Enforce strict compute hygiene on every script: one focused question per script, falsificationist framing (never tune to "confirm"), explicit in-code assertions (optimizer bounds, physical validity, `None` lookups), log raw inputs, exact denominators, all tested subgroups, and negative controls.
 3. **Mandatory Adversarial Diagnostics Gate:** Before updating `numbers.json` or writing any new result into the draft, invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, Role `Adversarial Compute Auditor`) to audit every newly produced script and output against the 9-point `/ms-scrutinize` checklist (including Axis 9 anti-false-falsification checks). Downgrade or flag any failing claim.
 4. Write `manuscript_reports/EXPERIMENT_LOG.md` documenting each executed `Rec-ID`, script path, exact raw/rounded metrics, units/denominators, statistical test, falsification outcome (`CONFIRMED` / `PARTIAL_OR_NARROWED` / `FALSIFIED` / `NULL`), and adversarial audit verdict.
@@ -112,7 +113,7 @@ Record the printed rollback command for the final closeout report.
 Apply all approved substantive and structural changes in clean logical order:
 1. **Macro-Structure & Moves (`STR-*`):** Reorder/merge/split sections, execute Main ↔ Supplement relocations (updating Supplement Guide/TOC and enforcing Transfer Precision Matching so 3-decimal Main numbers never break 4-decimal SI equations), and upgrade Title, declarative Results subheadings, and Figure Titles per [section_guidelines.md](../../shared/references/section_guidelines.md).
 2. **Literature & Verified Citations (`LIT-*`, `CON-*`):** Insert only 4-level-verified citations, replace secondary "telephone-game" citations with primary sources, and apply approved truthful novelty reframings.
-3. **Integrate Verified/Rescued/New Results, Tool Alignment & Peer-Review Revisions (`SCR-*`, `RES-*`, `EXP-*`, `CON-*`, `REV-*`, `TOOL-*`):**
+3. **Integrate Verified/Rescued/New Results, Tool Alignment, Open-Review Reframings & Peer-Review Revisions (`SCR-*`, `RES-*`, `EXP-*`, `CON-*`, `REV-*`, `TOOL-*`, `OPEN-*`):**
    - Write Gate-2-approved findings from `EXPERIMENT_LOG.md` and approved internal-contradiction reconciliations (`[CON-*]` cards referencing `IC-*` rows) directly from locked exact values/units/denominators (keeping `{{placeholder}}` tokens intact on `*.template.md`).
    - Apply approved non-result-changing `TOOL-*` fixes (packaging, CLI docs/tutorials, tests, removing hardcoded local paths, `LICENSE`/`CITATION.cff`) and align Methods defaults, CLI usage examples, scaling claims, and `Code Availability` in the manuscript with the released tool.
    - Apply approved `REV-*` actions: pull `r1_reserve_match` items from `SHELVED_RESULTS.md` if approved for pre-submission inclusion, address `desk_reject_risk` / `minor_reviewer_concern` / `rebuttal_edit` items, and (in External Rebuttal Mode) draft or update `RESPONSE_TO_REVIEWERS.md` covering `rebuttal_clarification` and `rebuttal_pushback` points.
@@ -144,7 +145,7 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" renumber \
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" audit-diff \
   --before "<backup_dir>" --draft "<draft_path>" --shelved "<shelved_path>" \
-  [--supp "<supp_path>" ...] [--refs "<refs_path>"] \
+  [--supp "<supp_path>" ...] [--refs "<refs_path>"] [--numbers "<numbers_json>"] \
   [--max-main-words <N>] [--max-abstract-words <N>] [--max-legend-words <N>] \
   [--max-ed-legend-words <N>] [--spelling <auto|uk|us>] [--strict-no-numeric-change]
 ```

@@ -33,7 +33,8 @@ Read [report_contract.md](../../shared/references/report_contract.md) §5 before
 ## Procedure
 
 ### Step 1 — Write-Lock Check, Collect Friction Notes & Inspect Plugin Git State
-1. **Enforce Plugin Write Lock FIRST:**
+1. **Locate `<manuscript_dir>/manuscript_reports` (if working from a manuscript) & Enforce Plugin Write Lock FIRST:**
+   - First check whether a manuscript directory / `<manuscript_dir>/manuscript_reports` exists in the workspace or user prompt. Whenever it exists, you MUST pass `--reports-dir` so per-manuscript local locks are enforced (omit `--reports-dir` only for standalone user-prompt-only plugin evolution with no manuscript context):
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" config check \
   --action plugin [--reports-dir "<manuscript_dir>/manuscript_reports"]

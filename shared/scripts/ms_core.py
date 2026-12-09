@@ -74,13 +74,36 @@ class MdLine:
     in_math: bool
     in_refs: bool
     heading_level: int
+    in_frontmatter: bool = False
 
 
 def scan_markdown(text: str) -> tuple[list[MdLine], bool, bool]:
-    """Scan Markdown once, tracking CommonMark code fences, $$ display math, and References blocks.
+    """Scan Markdown once, tracking YAML frontmatter, code fences, $$ display math, and References blocks.
 
     Returns (lines, unclosed_fence, unclosed_math).
     """
+    raw_lines = text.splitlines(keepends=True)
+    fm_end = -1
+    if raw_lines and raw_lines[0].strip() == "---":
+        yaml_key_re = re.compile(r"""^(?:[A-Za-z0-9_.-]+|"[^"]+"|'[^']+')\s*:""")
+        has_yaml_key = False
+        valid_fm = True
+        for i in range(1, len(raw_lines)):
+            st = raw_lines[i].strip()
+            if st in {"---", "..."}:
+                if has_yaml_key and valid_fm:
+                    fm_end = i
+                break
+            if not st:
+                continue
+            if yaml_key_re.match(st):
+                has_yaml_key = True
+            elif raw_lines[i].startswith((" ", "\t")) or st.startswith(("-", "#")):
+                continue
+            else:
+                valid_fm = False
+                break
+
     out: list[MdLine] = []
     in_fence = False
     fence_char = ""
@@ -89,8 +112,13 @@ def scan_markdown(text: str) -> tuple[list[MdLine], bool, bool]:
     in_refs = False
     ref_level = 0
 
-    for lineno, raw in enumerate(text.splitlines(keepends=True), start=1):
+    for idx0, raw in enumerate(raw_lines):
+        lineno = idx0 + 1
         line = raw.rstrip("\r\n")
+        if idx0 <= fm_end:
+            out.append(MdLine(lineno, line, raw, False, False, False, 0, True))
+            continue
+
         mf = _FENCE_RE.match(line)
         if mf:
             tok, rest = mf.group(1), mf.group(2)
@@ -157,8 +185,8 @@ def mask_spans(
 
     def _save_inline_math(m: re.Match[str]) -> str:
         inner = m.group(1)
-        # Preserve currency prose ("$5 per run ... $10", "$50/sample ... $100") rather than masking as LaTeX math
-        if re.match(r"^\d[\d,.]*(?:\s+|/)[a-zA-Z]", inner) or re.search(
+        # Preserve currency prose ("$5 per run ... $10", "$50/sample ... $100", "$500 (see [1]; max=$1,000)")
+        if re.match(r"^\d[\d,.]*(?:\s+[a-zA-Z]|/[a-zA-Z]|\s+[\[(])", inner) or re.search(
             r"\b(?:Fig|Table|Note|Supplementary)\b", inner
         ):
             return m.group(0)
@@ -225,7 +253,7 @@ def extract_figure_placeholders(
     )
 
     for ln in scanned:
-        if ln.in_fence or ln.in_math:
+        if ln.in_fence or ln.in_math or ln.in_frontmatter:
             continue
         line = ln.text
         code_masked, _ = mask_spans(line, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)
