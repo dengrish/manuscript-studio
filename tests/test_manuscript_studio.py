@@ -230,6 +230,20 @@ class TestPluginPackaging(unittest.TestCase):
             self.assertIn(token, studio, f"ms-studio missing {token}")
         self.assertIn("--only", rev_orch)
         self.assertIn("--reports-dir", syn)
+        # v0.9.5 enriched /ms-structure & section_guidelines.md rubrics (keeping §6 Figure Legends intact for /ms-figures)
+        sg = (PLUGIN_ROOT / "shared" / "references" / "section_guidelines.md").read_text(encoding="utf-8")
+        ms_str = (PLUGIN_ROOT / "skills" / "ms-structure" / "SKILL.md").read_text(encoding="utf-8")
+        for tok in (
+            "## 0. Vertical Story Spine",
+            "## 6. Figure Descriptions & Legends",
+            "## 7. Main & Supplementary Tables",
+            "## 10. Venue Companion Frontmatter",
+            "Archetype-Specific Narrative Spines",
+            "Explicit Inter-Section Bridges",
+        ):
+            self.assertIn(tok, sg, f"section_guidelines.md missing {tok}")
+        for tok in ("5-Layer Spine Lock", "60-Second Skim Test", "table_structure", "companion_frontmatter"):
+            self.assertIn(tok, ms_str, f"ms-structure missing {tok}")
 
 
 class TestHashValidateAndInventory(unittest.TestCase):
