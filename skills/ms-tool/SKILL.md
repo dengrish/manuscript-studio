@@ -21,14 +21,14 @@ Read [report_contract.md](../../shared/references/report_contract.md) and [venue
 ## Guardrails
 
 1. **Read-Only on Manuscript & Tool Repo:** Write ONLY `<manuscript_dir>/manuscript_reports/10_tool_audit.md`. Never edit source code, configs, `README.md`, or manuscript files (fixes execute in `/ms-synthesize` after Gate 1 approval).
-2. **Non-Destructive Inspection Only:** You may run strictly read-only/ephemeral checks (e.g., `pytest`, `--help`, version/import checks, linters, or dry-run commands writing only to a temp dir) to verify claims—never install into global environments, mutate repo files, or launch long/expensive compute.
+2. **Zero-Side-Effect Read-Only Execution:** Before running any read-only check (`pytest`, `--help`, version/import checks), inspect `pyproject.toml`/`pytest.ini`/`tests/` for side effects (coverage files, fixture writes, weight downloads) and check `git status --porcelain` before and after. Always run Python/pytest with `PYTHONDONTWRITEBYTECODE=1 pytest -p no:cacheprovider -o addopts=""` and route any temporary test outputs to `/tmp` so zero `.pytest_cache/`, `__pycache__/`, or `.coverage` artifacts mutate the tool repository. Never install into global environments or launch long/expensive compute.
 3. **Zero Speculative Bug Reports:** Every bug or code–manuscript mismatch MUST cite exact file paths, line numbers, and verbatim quotes from both the tool code and the manuscript.
 
 ## Procedure
 
 ### Step 1 — Discover Manuscript Claims & Tool Repository Scope
 1. Locate `draft.md` (or `*.template.md`), `SUPPLEMENTARY*.md`, `METHODS`, `Code Availability`, and the accompanying tool repository/directory (`src/`, `pyproject.toml`/`setup.py`/`DESCRIPTION`, `environment.yml`/`requirements.txt`/`Dockerfile`, CLI entrypoints, `README.md`, `tests/`, example data/tutorials, model weight download scripts).
-2. Generate exact manuscript SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <manuscript_files...>`.
+2. Generate exact manuscript SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <manuscript_files...>`. Also record the tool repository path, current `git rev-parse HEAD` SHA, and `git status --porcelain` dirty state in extra frontmatter keys (`tool_repo`, `tool_git_head`, `tool_git_dirty`) so `/ms-synthesize` can detect tool-repo drift between audit and synthesis.
 3. Extract every manuscript claim about the tool:
    - Algorithm steps, model architecture, statistical formulas, and filtering thresholds;
    - Claimed default hyperparameters, CLI flags/subcommands, supported input/output formats;
@@ -41,7 +41,7 @@ Inspect the actual tool code, configs, docs, and tests across all six axes:
    - Compare every equation, preprocessing filter, normalization, model hyperparameter, and statistical test described in Methods/Results against the actual implementation.
    - Flag **silent default mismatches** (e.g., manuscript states `FDR < 0.05` or `min_len = 80 aa`, while the CLI/API defaults to `0.10` or `50`).
    - Flag **phantom or stubbed features** (modes, flags, or outputs described in the manuscript/README that are unimplemented, broken, or named differently).
-   - Flag **result-affecting bugs** explicitly (`affects_manuscript_numbers: yes/no`) so `/ms-synthesize` knows whether Stage 1 re-benchmarking is required!
+   - Flag **result-affecting bugs** explicitly inside the card's **`Action`** text (`Affects manuscript numbers: yes/no`, never as a standalone top-level bullet) so `/ms-synthesize` knows whether Stage 1 re-benchmarking is required!
 2. **Core Logic Bugs & Scientific Computing Pitfalls:**
    - Edge cases: empty inputs, single-sample inputs, missing/NaN/Inf values, zero-variance/zero-division, silent exception swallowing (`except Exception: pass`), silent `None` fallbacks;
    - Domain/bioinformatics traps: 0-based vs. 1-based coordinate off-by-one bugs (BED vs. GFF/VCF/FASTA), strand/reverse-complement handling, sequence case/ambiguous-base handling (`N`, `X`, `*`), header/ID parsing edge cases, silently dropped malformed records;
@@ -66,7 +66,7 @@ Inspect the actual tool code, configs, docs, and tests across all six axes:
    - **Manuscript ↔ Tool Alignment Matrix:** `| Manuscript Claim / Parameter (Section) | Tool Implementation (File:Line) | Match Status (MATCH / DRIFT / BUG / MISSING) | Affects Paper Numbers? |`
    - **Release Readiness Scorecard:** `Packaging/Install`, `Core Correctness`, `CLI & Docs`, `Minimal Example`, `Tests`, `Hygiene & License` (`READY` / `NEEDS_FIX` / `BLOCKER`).
 2. Emit structured Recommendation Cards (`[TOOL-01]`, `[TOOL-02]`, ...) per [report_contract.md](../../shared/references/report_contract.md) using categories:
-   - `tool_bug` *(state explicitly in Action whether fixing it requires re-running benchmarks in Stage 1!)*
+   - `tool_bug` *(state `Affects manuscript numbers: yes/no` explicitly inside **Action**, plus whether Stage 1 re-benchmarking is needed)*
    - `manuscript_tool_mismatch`
    - `default_param_drift`
    - `hardcoded_path_or_leak`
@@ -76,7 +76,7 @@ Inspect the actual tool code, configs, docs, and tests across all six axes:
    - `release_hygiene`
 
 ### Step 4 — Mandatory Independent Self-Review Pass
-Invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, Role `Software Bug & Alignment Verifier`) with the draft report, manuscript paths, and tool repo paths to audit every `[TOOL-*]` card:
+Invoke a **fresh subagent instructed strictly read-only** (`invoke_subagent`, TypeName `self` with an explicit "Strictly read-only: do not modify any files" prompt whenever external model-weight/Zenodo download URLs were checked, else `research`, Role `Software Bug & Alignment Verifier`) with the draft report, manuscript paths, and tool repo paths to audit every `[TOOL-*]` card:
 1. **Line-by-Line Code Verification:** Re-read every cited tool file and line range to confirm every reported `tool_bug`, `default_param_drift`, and `manuscript_tool_mismatch` is genuinely real (check upstream callers, config files, and wrapper functions—drop all false positives!).
 2. **Impact Classification Check:** Confirm every bug tagged as affecting manuscript numbers genuinely alters reported results (vs. affecting only external CLI users).
 3. **Practicality Check:** Drop pedantic style nitpicks (e.g., linting preferences) that do not affect correctness, reproducibility, usability, or reviewer trust.

@@ -85,7 +85,7 @@ Field rules:
 Every specialist skill MUST run an independent self-review BEFORE finalizing its report:
 1. Draft the candidate recommendations.
 2. Invoke a **fresh read-only subagent** (`invoke_subagent`) with the draft report, manuscript/code paths, and the skill's adversarial verification checklist:
-   - Use **`TypeName: self`** with an explicit **"Strictly read-only: do not modify any files"** prompt whenever external web/DOI/database verification (`/ms-novelty`) or visual PNG image inspection via `read_file` (`/ms-figures`) is required (since `research` subagents run in an offline sandbox without network access).
+   - Use **`TypeName: self`** with an explicit **"Strictly read-only: do not modify any files"** prompt whenever external web/DOI/URL verification (`/ms-novelty`, or `/ms-tool` when auditing external model-weight/Zenodo links) or visual PNG image inspection via `read_file` (`/ms-figures`) is required (since `research` subagents run in an offline sandbox without network access).
    - Use **`TypeName: research`** for offline local text/codebase verification (`/ms-structure`, `/ms-prune`, `/ms-scrutinize`, `/ms-expand`, `/ms-rescue`, `/ms-consistency`, `/ms-peer-review`, `/ms-tool`).
 3. Drop or downgrade every recommendation that fails independent verification (hallucinated citation, false-positive code bug, broken dependency, cherry-picking violation, or unseen visual defect).
 4. Append a `## Self-Review Audit Log` section summarizing checked items, dropped/revised items, and remaining caveats:

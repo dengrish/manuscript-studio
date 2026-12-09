@@ -31,7 +31,7 @@ Read [report_contract.md](../../shared/references/report_contract.md), [writing_
 python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
   --draft "<draft_path>" [--supp "<supp_path>" ...] [--refs "<refs_path>"] \
   [--max-main-words <N>] [--max-abstract-words <N>] [--max-legend-words <N>] \
-  [--spelling <auto|uk|us>]
+  [--max-ed-legend-words <N>] [--spelling <auto|uk|us>]
 ```
 3. Run any project-local `verify_*.py` read-only if present (never running modifying build scripts) and record its findings.
 
