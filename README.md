@@ -8,9 +8,9 @@
 
 `manuscript-studio` replaces heavy, monolithic manuscript orchestrators with a simple **Report-Blackboard + Single-Synthesizer** architecture:
 
-- **11 focused, read-only specialist skills** (10 domain/analytical lenses plus `/ms-open` for unconstrained first-principles critique, with explicit `/ms-figures render` as the sole end-of-pipeline rendering exception) that each inspect one clear dimension of your manuscript/codebase, verify their own findings through an independent self-review subagent, and write one structured Markdown report into `<manuscript_dir>/manuscript_reports/`. Because every skill writes its own file and never touches your manuscript during review, you can invoke any individual skill directly or run them concurrently in **2 parallel waves via `/ms-review`** before triaging recommendations.
-- **1 opt-in 2-wave parallel review orchestrator (`/ms-review`)** that runs blind ground-truth and open-ended audits in Wave 1 (`01`, `04`, `06`, `08`, `09`, `10`, `11`) in parallel, then runs Wave-1-informed strategy, pruning, expansion, and figure-design skills in Wave 2 (`02`, `03`, `05`, `07`) in parallel, and presents a single `report_tools.py inventory --strict` triage dashboard.
-- **1 single executing skill (`/ms-synthesize`)** and **1 opt-in plugin-evolution skill (`/ms-evolve`)** — both independently disableable globally or per-manuscript via `report_tools.py config set` (strict read-only review mode).
+- **1 single-command default orchestrator (`/ms-studio`)** that runs the full staged science-first loop in one line (**Wave 1** blind audits → intermediate science/tool/rescue synthesis `--skip-polish` → **Wave 2** design/pruning/expansion/figure audits on the updated draft → final synthesis with one prose polish & citation renumbering pass → optional `/ms-evolve`), automatically degrading to strictly read-only 2-wave `/ms-review` when manuscript edits are disabled or `--review-only` is passed.
+- **11 focused, read-only specialist skills** (10 domain/analytical lenses plus `/ms-open` for unconstrained first-principles critique, with explicit `/ms-figures render` as the sole end-of-pipeline rendering exception) that each inspect one clear dimension of your manuscript/codebase, verify their own findings through an independent self-review subagent, and write one structured Markdown report into `<manuscript_dir>/manuscript_reports/`. Every skill is independently callable or orchestrated in 2 parallel waves via `/ms-review`.
+- **3 modular lower-level orchestrators/meta-skills** — strictly read-only 2-wave `/ms-review`, single executing writer `/ms-synthesize`, and opt-in plugin updater `/ms-evolve` — with manuscript and plugin edits independently disableable globally or per-manuscript via `report_tools.py config set`.
 - **100% opt-in (zero always-on rules):** Skills load on demand only, adding zero token overhead to unrelated conversations.
 
 ---
@@ -37,6 +37,7 @@
 
 | Command | Mode | Purpose |
 |---|---|---|
+| **`/ms-studio`** | Default end-to-end orchestrator | Single-line default workflow running the staged science-first loop (`Wave 1 → /ms-synthesize --skip-polish → Wave 2 on updated draft → final /ms-synthesize → optional /ms-evolve`), pausing at Gate 1 / Gate 2 human checkpoints and automatically degrading to strictly read-only `/ms-review` when `allow_manuscript_edits` is `false` or `--review-only` is passed. Supports presets (`core`, `science`, `writing`), `--single-synth`, `--render-figures`, and `--autonomous`. |
 | **`/ms-review`** | Read-only orchestrator | Discovers the manuscript bundle & SHA-256 hashes once, runs selected Wave 1 blind audits in parallel followed by selected Wave 2 design/strategy skills in parallel (with presets `all`, `core`, `science`, `writing`, `--wave 1` / `--wave 2` for staged synthesis, or `--one-wave`), validates all outputs with `report_tools.py inventory --strict`, and presents a unified triage dashboard. |
 | **`/ms-synthesize`** | Single executing writer | Ingests all reports in `manuscript_reports/`, builds a conflict-resolved `SYNTHESIS_PLAN.md` (Gate 1), snapshots all touched files, runs approved Stage 1 tool fixes & experiments (`TOOL -> SCR -> RES -> EXP / LIT / REV / OPEN`) + adversarial diagnostics (`EXPERIMENT_LOG.md`, Gate 2), shelves cuts to `SHELVED_RESULTS.md`, applies structural/literature/tool-alignment/peer-review/placeholder updates, polishes prose with `scidedense` + `/sciwrite` + `/humanizer` (or skips Stage 4 polish & citation renumbering under `--skip-polish` for an intermediate Wave-1 pass before `/ms-review --wave 2`), runs `report_tools.py renumber --citations` + `audit-diff` + fresh diff review, writes `IMPLEMENTATION_LOG.md` (plus `DEFERRED_BACKLOG.md` if needed), and archives the completed round to `manuscript_reports/history/`. With 0 reports present, runs a clean density-aware `/sciwrite` + `/humanizer` polish pass. |
 | **`/ms-evolve`** | Optional plugin updater | Strictly read-only on manuscript files; the sole skill authorized to edit `manuscript-studio` itself. Triages friction-only `manuscript_reports/skill_feedback/*.md` notes (or direct user feedback), filters out one-off overfitting/bloat, applies user-approved patches under mandatory `unittest` + fresh diff-audit gates, and archives processed feedback. |
@@ -45,36 +46,22 @@
 
 ## Typical Workflow
 
-1. **Run a 2-wave parallel review (single-pass or staged science-first):**
-   - **Staged science-first loop (recommended for major revisions):**
-     ```text
-     Run /ms-review --wave 1 on docs/draft.md targeting Nature Methods.
-     # Triage Wave-1 reports, then settle science, tool fixes, rescues & reframings (without premature polish):
-     Run /ms-synthesize --skip-polish on docs/draft.md.
-     # Now run Wave 2 (structure, prune, expand, figures) on the updated draft + settled numbers:
-     Run /ms-review --wave 2 on docs/draft.md targeting Nature Methods.
-     # Triage Wave-2 reports, then apply final edits + one prose polish & citation renumbering pass:
-     Run /ms-synthesize on docs/draft.md.
-     ```
-   - **Single-pass read-only review (default for read-only mode or minor revisions):**
-     ```text
-     Run /ms-review on docs/draft.md targeting Nature Methods.
-     ```
-     *(Or run any standalone skill directly, e.g. `Run /ms-scrutinize and /ms-tool on docs/draft.md`.)*
-2. **Triage the Markdown reports** in `<manuscript_dir>/manuscript_reports/` (optional: mark individual cards `approved` or `rejected` right in the Markdown files).
-3. **Synthesize and implement** everything in causality order:
+1. **Default single-command end-to-end loop (`/ms-studio`):**
    ```text
-   Run /ms-synthesize on docs/draft.md.
+   Run /ms-studio on docs/draft.md targeting Nature Methods.
    ```
-   - Approves `SYNTHESIS_PLAN.md` at Gate 1 (and `EXPERIMENT_LOG.md` at Gate 2 if experiments ran).
-   - Incorporates figure designs as `<!-- FIGURE-PLACEHOLDER: Fig. N -->` text blocks without premature rendering.
-   - Archives the finished round into `manuscript_reports/history/` so Round 2 starts clean.
-4. **Render final figures at the very end** once text, structure, and analyses are locked:
+   - Automatically runs **Wave 1** blind audits → **Synthesis 1 (`--skip-polish`)** after your Gate 1/2 approval to settle science, tool fixes, rescues, contradictions, and reframings → **Wave 2** (`structure`, `prune`, `expand`, `figures`) directly on the updated draft → **Synthesis 2** (final edits + **one** prose polish & citation renumbering pass) → optional `/ms-evolve`.
+   - Automatically falls back to strictly read-only 2-wave `/ms-review` when `allow_manuscript_edits` is disabled (or pass `--review-only`).
+2. **Or run individual phases / standalone skills directly:**
+   - Strictly read-only review only: `Run /ms-review on docs/draft.md targeting Nature Methods.`
+   - Specific specialists only: `Run /ms-scrutinize and /ms-tool on docs/draft.md.`
+   - Manual synthesis of existing `manuscript_reports/`: `Run /ms-synthesize on docs/draft.md.`
+3. **Render final figures at the very end** once text, structure, and analyses are locked (or pass `--render-figures` to `/ms-studio` / `/ms-synthesize`):
    ```text
    Run /ms-figures render on docs/draft.md.
    ```
-5. **Polish-only shortcut:** Invoke `/ms-synthesize` when `manuscript_reports/` is empty to run a clean density-aware `/sciwrite` + `/humanizer` writing pass under a strict zero-number-mutation lock.
-6. **Optional plugin self-improvement:** If any skills logged friction notes in `manuscript_reports/skill_feedback/*.md`, run `/ms-evolve` after synthesis (or review) to review and apply unit-tested improvements to `manuscript-studio`.
+4. **Polish-only shortcut:** Invoke `/ms-synthesize` when `manuscript_reports/` is empty to run a clean density-aware `/sciwrite` + `/humanizer` writing pass under a strict zero-number-mutation lock.
+5. **Optional plugin self-improvement:** If any skills logged friction notes in `manuscript_reports/skill_feedback/*.md`, run `/ms-evolve` after synthesis (or review) to review and apply unit-tested improvements to `manuscript-studio`.
 
 ---
 

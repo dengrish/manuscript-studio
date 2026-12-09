@@ -42,12 +42,13 @@ EXPECTED_SKILLS = [
     "ms-peer-review",
     "ms-tool",
     "ms-open",
+    "ms-studio",
     "ms-review",
     "ms-synthesize",
     "ms-evolve",
 ]
 
-SPECIALIST_SKILLS = [s for s in EXPECTED_SKILLS if s not in {"ms-review", "ms-synthesize", "ms-evolve"}]
+SPECIALIST_SKILLS = [s for s in EXPECTED_SKILLS if s not in {"ms-studio", "ms-review", "ms-synthesize", "ms-evolve"}]
 
 
 _TEST_GLOBAL_CONFIG = str(Path(tempfile.gettempdir()) / f"ms_studio_test_nonexistent_cfg_{os.getpid()}.json")
@@ -161,7 +162,7 @@ class TestPluginPackaging(unittest.TestCase):
         self.assertIn("unittest", evo)
         self.assertIn("Never Touch Manuscript Files", evo)
         self.assertIn("/ms-evolve", syn)
-        self.assertIn("all 14:", (PLUGIN_ROOT / "shared" / "references" / "report_contract.md").read_text(encoding="utf-8"))
+        self.assertIn("all 15:", (PLUGIN_ROOT / "shared" / "references" / "report_contract.md").read_text(encoding="utf-8"))
         # v0.6.2 bounded adjacent_insight cross-cutting lens across all 11 specialists + orchestrators
         self.assertIn("adjacent_insight", (PLUGIN_ROOT / "shared" / "references" / "report_contract.md").read_text(encoding="utf-8"))
         self.assertIn("adjacent_insight", rev_orch)
@@ -189,6 +190,20 @@ class TestPluginPackaging(unittest.TestCase):
             w2_txt = (PLUGIN_ROOT / "skills" / sname / "SKILL.md").read_text(encoding="utf-8")
             self.assertIn("IMPLEMENTATION_LOG.md", w2_txt, f"{sname}: missing staged Wave-1 IMPLEMENTATION_LOG.md awareness")
             self.assertIn("EXPERIMENT_LOG.md", w2_txt, f"{sname}: missing staged Wave-1 EXPERIMENT_LOG.md awareness")
+        # v0.8.0 single-command /ms-studio end-to-end orchestrator guards
+        studio = (PLUGIN_ROOT / "skills" / "ms-studio" / "SKILL.md").read_text(encoding="utf-8")
+        for token in (
+            "config show",
+            "--wave 1",
+            "--skip-polish",
+            "--wave 2",
+            "--review-only",
+            "skill_feedback/ms-studio.md",
+            "[ms-review](../ms-review/SKILL.md)",
+            "[ms-synthesize](../ms-synthesize/SKILL.md)",
+            "[ms-evolve](../ms-evolve/SKILL.md)",
+        ):
+            self.assertIn(token, studio, f"ms-studio missing {token}")
 
 
 class TestHashValidateAndInventory(unittest.TestCase):

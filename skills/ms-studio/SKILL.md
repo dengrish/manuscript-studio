@@ -1,0 +1,70 @@
+---
+name: ms-studio
+description: >-
+  Default single-command end-to-end orchestrator for Markdown scientific
+  manuscripts. Runs the staged science-first revision loop by default: Wave 1
+  parallel blind audits (/ms-review --wave 1), intermediate science/tool/rescue
+  synthesis (/ms-synthesize --skip-polish), Wave 2 parallel design, pruning,
+  expansion, and figure audits (/ms-review --wave 2) on the updated draft, final
+  full synthesis (/ms-synthesize) with prose polish, citation renumbering, and
+  diff audit, and optional /ms-evolve closeout. Automatically degrades to
+  strictly read-only 2-wave /ms-review when manuscript edits are disabled or
+  --review-only is passed.
+---
+
+# `/ms-studio` — Single-Command End-to-End Manuscript Revision Loop
+
+Run the complete, staged **Science-First → Design & Polish** cycle in one command so Wave 2 (`/ms-structure`, `/ms-prune`, `/ms-expand`, `/ms-figures`) operates on settled science, verified numbers, and real post-experiment word counts while final prose polishing and citation renumbering happen only once.
+
+Read [report_contract.md](../../shared/references/report_contract.md), [ms-review](../ms-review/SKILL.md), and [ms-synthesize](../ms-synthesize/SKILL.md) before starting.
+
+*(Throughout commands below, `<plugin_dir>` is the plugin root two levels above this `SKILL.md`, default `~/.gemini/config/plugins/manuscript-studio`.)*
+
+## Guardrails
+
+1. **Delegate, Never Bypass Gates:** Execute each phase strictly by following [ms-review](../ms-review/SKILL.md), [ms-synthesize](../ms-synthesize/SKILL.md), and (optionally) [ms-evolve](../ms-evolve/SKILL.md)—never skip Gate 1 / Gate 2 human approvals (unless `--autonomous` was explicitly requested by the user), pre-edit SHA-256 `snapshot`, mandatory fresh self-reviews / diff audits, or `report_tools.py` checks.
+2. **Write-Lock First (Fail-Closed Read-Only Fallback):** Check `report_tools.py config show --reports-dir "<manuscript_dir>/manuscript_reports"` before doing anything. If `allow_manuscript_edits` is `false` (or `--review-only` is passed), NEVER edit files or invoke `/ms-synthesize`—automatically run strictly read-only 2-wave `/ms-review` (`Wave 1 → Wave 2`) and stop with the triage dashboard.
+3. **Placeholder-First Figures & Opt-In Plugin Evolution:** Never render figures unless `--render-figures` is explicitly requested (passed only to Phase 4 final `/ms-synthesize`). Never edit `<plugin_dir>` directly; only offer `/ms-evolve` at closeout when `allow_plugin_edits` is `true` and `skill_feedback/*.md` notes exist.
+
+## Options
+- **Default (no flags):** Staged 4-phase loop (`Wave 1 → Synth 1 --skip-polish → Wave 2 → Synth 2 full`).
+- **`--review-only`:** Strictly read-only 2-wave review (`Wave 1 → Wave 2`, zero manuscript edits).
+- **`--single-synth`:** Run `Wave 1 → Wave 2` first, then a single full `/ms-synthesize` pass (fewer gates for minor/late-stage revisions).
+- **Presets (`all`, `core`, `science`, `writing`, or explicit skill subset):** Forwarded to Wave 1 and Wave 2.
+- **`--render-figures`:** Forwarded only to the final `/ms-synthesize` pass (Stage 5 Step 3) once text, structure, and analyses are locked.
+- **`--autonomous`:** Only when explicitly requested by the user, proceed through Gate 1 / Gate 2 without pausing for interactive confirmation while keeping every pre-edit snapshot, adversarial diagnostic, `audit-diff`, and diff-audit gate strictly enforced.
+
+---
+
+## Procedure
+
+### Step 0 — Shared Discovery, Write-Lock Check & Flow Routing
+1. Discover the manuscript bundle (`draft.md` or sibling `*.template.md`, Supplements, References, `numbers.json`, `SHELVED_RESULTS.md` / `CUT_FINDINGS.md`, accompanying computational tool repo if any), `<manuscript_dir>/manuscript_reports/`, and target venue.
+2. Inspect active write locks:
+```bash
+python3 "<plugin_dir>/shared/scripts/report_tools.py" config show \
+  --reports-dir "<manuscript_dir>/manuscript_reports"
+```
+3. Route cleanly:
+   - **`allow_manuscript_edits == false` OR `--review-only`:** Follow [ms-review](../ms-review/SKILL.md) (full read-only `Wave 1 → Wave 2`), note that edits are disabled / review-only was requested, and stop cleanly.
+   - **`--single-synth`:** Follow [ms-review](../ms-review/SKILL.md) (`Wave 1 → Wave 2`), then [ms-synthesize](../ms-synthesize/SKILL.md) (full pass, forwarding `--render-figures` if requested), then Step 5 closeout.
+   - **Default staged science-first loop:** Execute Steps 1 → 5 below.
+
+### Step 1 — Phase 1: Wave 1 Blind Ground-Truth & Open-Ended Audits
+Follow [ms-review](../ms-review/SKILL.md) with `--wave 1` (forwarding target venue and any preset/subset). Present the Wave-1 triage summary (using `report_tools.py inventory --strict --triage-md` for quick scanning).
+
+### Step 2 — Phase 2: Wave-1 Science, Tool & Ground-Truth Synthesis (`--skip-polish`)
+Follow [ms-synthesize](../ms-synthesize/SKILL.md) in `--skip-polish` mode:
+- Build `SYNTHESIS_PLAN.md` and confirm approved Wave-1 cards at Gate 1 (if the user approves 0 Wave-1 cards, skip Phase 2 cleanly and leave the fresh Wave-1 reports in `manuscript_reports/` for Phase 3 to read directly).
+- Take pre-edit `snapshot`, execute Stage 1 tool fixes & compute + adversarial diagnostics (`EXPERIMENT_LOG.md`, Gate 2), apply Stage 2/3 substantive edits, run Stage 5 `audit-diff` + fresh diff review, write `IMPLEMENTATION_LOG.md`, and archive with `archive-round --label wave1`—skipping Stage 4 full prose polish, Stage 5 citation renumbering, and figure rendering.
+
+### Step 3 — Phase 3: Wave 2 Design, Pruning, Expansion & Figures on the Updated Draft
+Follow [ms-review](../ms-review/SKILL.md) with `--wave 2` on the **edited manuscript** (automatically passing the latest archived Wave-1 `IMPLEMENTATION_LOG.md` & `EXPERIMENT_LOG.md`—or active Wave-1 reports if Phase 2 was skipped—plus active `DEFERRED_BACKLOG.md` as read-only context). Present the Wave-2 triage summary.
+
+### Step 4 — Phase 4: Final Synthesis, Polish, Renumbering & Optional Rendering
+Follow [ms-synthesize](../ms-synthesize/SKILL.md) (full pass, forwarding `--render-figures` ONLY if explicitly requested):
+- Confirm approved Wave-2 cards at Gate 1, take a fresh pre-edit `snapshot`, run any approved `/ms-expand` compute (Stage 1 + Gate 2), prune to exact venue caps (`SHELVED_RESULTS.md`, Stage 2), apply structural/figure-placeholder edits (Stage 3), run the **single** final Stage 4 prose polish (`/sciwrite` + `/humanizer`), and complete Stage 5 citation renumbering, `audit-diff`, optional figure rendering, fresh diff audit, `IMPLEMENTATION_LOG.md`, and `archive-round`.
+
+### Step 5 — Studio Closeout & Optional Plugin Evolution
+1. Deliver a concise end-to-end summary covering Phase 1–2 science/tool outcomes, Phase 3–4 structure/pruning/expansion/figure/prose outcomes, archived history directories, final `audit-diff` & verifier verdicts, pending figure placeholders, and exact `report_tools.py restore` rollback commands.
+2. If `allow_plugin_edits` is `true`: optionally log concrete orchestration friction to `<manuscript_dir>/manuscript_reports/skill_feedback/ms-studio.md` per `report_contract.md` §5, list any `skill_feedback/*.md` files collected across the run, and ask whether to invoke [ms-evolve](../ms-evolve/SKILL.md).
