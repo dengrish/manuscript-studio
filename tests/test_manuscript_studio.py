@@ -43,9 +43,10 @@ EXPECTED_SKILLS = [
     "ms-tool",
     "ms-review",
     "ms-synthesize",
+    "ms-evolve",
 ]
 
-SPECIALIST_SKILLS = [s for s in EXPECTED_SKILLS if s not in {"ms-review", "ms-synthesize"}]
+SPECIALIST_SKILLS = [s for s in EXPECTED_SKILLS if s not in {"ms-review", "ms-synthesize", "ms-evolve"}]
 
 
 def run_cli(*args: str) -> subprocess.CompletedProcess[str]:
@@ -143,6 +144,13 @@ class TestPluginPackaging(unittest.TestCase):
         self.assertNotIn("8-point", syn)
         self.assertIn("NEEDS_TOP_LEVEL_SELF_REVIEW", rev_orch)
         self.assertIn("External Rebuttal Mode", (PLUGIN_ROOT / "skills" / "ms-peer-review" / "SKILL.md").read_text(encoding="utf-8"))
+        # v0.6.0 /ms-evolve & skill_feedback/ contract guards
+        evo = (PLUGIN_ROOT / "skills" / "ms-evolve" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("skill_feedback", evo)
+        self.assertIn("unittest", evo)
+        self.assertIn("Never Touch Manuscript Files", evo)
+        self.assertIn("/ms-evolve", syn)
+        self.assertIn("skill_feedback", (PLUGIN_ROOT / "shared" / "references" / "report_contract.md").read_text(encoding="utf-8"))
 
 
 class TestHashValidateAndInventory(unittest.TestCase):
@@ -808,9 +816,20 @@ N4.
 
             (rdir / "01_lit_novelty.md").write_text("# Lit\n", encoding="utf-8")
             (rdir / "DEFERRED_BACKLOG.md").write_text("# Backlog\n", encoding="utf-8")
+            # skill_feedback/*.md must be ignored by inventory AND preserved by archive-round for /ms-evolve
+            fb_dir = rdir / "skill_feedback"
+            fb_dir.mkdir()
+            fb_file = fb_dir / "ms-scrutinize.md"
+            fb_file.write_text("# Skill Feedback: ms-scrutinize\n\n## 1. Real gap\n", encoding="utf-8")
+
+            cp_inv0 = run_cli("inventory", "--reports-dir", str(rdir), "--json")
+            self.assertEqual(cp_inv0.returncode, 0, cp_inv0.stderr)
+            self.assertEqual(json.loads(cp_inv0.stdout)["report_count"], 1)
+
             cp1 = run_cli("archive-round", "--reports-dir", str(rdir), "--keep-file", "DEFERRED_BACKLOG.md", "--json")
             self.assertEqual(cp1.returncode, 0)
             self.assertTrue((rdir / "DEFERRED_BACKLOG.md").is_file())
+            self.assertTrue(fb_file.is_file(), "skill_feedback/*.md must stay active for /ms-evolve after archive-round")
             self.assertFalse((rdir / "01_lit_novelty.md").exists())
 
             # Second archive in the same second gets _2 suffix instead of colliding

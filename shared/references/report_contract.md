@@ -32,6 +32,7 @@ Files written ONLY by `/ms-synthesize`:
 - `DEFERRED_BACKLOG.md` — Optional carry-forward list of `DEFERRED` / `BLOCKED` recommendations kept active across rounds via `report_tools.py archive-round --keep-file DEFERRED_BACKLOG.md`.
 - `backups/<timestamp>/` — Pre-edit SHA-256-verified snapshot created via `report_tools.py snapshot`.
 - `history/round_<YYYYMMDD_HHMMSS>/` — Processed reports archived by `report_tools.py archive-round` at the end of a completed synthesis round so the next iteration starts clean.
+- `skill_feedback/<skill>.md` — Optional, friction-only notes written by any skill when it encounters a real plugin/tooling gap (ignored by `inventory` and `archive-round`; reviewed and applied later only via `/ms-evolve`).
 
 ---
 
@@ -144,3 +145,22 @@ Every archived entry in `SHELVED_RESULTS.md` uses this structured header so `/ms
 ### Verbatim Shelved Content
 <Exact original text, numbers, table, or figure placeholder preserved verbatim>
 ```
+
+---
+
+## 5. Optional Skill-Feedback Protocol (`skill_feedback/<skill>.md`)
+
+Every skill in `manuscript-studio` (the 10 specialists, `/ms-review`, and `/ms-synthesize`) may **optionally** write `<manuscript_dir>/manuscript_reports/skill_feedback/<skill>.md` **ONLY when it hits genuine, concrete friction during execution** (e.g., a `report_tools.py` false positive/bug, a recurring computational-biology pitfall missing from a checklist, a missing venue rule, or a cross-skill contract ambiguity):
+
+- **Default is write nothing:** If the skill ran smoothly, create **zero** feedback files—never invent busywork suggestions.
+- **Parallel-safe & `inventory`-safe:** Each skill owns its own filename inside `skill_feedback/`, avoiding parallel write collisions and staying invisible to `report_tools.py inventory` and `archive-round`.
+- **Entry format (concise, max 1–3 items per run):**
+```markdown
+# Skill Feedback: <skill>
+
+## 1. Short issue title
+- **Observed Friction:** Exact failure, false positive, or gap hit during this run (quote/command).
+- **Generalizability:** Why this will help >=3 unrelated manuscripts (not a one-off quirk).
+- **Minimal Proposed Fix:** Target plugin file (`skills/...`, `shared/references/...`, or `shared/scripts/...`) and tightest change (prefer refining an existing rule or downgrading a brittle blocker over adding bloat).
+```
+- **Strictly separated execution:** Neither specialist skills nor `/ms-synthesize` ever edit `<plugin_dir>` themselves. After reviewing or synthesizing, the user may optionally invoke **`/ms-evolve`** to triage `skill_feedback/*.md`, approve generalizable edits, run `unittest` + a fresh plugin diff audit, and archive processed feedback.

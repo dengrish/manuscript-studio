@@ -11,6 +11,7 @@
 - **10 focused, read-only specialist skills** (with explicit `/ms-figures render` as the sole end-of-pipeline rendering exception) that each inspect one clear dimension of your manuscript/codebase, verify their own findings through an independent self-review subagent, and write one structured Markdown report into `<manuscript_dir>/manuscript_reports/`. Because every skill writes its own file and never touches your manuscript during review, you can invoke any individual skill directly or run them concurrently in **2 parallel waves via `/ms-review`** before triaging recommendations.
 - **1 opt-in 2-wave parallel review orchestrator (`/ms-review`)** that runs blind ground-truth audits in Wave 1 (`01`, `04`, `06`, `08`, `09`, `10`) in parallel, then runs Wave-1-informed strategy, pruning, expansion, and figure-design skills in Wave 2 (`02`, `03`, `05`, `07`) in parallel, and presents a single `report_tools.py inventory --strict` triage dashboard.
 - **1 single executing skill (`/ms-synthesize`)** that ingests whatever reports are present, resolves inter-report conflicts, runs approved experiments under adversarial rigor gates, archives cut results to `SHELVED_RESULTS.md`, embeds structured figure text placeholders, edits prose using **lossless statistical density (`scidedense`) + `/sciwrite` + `/humanizer`**, and verifies its own diff (falling back to a pure density-aware `/sciwrite` + `/humanizer` polish pass when zero reports exist).
+- **1 opt-in self-improvement skill (`/ms-evolve`)** that optionally runs after `/ms-review` or `/ms-synthesize` to triage friction-only notes in `manuscript_reports/skill_feedback/*.md`, filter out paper-specific overfitting, and apply user-approved, unit-tested improvements to `manuscript-studio` itself.
 - **100% opt-in (zero always-on rules):** Skills load on demand only, adding zero token overhead to unrelated conversations.
 
 ---
@@ -32,12 +33,13 @@
 | **`/ms-expand`** | Wave 2 (informed) | `05_analysis_expand.md` | Evaluates existing analyses, Wave 1 gaps/blockers, and workspace data to propose high-leverage new analyses, external validations, mechanistic ablations, or baselines ranked by Impact × Feasibility. |
 | **`/ms-figures`** | Wave 2 (informed) | `07_figure_studio.md` | **Placeholder-first (never renders by default):** proposes and reviews structured `<!-- FIGURE-PLACEHOLDER -->` text blueprints and visually inspects existing rendered PNGs/Source Data (reads Wave 1 reports if present). Renders publication-grade figures + Source Data **only** when explicitly invoked via `/ms-figures render` at the very end. |
 
-### Orchestrators (Review Dispatcher & Single Executing Writer)
+### Orchestrators & Meta-Skills (Review Dispatcher, Single Writer, Self-Evolution)
 
 | Command | Mode | Purpose |
 |---|---|---|
 | **`/ms-review`** | Read-only orchestrator | Discovers the manuscript bundle & SHA-256 hashes once, runs selected Wave 1 blind audits in parallel followed by selected Wave 2 design/strategy skills in parallel (with presets `all`, `core`, `science`, `writing`, or `--one-wave`), validates all outputs with `report_tools.py inventory --strict`, and presents a unified triage dashboard. |
 | **`/ms-synthesize`** | Single executing writer | Ingests all reports in `manuscript_reports/`, builds a conflict-resolved `SYNTHESIS_PLAN.md` (Gate 1), snapshots all touched files, runs approved Stage 1 tool fixes & experiments (`TOOL -> SCR -> RES -> EXP / LIT / REV`) + adversarial diagnostics (`EXPERIMENT_LOG.md`, Gate 2), shelves cuts to `SHELVED_RESULTS.md`, applies structural/literature/tool-alignment/peer-review/placeholder updates, polishes prose with `scidedense` + `/sciwrite` + `/humanizer`, runs `report_tools.py renumber --citations` + `audit-diff` + fresh diff review, writes `IMPLEMENTATION_LOG.md` (plus `DEFERRED_BACKLOG.md` if needed), and archives the completed round to `manuscript_reports/history/`. With 0 reports present, runs a clean density-aware `/sciwrite` + `/humanizer` polish pass. |
+| **`/ms-evolve`** | Optional plugin updater | Strictly read-only on manuscript files; the sole skill authorized to edit `manuscript-studio` itself. Triages friction-only `manuscript_reports/skill_feedback/*.md` notes (or direct user feedback), filters out one-off overfitting/bloat, applies user-approved patches under mandatory `unittest` + fresh diff-audit gates, and archives processed feedback. |
 
 ---
 
@@ -61,6 +63,7 @@
    Run /ms-figures render on docs/draft.md.
    ```
 5. **Polish-only shortcut:** Invoke `/ms-synthesize` when `manuscript_reports/` is empty to run a clean density-aware `/sciwrite` + `/humanizer` writing pass under a strict zero-number-mutation lock.
+6. **Optional plugin self-improvement:** If any skills logged friction notes in `manuscript_reports/skill_feedback/*.md`, run `/ms-evolve` after synthesis (or review) to review and apply unit-tested improvements to `manuscript-studio`.
 
 ---
 

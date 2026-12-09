@@ -1,0 +1,72 @@
+---
+name: ms-evolve
+description: >-
+  Opt-in plugin self-improvement skill for manuscript-studio. Reads friction
+  notes written to manuscript_reports/skill_feedback/*.md (and/or direct user
+  feedback) after a review or synthesis run, filters out one-off paper-specific
+  overfitting and prompt creep, proposes minimal generalizable improvements to
+  SKILL.md contracts, shared references, or shared/scripts/*.py, applies
+  user-approved patches under a mandatory unittest + fresh diff-audit gate, and
+  archives processed feedback. Never edits manuscript files.
+---
+
+# `/ms-evolve` — Gated Self-Improvement for `manuscript-studio`
+
+Review real-world friction captured during manuscript reviews or synthesis runs (`<manuscript_dir>/manuscript_reports/skill_feedback/*.md`, or direct user feedback) and apply **minimal, generalizable, test-verified improvements** to the `manuscript-studio` plugin itself. **Strictly read-only on manuscript files; the sole skill authorized to edit `<plugin_dir>`.**
+
+Read [report_contract.md](../../shared/references/report_contract.md) §5 before starting.
+
+*(Throughout commands below, `<plugin_dir>` is the plugin root two levels above this `SKILL.md`, default `~/.gemini/config/plugins/manuscript-studio`.)*
+
+## Guardrails
+
+1. **Never Touch Manuscript Files:** Read ONLY `manuscript_reports/skill_feedback/*.md` (and read-only excerpts of logs/reports if needed to confirm a friction example). Never edit the manuscript, Supplement, `SHELVED_RESULTS.md`, or accompanying tool repository.
+2. **Anti-Bloat & Anti-Overfitting Filter:** Reject any proposed change that:
+   - only helps a single quirk of the current paper instead of generalizing to `>=3` unrelated manuscripts;
+   - bloats concise skills without a concrete observed failure (prefer tightening or replacing an unclear line over appending new sections; never re-introduce always-on `rules/`);
+   - adds fragile regex heuristics to `shared/scripts/ms_manuscript.py` where downgrading a check to an advisory warning or clarifying a `SKILL.md` instruction is safer.
+3. **Human Approval Before Any Plugin Edit:** Present the filtered change plan first and wait for explicit approval before editing any file in `<plugin_dir>`.
+4. **Mandatory Unit-Test & Fresh Diff Gate:** Never leave `<plugin_dir>` with failing tests or broken skill links. If `unittest` fails and cannot be cleanly fixed, revert `<plugin_dir>` changes immediately. Never push to git remotes without explicit user confirmation.
+
+---
+
+## Procedure
+
+### Step 1 — Collect Friction Notes & Inspect Plugin Git State
+1. Scan `<manuscript_dir>/manuscript_reports/skill_feedback/*.md` (and any direct feedback from the user prompt).
+   - If zero feedback files exist and the user gave no direct improvement request, report *"No skill friction notes recorded in this round—plugin needs no changes"* and stop cleanly.
+2. Check `<plugin_dir>` git state (`git -C "<plugin_dir>" status --short`). If `<plugin_dir>` has unrelated uncommitted edits, flag them to the user before proceeding.
+
+### Step 2 — Generalizability Triage & Minimal Proposal
+Read only the specific plugin files implicated by the friction notes (`skills/*/SKILL.md`, `shared/references/*.md`, `shared/scripts/*.py`). Filter every suggestion through the 3 hard gates:
+1. **Concrete Evidence:** Did this actually fail, false-block, or cause real friction during the run?
+2. **Cross-Manuscript Generality (`>=3` papers):** Does this improve future manuscripts broadly rather than encoding one project's idiosyncratic convention?
+3. **Lowest-Risk Layer:** Choose the smallest, safest fix layer:
+   - Skill/reference wording refinement (`SKILL.md` / `shared/references/*.md`), OR
+   - Targeted deterministic script fix + regression test (`shared/scripts/*.py` + `tests/test_manuscript_studio.py`), OR
+   - Downgrading an overly brittle hard blocker to an advisory warning.
+
+Present a compact **Plugin Evolution Plan** to the user:
+- **Proposed Changes Table:** `| # | Source Feedback | Target Plugin File | Observed Friction | Minimal Proposed Change | Regression Test |`
+- **Filtered / Rejected Suggestions:** 1-line note on any paper-specific or bloat-inducing suggestions intentionally skipped.
+
+**Wait for explicit user approval (confirming which `#` items to apply).**
+
+### Step 3 — Apply Approved Edits, Add Tests & Run Verification Gate
+1. Apply only the approved edits cleanly in `<plugin_dir>`. Keep `SKILL.md` files concise—refine/replace existing lines wherever possible instead of piling on redundant bullets.
+2. For any change to `shared/scripts/*.py`, `plugin.json`, or cross-skill contracts, add a targeted regression test in `<plugin_dir>/tests/test_manuscript_studio.py`.
+3. Run the full test suite:
+```bash
+python3 -m unittest discover -s "<plugin_dir>/tests" -v
+```
+   - Every test MUST pass (`OK`). If any failure cannot be resolved cleanly, revert edits immediately.
+4. **Fresh-Context Plugin Diff Audit:** Invoke a fresh read-only subagent (`invoke_subagent`, TypeName `research`, Role `Plugin Evolution Diff Auditor`) with `git -C "<plugin_dir>" diff` to verify:
+   - No unintended side effects, prompt bloat, or contradictions with other skills or `report_contract.md`;
+   - No hardcoded manuscript-specific names, paths, or values leaked into the plugin;
+   - All relative links and CLI flags remain valid.
+5. Fix any issue raised by the diff auditor and re-run `unittest`.
+
+### Step 4 — Archive Processed Feedback & Optional Git Commit
+1. Archive processed feedback files out of `manuscript_reports/skill_feedback/` into `<manuscript_dir>/manuscript_reports/history/skill_feedback_<YYYYMMDD_HHMMSS>/` so the next manuscript round starts clean (leaving any deferred/unprocessed notes if the user asks to keep them).
+2. Summarize the applied plugin changes, `git -C "<plugin_dir>" diff --stat`, and exact `unittest` count (`N/N OK`).
+3. Ask the user whether to bump the patch/minor version in `plugin.json`, commit the changes in `<plugin_dir>`, and push to the plugin's git remote.
