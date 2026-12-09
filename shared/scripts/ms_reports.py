@@ -17,6 +17,7 @@ from typing import Any
 from ms_core import (
     PLACEHOLDER_CLOSE_RE,
     PLACEHOLDER_OPEN_RE,
+    check_unclosed_blocks,
     emit,
     mask_spans,
     parse_frontmatter,
@@ -181,7 +182,8 @@ def parse_report(path: Path) -> dict[str, Any]:
                     )
 
     expected_prefix = SKILL_PREFIX_MAP.get(str(fm.get("skill", "")))
-    scanned, _, _ = scan_markdown(body)
+    scanned, unc_f, unc_m = scan_markdown(body)
+    errors.extend(check_unclosed_blocks(scanned, unc_f, unc_m, path.name))
 
     cards: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -194,18 +196,19 @@ def parse_report(path: Path) -> dict[str, Any]:
 
     for ln in scanned:
         abs_lineno = body_start_line + ln.lineno - 1
-        line = ln.text
-        stripped = line.strip()
 
         if ln.in_fence:
             if current_card is not None and current_field is not None:
                 current_card["fields"][current_field] = (
-                    current_card["fields"][current_field] + "\n" + line
+                    current_card["fields"][current_field] + "\n" + ln.text
                 ).strip()
             continue
 
         if ln.in_comment:
             continue
+
+        line = ln.clean_text
+        stripped = line.strip()
 
         code_masked, _ = mask_spans(line, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)
 
@@ -319,10 +322,10 @@ def _normalize_target_key(target: str) -> str:
     _p = r"(?:[a-z](?:\s*[–-]\s*[a-z])?)?"
     _sp = r"(?:supplementary|supplemental|supporting)"
     patterns = [
-        (rf"\bextended data fig(?:ure)?\.?\s*(\d+){_p}\b", "extended data fig"),
+        (rf"\b(?:extended data|ed)\s+fig(?:ure)?\.?\s*(\d+){_p}\b", "extended data fig"),
         (rf"\b(?:{_sp} fig(?:ure)?\.?\s*s?(\d+)|fig(?:ure)?\.?\s*s(\d+)|s(\d+)\s+fig){_p}\b", "supplementary fig"),
         (rf"\bfig(?:ure)?\.?\s*(\d+){_p}\b", "fig"),
-        (r"\bextended data table\s*(\d+)\b", "extended data table"),
+        (r"\b(?:extended data|ed)\s+table\s*(\d+)\b", "extended data table"),
         (rf"\b(?:{_sp} table\s*s?(\d+)|table\s*s(\d+)|s(\d+)\s+table)\b", "supplementary table"),
         (r"\btable\s*(\d+)\b", "table"),
         (rf"\b(?:{_sp} note\s*s?(\d+)|note\s*s(\d+)|s(\d+)\s+text)\b", "supplementary note"),
@@ -733,26 +736,48 @@ def cmd_inventory(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 def cmd_snapshot(args: argparse.Namespace) -> int:
+    if not str(args.out).strip():
+        print("ERROR: Snapshot --out cannot be empty.", file=sys.stderr)
+        return 1
     raw_out = Path(args.out)
     if raw_out.is_symlink() and not raw_out.exists():
         print(f"ERROR: Snapshot --out is a broken symlink: {raw_out}", file=sys.stderr)
         return 1
-    out_dir = raw_out.resolve()
+    try:
+        out_dir = raw_out.resolve()
+    except (OSError, RuntimeError) as exc:
+        print(f"ERROR: Invalid snapshot --out path '{args.out}': {exc}", file=sys.stderr)
+        return 1
     if out_dir.exists() and not out_dir.is_dir():
         print(f"ERROR: Snapshot --out path exists and is not a directory: {out_dir}", file=sys.stderr)
         return 1
-    if (out_dir / "manifest.json").is_file() and not args.overwrite:
+    has_manifest = (out_dir / "manifest.json").is_file()
+    if has_manifest and not args.overwrite:
         print(f"ERROR: Snapshot already exists at {out_dir}. Pass a fresh --out path or --overwrite.", file=sys.stderr)
+        return 1
+    if out_dir.exists() and not has_manifest and any(out_dir.iterdir()):
+        print(
+            f"ERROR: Snapshot --out '{out_dir}' is an existing non-empty directory without manifest.json; "
+            "pass a dedicated snapshot directory.",
+            file=sys.stderr,
+        )
         return 1
 
     seen_paths: set[Path] = set()
     unique_paths: list[Path] = []
     for fstr in args.files:
+        if not str(fstr).strip():
+            print("ERROR: Snapshot --files cannot contain empty paths.", file=sys.stderr)
+            return 1
         raw_p = Path(fstr)
         if raw_p.is_symlink() and not raw_p.exists():
             print(f"ERROR: Snapshot --files path is a broken symlink: {raw_p}", file=sys.stderr)
             return 1
-        src = raw_p.resolve()
+        try:
+            src = raw_p.resolve()
+        except (OSError, RuntimeError) as exc:
+            print(f"ERROR: Invalid snapshot --files path '{fstr}': {exc}", file=sys.stderr)
+            return 1
         if src.is_dir():
             print(f"ERROR: Snapshot --files expects file paths, got directory: {src}", file=sys.stderr)
             return 1
@@ -761,9 +786,13 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
             unique_paths.append(src)
 
     files_dir = out_dir / "files"
-    if out_dir.exists() and args.overwrite:
+    if has_manifest and args.overwrite:
         shutil.rmtree(files_dir, ignore_errors=True)
-    files_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        files_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(f"ERROR: Cannot create snapshot directory '{files_dir}': {exc}", file=sys.stderr)
+        return 1
     if os.name != "nt":
         os.chmod(out_dir, 0o700)
         os.chmod(files_dir, 0o700)
@@ -820,8 +849,15 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
 
 
 def cmd_restore(args: argparse.Namespace) -> int:
+    if not str(args.backup).strip():
+        print("ERROR: Restore --backup cannot be empty.", file=sys.stderr)
+        return 1
     raw_bk = Path(os.path.abspath(args.backup))
-    bk_dir = raw_bk.resolve()
+    try:
+        bk_dir = raw_bk.resolve()
+    except (OSError, RuntimeError) as exc:
+        print(f"ERROR: Invalid restore --backup path '{args.backup}': {exc}", file=sys.stderr)
+        return 1
     manifest_path = bk_dir / "manifest.json"
     if not manifest_path.is_file():
         print(f"ERROR: Snapshot manifest not found: {manifest_path}", file=sys.stderr)
@@ -1380,7 +1416,11 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
     seen_dirs: set[Path] = set()
 
     if raw_root:
-        root_p = Path(raw_root).resolve()
+        try:
+            root_p = Path(raw_root).resolve()
+        except (OSError, RuntimeError) as exc:
+            print(f"ERROR: Invalid --reports-root path '{raw_root}': {exc}", file=sys.stderr)
+            return 1
         if not root_p.is_dir():
             print(f"ERROR: --reports-root directory not found: {root_p}", file=sys.stderr)
             return 1
@@ -1393,7 +1433,10 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
                     for r in (child / "history").iterdir()
                 )
                 if has_meta or has_md or has_hist:
-                    rc = child.resolve()
+                    try:
+                        rc = child.resolve()
+                    except (OSError, RuntimeError):
+                        continue
                     if rc not in seen_dirs:
                         seen_dirs.add(rc)
                         run_dirs.append(rc)
@@ -1402,7 +1445,11 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
         if not str(rr).strip():
             print("ERROR: --run path cannot be empty.", file=sys.stderr)
             return 1
-        rp = Path(rr).resolve()
+        try:
+            rp = Path(rr).resolve()
+        except (OSError, RuntimeError) as exc:
+            print(f"ERROR: Invalid --run path '{rr}': {exc}", file=sys.stderr)
+            return 1
         if not rp.is_dir():
             print(f"ERROR: Run directory not found: {rp}", file=sys.stderr)
             return 1

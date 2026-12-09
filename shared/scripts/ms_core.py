@@ -63,7 +63,7 @@ def heading_level(line: str) -> int:
 REF_HEADING_RE = re.compile(
     r"^(#{1,3})\s+(?:\d+[.)]\s+)?"
     r"(?:(?:(?:Supplementary|Supplemental|Supporting)(?:\s+(?:Information|Materials?))?|Extended Data|(?:Online|STAR)\s+Methods|Methods)\s+)?"
-    r"(?:References(?:\s+and\s+Notes)?|Bibliography)(?:\s*[:—–-].*)?$",
+    r"(?:References(?:\s+and\s+Notes)?|Bibliography)(?:\s*[:—–-].*)?(?:\s+#+)?\s*$",
     re.IGNORECASE,
 )
 PLACEHOLDER_OPEN_RE = re.compile(
@@ -71,12 +71,12 @@ PLACEHOLDER_OPEN_RE = re.compile(
     re.IGNORECASE,
 )
 PLACEHOLDER_CLOSE_RE = re.compile(r"<!--\s*/FIGURE-PLACEHOLDER\s*-->", re.IGNORECASE)
-CAPTION_SEP = r"(?:\*\*\s*(?:\||\.|:|—|[–-]\s+)|\s*(?:\||\.|:|—|[–-]\s+(?![sS]?\d+(?:(?-i:[a-z]))?\b)))"
+CAPTION_SEP = r"(?:\*\*\s*(?:\||\.|:|—|[–-]\s+)|\s*(?:\||\.|:|—|[–-]\s+(?![sS]?\d+[a-zA-Z]?(?:\*\*|\s*[,–-]))))"
 CAPTION_START_RE = re.compile(
-    rf"^\*\*(?:(?:Extended Data\s+|(?:Supplementary|Supplemental|Supporting)\s+)?(?:Fig(?:ure)?\.?|Table)\s*S?\d+|S\d+\s+(?:Fig|Table|Text)){CAPTION_SEP}",
+    rf"^\*\*(?:(?:(?:Extended Data|(?-i:ED))\s+|(?:Supplementary|Supplemental|Supporting)\s+)?(?:Fig(?:ure)?\.?|Table)\s*S?\d+|S\d+\s+(?:Fig|Table|Text)){CAPTION_SEP}",
     re.IGNORECASE,
 )
-PANEL_CONT_RE = re.compile(r"^\*\*[a-zA-Z][.,:]?\*\*")
+PANEL_CONT_RE = re.compile(r"^\*\*[a-zA-Z](?:\s*(?:[–-]|,|&|\band\b)\s*[a-zA-Z])*[.,:]?\*\*")
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 _LINK_REF_DEF_RE = re.compile(r"^\s*\[([^\]]+)\]:\s+\S")
 
@@ -318,14 +318,14 @@ def scan_markdown(text: str) -> tuple[list[MdLine], bool, bool]:
 
         # Detect multi-line $$ display math (including $$\begin{aligned} ... \end{aligned}$$)
         # while ignoring $$ inside inline backtick code spans and HTML comments
-        code_masked, _ = mask_spans(clean_line, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)
+        code_masked, code_saved = mask_spans(clean_line, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)
         dd_count = len(re.findall(r"(?<!\\)(?:\\\\)*\$\$", code_masked))
         if dd_count % 2 == 1:
             was_in_math = in_math
             in_math = not in_math
             if was_in_math and not in_math:
-                dd_matches = list(re.finditer(r"(?<!\\)(?:\\\\)*\$\$", clean_line))
-                tail = clean_line[dd_matches[-1].end() :] if dd_matches else ""
+                dd_matches = list(re.finditer(r"(?<!\\)(?:\\\\)*\$\$", code_masked))
+                tail = unmask_spans(code_masked[dd_matches[-1].end() :], code_saved) if dd_matches else ""
                 _, next_in_comment, _ = _strip_html_comments_line(tail, False)
             in_comment = next_in_comment
             out.append(MdLine(lineno, line, raw, False, True, in_refs, 0, False, False, clean_line, line_starts_in_comment, in_comment))
@@ -337,7 +337,7 @@ def scan_markdown(text: str) -> tuple[list[MdLine], bool, bool]:
 
         in_comment = next_in_comment
         hl = heading_level(clean_line)
-        m_ref = REF_HEADING_RE.match(clean_line)
+        m_ref = REF_HEADING_RE.match(clean_line.strip())
         if m_ref:
             in_refs = True
             ref_level = len(m_ref.group(1))

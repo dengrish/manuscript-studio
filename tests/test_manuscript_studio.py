@@ -4628,5 +4628,404 @@ TODO: fix color Fig. 99
                 self.assertNotIn("Traceback", cp_lp.stderr)
 
 
+class TestV096AuditHardening(unittest.TestCase):
+    def test_v096_c1_m1_m2_m3_m4_ref_headings_bold_anchors_captions_legends_and_ed_shorthand(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # C1: trailing whitespace, trailing inline HTML comment, and ATX closing hashes on References headings
+            for ref_h in ("## References   ", "## References <!-- auto -->", "## References ##"):
+                d_c1 = root / "c1_refs.md"
+                d_c1.write_text(
+                    f"# Study\n\n## Results\nWe analyse [2] then [1].\n\n{ref_h}\n\n1. Tumor study A.\n2. Ref B.\n",
+                    encoding="utf-8",
+                )
+                cp_p = run_cli("preflight", "--draft", str(d_c1), "--spelling", "uk", "--json")
+                self.assertEqual(cp_p.returncode, 0, f"{ref_h}: {cp_p.stdout}{cp_p.stderr}")
+                self.assertLessEqual(json.loads(cp_p.stdout)["word_counts"]["main_body_words"], 10)
+                cp_r = run_cli("renumber", "--draft", str(d_c1), "--citations")
+                self.assertEqual(cp_r.returncode, 0, f"{ref_h}: {cp_r.stderr}")
+                self.assertIn("We analyse [1] then [2].", d_c1.read_text(encoding="utf-8"))
+
+            for si_h in (
+                "## Supplementary References   ",
+                "## Supplementary References <!-- generated -->",
+                "## Supplementary References ##",
+            ):
+                si_c1 = root / "SI_C1.md"
+                si_orig = f"# SI\n\nSI cites [1].\n\n{si_h}\n\n1. Tumor SI ref.\n"
+                si_c1.write_text(si_orig, encoding="utf-8")
+                d_m = root / "d_c1_main.md"
+                d_m.write_text("# Main\n\n## Results\nWe analyse [2] then [1].\n\n## References\n\n1. A.\n2. B.\n", encoding="utf-8")
+                cp_sp = run_cli("preflight", "--draft", str(d_m), "--supp", str(si_c1), "--spelling", "uk", "--json")
+                self.assertEqual(cp_sp.returncode, 0, f"{si_h}: {cp_sp.stdout}{cp_sp.stderr}")
+                cp_sr = run_cli("renumber", "--draft", str(d_m), "--supp", str(si_c1), "--citations", "--json")
+                self.assertEqual(cp_sr.returncode, 0, f"{si_h}: {cp_sr.stdout}{cp_sr.stderr}")
+                self.assertIn("SI_C1.md", json.loads(cp_sr.stdout)["citations"]["skipped_independent_bib_supplements"])
+                self.assertEqual(si_c1.read_text(encoding="utf-8"), si_orig)
+
+            # M1: bold prose callouts MUST NOT self-define missing anchors!
+            d_m1 = root / "bold_prose.md"
+            d_m1.write_text(
+                """# Study
+
+## Results
+
+**Fig. 99** shows that coverage increases.
+**Table 99** lists all baseline cohorts.
+**Extended Data Fig. 99** confirms reproducibility.
+**ED Fig. 98** shows sensitivity.
+**Fig. 88–89** show replicate curves.
+""",
+                encoding="utf-8",
+            )
+            cp_m1 = run_cli("preflight", "--draft", str(d_m1), "--json")
+            self.assertEqual(cp_m1.returncode, 1)
+            b_txt = " ".join(json.loads(cp_m1.stdout)["HARD_INVARIANTS"]["blockers"])
+            for expected in ("Fig. 99", "Table 99", "Extended Data Fig. 99", "Extended Data Fig. 98", "Fig. 88", "Fig. 89"):
+                self.assertIn(expected, b_txt, f"Expected broken-anchor blocker for {expected}; got: {b_txt}")
+
+            # M2 + m1 + m2: en-dash caption starting with a number, uppercase bold range guard, indented caption, and multi-panel **a–b**,
+            d_m2 = root / "en_dash_num.md"
+            d_m2.write_text(
+                """# Study
+
+## Results
+
+See Fig. 1 and Fig. 2.
+
+**Fig. 1 – 100 genomes span five genera.** """
+                + ("capword " * 20)
+                + """
+
+**a–b**, """
+                + ("panelab " * 15)
+                + """
+
+**c, d**, """
+                + ("panelcd " * 10)
+                + """
+
+  **Fig. 2 | Indented caption.** Short caption.
+""",
+                encoding="utf-8",
+            )
+            cp_m2 = run_cli("preflight", "--draft", str(d_m2), "--max-legend-words", "100", "--json")
+            self.assertEqual(cp_m2.returncode, 0, cp_m2.stdout + cp_m2.stderr)
+            res_m2 = json.loads(cp_m2.stdout)
+            self.assertEqual(len(res_m2["word_counts"]["legends"]), 2)
+            self.assertGreaterEqual(res_m2["word_counts"]["legends"][0]["words"], 45)
+            self.assertEqual(run_cli("preflight", "--draft", str(d_m2), "--max-legend-words", "30").returncode, 1)
+
+            # Uppercase bold range **Fig. 1 – 99A** must stay prose and trigger a missing Fig. 99 blocker
+            d_m2_rng = root / "upper_bold_rng.md"
+            d_m2_rng.write_text("# T\n\n## Results\n**Fig. 1 – 99A** show scaling.\n\n**Fig. 1 | Real.** Caption.\n", encoding="utf-8")
+            cp_m2_rng = run_cli("preflight", "--draft", str(d_m2_rng), "--json")
+            self.assertEqual(cp_m2_rng.returncode, 1)
+            self.assertTrue(any("Fig. 99" in b for b in json.loads(cp_m2_rng.stdout)["HARD_INVARIANTS"]["blockers"]))
+
+            # m4c: backticked `$$` inside an unclosed comment on closing $$ line still flags Unclosed HTML comment!
+            d_m4c = root / "math_bt_cmt.md"
+            d_m4c.write_text("# T\n\n## Results\n$$\na = 1\n$$ <!-- `$$` forgot to close\nFig. 99\n", encoding="utf-8")
+            cp_m4c = run_cli("preflight", "--draft", str(d_m4c), "--json")
+            self.assertEqual(cp_m4c.returncode, 1)
+            self.assertTrue(any("Unclosed HTML comment" in b for b in json.loads(cp_m4c.stdout)["HARD_INVARIANTS"]["blockers"]))
+
+            # M3: heading-style legends (### Fig. 1 | ..., ### Extended Data Fig. 1 | ...) extracted without double-counting images/bold/placeholders
+            d_m3 = root / "heading_legends.md"
+            d_m3.write_text(
+                """# Study
+
+## Results
+
+See Fig. 1, Fig. 2, Fig. 3, and Extended Data Fig. 1.
+
+## Figure Legends
+
+### Fig. 1 | Main heading legend
+
+"""
+                + ("mainleg " * 35)
+                + """
+
+**a–b**, """
+                + ("subpan " * 10)
+                + """
+
+### Fig. 2 | Heading above image and bold caption
+
+![Fig. 2](fig2.png)
+**Fig. 2 | Bold owner.** Ten words inside bold caption right over here now.
+
+### Fig. 3 | Heading above placeholder
+
+<!-- FIGURE-PLACEHOLDER: Fig. 3 | status: pending-render -->
+**Fig. 3 | Placeholder owner.**
+- **Draft legend:** Short placeholder legend.
+<!-- /FIGURE-PLACEHOLDER -->
+
+## Extended Data Figures
+
+### Extended Data Fig. 1 | ED heading legend
+
+"""
+                + ("edleg " * 35)
+                + "\n",
+                encoding="utf-8",
+            )
+            cp_m3 = run_cli("preflight", "--draft", str(d_m3), "--json")
+            self.assertEqual(cp_m3.returncode, 0, cp_m3.stdout + cp_m3.stderr)
+            wc_m3 = json.loads(cp_m3.stdout)["word_counts"]
+            self.assertEqual(len(wc_m3["legends"]), 3, wc_m3["legends"])
+            self.assertEqual(wc_m3["legends"][0]["source"], "heading")
+            self.assertGreaterEqual(wc_m3["legends"][0]["words"], 45)
+            self.assertEqual(len(wc_m3["ed_legends"]), 1, wc_m3["ed_legends"])
+            self.assertEqual(wc_m3["ed_legends"][0]["source"], "heading")
+            self.assertGreaterEqual(wc_m3["ed_legends"][0]["words"], 35)
+            self.assertEqual(run_cli("preflight", "--draft", str(d_m3), "--max-legend-words", "30").returncode, 1)
+            self.assertEqual(run_cli("preflight", "--draft", str(d_m3), "--max-ed-legend-words", "30").returncode, 1)
+
+            # M4: ED Fig. / ED Figs. / ED Table shorthand in preflight + conflict normalization in inventory
+            d_m4 = root / "ed_shorthand.md"
+            d_m4.write_text(
+                """# Study
+
+## Results
+
+See ED Fig. 6, ED Figs. 6–7, ED Table 1, and Fig. 1 (2nd ed Fig. 1).
+
+**Fig. 1 | Main.** Caption.
+**Extended Data Fig. 6 | ED6.** Caption.
+**ED Fig. 7 | ED7.** Caption.
+**Extended Data Table 1 | EDT1.** Caption.
+""",
+                encoding="utf-8",
+            )
+            cp_m4 = run_cli("preflight", "--draft", str(d_m4), "--json")
+            self.assertEqual(cp_m4.returncode, 0, cp_m4.stdout + cp_m4.stderr)
+
+            rdir = root / "ed_reports"
+            rdir.mkdir()
+            sha_m4 = hashlib.sha256(d_m4.read_bytes()).hexdigest()
+            (rdir / "05_figures.md").write_text(
+                f"---\nskill: ms-figures\ngenerated_at: \"2026-12-09T06:20:00Z\"\nmanuscript_files:\n  - ed_shorthand.md\n"
+                f"manuscript_sha256:\n  ed_shorthand.md: \"{sha_m4}\"\ntarget_venue: \"Nature\"\nself_review_status: PASSED\n"
+                f"recommendation_count: 1\n---\n\n### [FIG-01] Clarify ED Fig. 6\n- **Priority:** MEDIUM\n- **Category:** `legend_fix`\n"
+                f"- **Target:** `ed_shorthand.md :: ED Fig. 6`\n- **Status:** `proposed`\n- **Depends On:** `none`\n"
+                f"- **Potential Conflicts:** `none`\n- **Evidence & Rationale:** Ev.\n- **Action:** Fix.\n- **Self-Review Check:** `VERIFIED` — ok.\n\n"
+                f"## Self-Review Audit Log\n- Checked 1.\n",
+                encoding="utf-8",
+            )
+            (rdir / "08_consistency_audit.md").write_text(
+                f"---\nskill: ms-consistency\ngenerated_at: \"2026-12-09T06:20:00Z\"\nmanuscript_files:\n  - ed_shorthand.md\n"
+                f"manuscript_sha256:\n  ed_shorthand.md: \"{sha_m4}\"\ntarget_venue: \"Nature\"\nself_review_status: PASSED\n"
+                f"recommendation_count: 1\n---\n\n### [CON-01] Check Extended Data Fig. 6\n- **Priority:** HIGH\n- **Category:** `legend_fix`\n"
+                f"- **Target:** `ed_shorthand.md :: Extended Data Fig. 6`\n- **Status:** `proposed`\n- **Depends On:** `none`\n"
+                f"- **Potential Conflicts:** `none`\n- **Evidence & Rationale:** Ev.\n- **Action:** Fix.\n- **Self-Review Check:** `VERIFIED` — ok.\n\n"
+                f"## Self-Review Audit Log\n- Checked 1.\n",
+                encoding="utf-8",
+            )
+            cp_inv = run_cli("inventory", "--reports-dir", str(rdir), "--strict", "--json")
+            self.assertEqual(cp_inv.returncode, 0, cp_inv.stdout + cp_inv.stderr)
+            inv_j = json.loads(cp_inv.stdout)
+            self.assertTrue(any(c["target_key"] == "extended data fig 6" for c in inv_j["conflicts"]), inv_j["conflicts"])
+
+    def test_v096_c2_m5_m3_m4_m5_snapshot_restore_parse_report_compare_runs_yaml_refs_and_docs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            draft.write_text("# T\n\n## Results\nCite [2] then [1].\n", encoding="utf-8")
+            sha = hashlib.sha256(draft.read_bytes()).hexdigest()
+
+            # C2 + m4a: snapshot rejects empty --out / --files, refuses non-empty non-snapshot dir even with --overwrite, and catches invalid paths cleanly
+            self.assertEqual(run_cli("snapshot", "--files", str(draft), "--out", "").returncode, 1)
+            self.assertEqual(run_cli("snapshot", "--files", str(draft), "--out", "   ").returncode, 1)
+            self.assertEqual(run_cli("snapshot", "--files", "", "--out", str(root / "bk_empty")).returncode, 1)
+            self.assertEqual(run_cli("restore", "--backup", "").returncode, 1)
+
+            user_dir = root / "user_project"
+            precious_dir = user_dir / "files"
+            precious_dir.mkdir(parents=True)
+            precious = precious_dir / "precious.csv"
+            precious.write_text("a,b\n1,2\n", encoding="utf-8")
+            if os.name != "nt":
+                os.chmod(user_dir, 0o755)
+            cp_ov = run_cli("snapshot", "--files", str(draft), "--out", str(user_dir), "--overwrite")
+            self.assertEqual(cp_ov.returncode, 1)
+            self.assertIn("without manifest.json", cp_ov.stderr)
+            self.assertTrue(precious.is_file(), "snapshot --overwrite MUST NEVER delete files/ in a non-snapshot directory!")
+            if os.name != "nt":
+                self.assertEqual(user_dir.stat().st_mode & 0o777, 0o755, "snapshot MUST NOT chmod a rejected user directory!")
+
+            reg_parent = root / "regular_file"
+            reg_parent.write_text("not a dir\n", encoding="utf-8")
+            cp_bad_sub = run_cli("snapshot", "--files", str(draft), "--out", str(reg_parent / "sub"))
+            self.assertEqual(cp_bad_sub.returncode, 1)
+            self.assertNotIn("Traceback", cp_bad_sub.stderr)
+
+            # m4b: compare-runs catches symlink loops cleanly with zero Traceback
+            if os.name != "nt":
+                la = root / "cmp_loop_a"
+                lb = root / "cmp_loop_b"
+                la.symlink_to(lb)
+                lb.symlink_to(la)
+                cp_lp1 = run_cli("compare-runs", "--run", str(la))
+                self.assertEqual(cp_lp1.returncode, 1)
+                self.assertNotIn("Traceback", cp_lp1.stderr)
+                cp_lp2 = run_cli("compare-runs", "--reports-root", str(la))
+                self.assertEqual(cp_lp2.returncode, 1)
+                self.assertNotIn("Traceback", cp_lp2.stderr)
+
+            # M5: parse_report strips inline HTML comments on card fields AND fails closed on unclosed HTML comments!
+            rep_ok = root / "04_analysis_audit.md"
+            rep_ok.write_text(
+                f"---\nskill: ms-scrutinize\ngenerated_at: \"2026-12-09T06:25:00Z\"\nmanuscript_files:\n  - draft.md\n"
+                f"manuscript_sha256:\n  draft.md: \"{sha}\"\ntarget_venue: \"Nature\"\nself_review_status: PASSED\n"
+                f"recommendation_count: 1\n---\n\n### [SCR-01] Inline comment card <!-- ok -->\n"
+                f"- **Priority:** HIGH <!-- triaged -->\n- **Category:** `statistical_flaw`\n"
+                f"- **Target:** `draft.md :: Results`\n- **Status:** `proposed` <!-- human: review -->\n"
+                f"- **Depends On:** `none`\n- **Potential Conflicts:** `none`\n"
+                f"- **Evidence & Rationale:** Ev.\n- **Action:** Fix.\n- **Self-Review Check:** `VERIFIED` — ok.\n\n"
+                f"## Self-Review Audit Log\n- Checked 1.\n",
+                encoding="utf-8",
+            )
+            cp_rok = run_cli("validate", str(rep_ok), "--json")
+            self.assertEqual(cp_rok.returncode, 0, cp_rok.stdout + cp_rok.stderr)
+            self.assertEqual(len(json.loads(cp_rok.stdout)["cards"]), 1)
+
+            rep_unc = root / "04_unclosed_audit.md"
+            rep_unc.write_text(
+                f"---\nskill: ms-scrutinize\ngenerated_at: \"2026-12-09T06:25:00Z\"\nmanuscript_files:\n  - draft.md\n"
+                f"manuscript_sha256:\n  draft.md: \"{sha}\"\ntarget_venue: \"Nature\"\nself_review_status: PASSED\n"
+                f"recommendation_count: 0\n---\n\n<!-- forgot to close\n### [SCR-01] Swallowed card\n\n## Self-Review Audit Log\n- Checked 0.\n",
+                encoding="utf-8",
+            )
+            cp_runc = run_cli("validate", str(rep_unc), "--json")
+            self.assertEqual(cp_runc.returncode, 1)
+            self.assertTrue(any("Unclosed HTML comment" in e for e in json.loads(cp_runc.stdout)["errors"]))
+
+            # m3: external REFERENCES.md with YAML frontmatter containing a numbered line in a block scalar
+            refs_yaml = root / "REFERENCES.md"
+            refs_yaml.write_text(
+                "---\ntitle: Bibliography\nnotes: |\n  1. Not a reference entry.\n---\n\n1. First Reference.\n2. Second Reference.\n",
+                encoding="utf-8",
+            )
+            cp_ry = run_cli("renumber", "--draft", str(draft), "--refs", str(refs_yaml), "--citations")
+            self.assertEqual(cp_ry.returncode, 0, cp_ry.stderr)
+            ry_out = refs_yaml.read_text(encoding="utf-8")
+            self.assertIn("  1. Not a reference entry.", ry_out)
+            self.assertLess(ry_out.index("1. Second Reference."), ry_out.index("2. First Reference."))
+
+            # m5: ms-structure Step 1 lists COVER_LETTER.md
+            ms_str = (PLUGIN_ROOT / "skills" / "ms-structure" / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("COVER_LETTER.md", ms_str)
+
+    def test_v096_real_world_multi_journal_fixture_smoke(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            supp = root / "SUPPLEMENTARY.md"
+            refs = root / "REFERENCES.md"
+            draft.write_text(
+                """---
+title: "Multi-Journal Smoke Fixture"
+---
+
+# Abstract
+Ten simple words inside the abstract of this benchmark paper.
+
+## Results
+We analysed phage specificity across cohorts (**Fig. 1–2**; ED Fig. 1; ED Table 1; Supplemental Figure S1; S1 and S2 Figs) [2] and compared baselines [1].
+
+## Discussion
+Five words in the discussion.
+
+## Methods
+"""
+                + ("methodword " * 30)
+                + """
+
+## Figure Legends
+
+### Fig. 1 | Main architecture
+
+Overview of the model architecture across twenty simple legend words right here.
+
+**a–b**, Training and validation curves.
+
+**Fig. 2 – 100 phage genomes evaluated.** Distribution of host range across clades.
+
+## Extended Data
+
+### Extended Data Fig. 1 | Cohort sensitivity
+
+Sensitivity analysis across held-out bacterial lineages.
+
+**Extended Data Table 1 | Benchmark summary.** Metrics per dataset.
+""",
+                encoding="utf-8",
+            )
+            supp.write_text(
+                """# Supplementary Information
+
+**Supplemental Figure S1 | Calibration.** Calibration curve (see also ED Fig. 1 and [1]).
+
+**S2 Fig | Ablation.** Ablation summary.
+
+## Supplementary References   
+
+1. Tumor characterization study. Nature (2025).
+""",
+                encoding="utf-8",
+            )
+            refs.write_text("1. Alpha et al. (2024).\n2. Beta et al. (2025).\n", encoding="utf-8")
+
+            cp_pf = run_cli(
+                "preflight",
+                "--draft", str(draft),
+                "--supp", str(supp),
+                "--refs", str(refs),
+                "--spelling", "uk",
+                "--max-abstract-words", "20",
+                "--max-main-words", "50",
+                "--max-legend-words", "50",
+                "--max-ed-legend-words", "50",
+                "--json",
+            )
+            self.assertEqual(cp_pf.returncode, 0, cp_pf.stdout + cp_pf.stderr)
+            pj = json.loads(cp_pf.stdout)
+            self.assertTrue(pj["HARD_INVARIANTS"]["passed"], pj["HARD_INVARIANTS"]["blockers"])
+            self.assertEqual(len(pj["word_counts"]["legends"]), 2)
+            self.assertEqual(len(pj["word_counts"]["ed_legends"]), 1)
+
+            cp_rn = run_cli(
+                "renumber", "--draft", str(draft), "--supp", str(supp), "--refs", str(refs), "--citations", "--dry-run", "--json"
+            )
+            self.assertEqual(cp_rn.returncode, 0, cp_rn.stdout + cp_rn.stderr)
+            rj = json.loads(cp_rn.stdout)
+            self.assertEqual(rj["citations"]["mapping"], {"2": 1, "1": 2})
+            self.assertIn("SUPPLEMENTARY.md", rj["citations"]["skipped_independent_bib_supplements"])
+
+            rdir = root / "manuscript_reports" / "2026-12-09_063000_antigravity_gemini"
+            rdir.mkdir(parents=True)
+            rep = rdir / "04_analysis_audit.md"
+            rep.write_text(
+                f"---\nskill: ms-scrutinize\ngenerated_at: \"2026-12-09T06:30:00Z\"\nmanuscript_files:\n  - draft.md\n  - SUPPLEMENTARY.md\n"
+                f"manuscript_sha256:\n  draft.md: \"{hashlib.sha256(draft.read_bytes()).hexdigest()}\"\n"
+                f"  SUPPLEMENTARY.md: \"{hashlib.sha256(supp.read_bytes()).hexdigest()}\"\n"
+                f"target_venue: \"Nature\"\nself_review_status: PASSED\nrecommendation_count: 1\n---\n\n"
+                f"### [SCR-01] Verify ED Fig. 1 stratification\n- **Priority:** HIGH <!-- review -->\n- **Category:** `verification_experiment`\n"
+                f"- **Target:** `draft.md :: ED Fig. 1`\n- **Status:** `proposed` <!-- open -->\n- **Depends On:** `none`\n"
+                f"- **Potential Conflicts:** `none`\n- **Evidence & Rationale:** Ev.\n- **Action:** Run check.\n"
+                f"- **Self-Review Check:** `VERIFIED` — ok.\n\n## Self-Review Audit Log\n- Checked 1.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(run_cli("validate", str(rep)).returncode, 0)
+            self.assertEqual(
+                run_cli("inventory", "--reports-dir", str(rdir), "--manuscript", str(draft), "--manuscript", str(supp), "--strict").returncode,
+                0,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

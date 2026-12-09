@@ -177,13 +177,14 @@ DISPLAY_LABELS = {
 }
 
 _SUPP_PFX = r"(?:Supplementary|Supplemental|Supporting)"
+_ED_PFX = r"(?:Extended Data|(?-i:ED))"
 
-# Order matters: more specific prefixes (Extended Data / Supplementary|Supplemental|Supporting / S-prefix) precede generic Fig./Table
+# Order matters: more specific prefixes (Extended Data|ED / Supplementary|Supplemental|Supporting / S-prefix) precede generic Fig./Table
 CITE_DISPLAY_PATTERNS: list[tuple[str, str]] = [
-    (rf"\bExtended Data Fig(?:ure)?s\.?\s+{_plural_list(_fig_nonrange(''), _fig_range(''), _MAIN_FIG_ATOM)}", "ed_fig"),
-    (rf"\bExtended Data Fig(?:ure)?\.?\s+({_MAIN_FIG_ATOM})", "ed_fig"),
-    (rf"\bExtended Data Tables\s+{_plural_list(_num_nonrange(''), _num_range(''), _MAIN_NUM_ATOM)}", "ed_table"),
-    (rf"\bExtended Data Table\s+({_MAIN_NUM_ATOM})", "ed_table"),
+    (rf"\b{_ED_PFX} Fig(?:ure)?s\.?\s+{_plural_list(_fig_nonrange(''), _fig_range(''), _MAIN_FIG_ATOM)}", "ed_fig"),
+    (rf"\b{_ED_PFX} Fig(?:ure)?\.?\s+({_MAIN_FIG_ATOM})", "ed_fig"),
+    (rf"\b{_ED_PFX} Tables\s+{_plural_list(_num_nonrange(''), _num_range(''), _MAIN_NUM_ATOM)}", "ed_table"),
+    (rf"\b{_ED_PFX} Table\s+({_MAIN_NUM_ATOM})", "ed_table"),
     (rf"\b{_SUPP_PFX} Fig(?:ure)?s\.?\s+{_plural_list(_fig_nonrange('[sS]?'), _fig_range('[sS]?'), _SUPP_FIG_ATOM)}", "supp_fig"),
     (rf"\b{_SUPP_PFX} Fig(?:ure)?\.?\s+({_SUPP_FIG_ATOM})", "supp_fig"),
     (rf"\bFig(?:ure)?s\.?\s+{_plural_list(_fig_nonrange('[sS]'), _fig_range('[sS]'), _SUPP_FIG_ATOM)}", "supp_fig"),
@@ -208,17 +209,29 @@ CITE_DISPLAY_PATTERNS: list[tuple[str, str]] = [
     (rf"\bTable\s+({_MAIN_NUM_ATOM})", "table"),
 ]
 
+_BOLD_DEF_TAIL = rf"(?:{CAPTION_SEP}|\*\*\s*$)"
+
 DEF_ANCHOR_PATTERNS: list[tuple[str, str]] = [
-    (r"(?:^#+\s*|^\*\*|!\[)Extended Data Fig(?:ure)?\.?\s*(\d+)\b", "ed_fig"),
-    (rf"(?:^#+\s*|^\*\*|!\[)(?:{_SUPP_PFX} Fig(?:ure)?\.?\s*[sS]?|Fig(?:ure)?\.?\s*[sS])(\d+)\b", "supp_fig"),
-    (r"(?:^#+\s*|^\*\*|!\[)[sS](\d+)\s+Fig\b", "supp_fig"),
-    (r"(?:^#+\s*|^\*\*|!\[)Fig(?:ure)?\.?\s*(\d+)\b", "fig"),
-    (r"(?:^#+\s*|^\*\*)Extended Data Table\s*(\d+)\b", "ed_table"),
-    (rf"(?:^#+\s*|^\*\*)(?:{_SUPP_PFX} Table\s*[sS]?|Table\s*[sS])(\d+)\b", "supp_table"),
-    (r"(?:^#+\s*|^\*\*)[sS](\d+)\s+Table\b", "supp_table"),
-    (r"(?:^#+\s*|^\*\*)Table\s*(\d+)\b", "table"),
-    (rf"(?:^#+\s*|^\*\*)(?:{_SUPP_PFX} Note\s*[sS]?|Note\s*[sS])(\d+)\b", "supp_note"),
-    (r"(?:^#+\s*|^\*\*)[sS](\d+)\s+Text\b", "supp_note"),
+    (rf"(?:^#+\s*|!\[){_ED_PFX} Fig(?:ure)?\.?\s*(\d+)\b", "ed_fig"),
+    (rf"^\*\*{_ED_PFX} Fig(?:ure)?\.?\s*(\d+){_BOLD_DEF_TAIL}", "ed_fig"),
+    (rf"(?:^#+\s*|!\[)(?:{_SUPP_PFX} Fig(?:ure)?\.?\s*[sS]?|Fig(?:ure)?\.?\s*[sS])(\d+)\b", "supp_fig"),
+    (rf"^\*\*(?:{_SUPP_PFX} Fig(?:ure)?\.?\s*[sS]?|Fig(?:ure)?\.?\s*[sS])(\d+){_BOLD_DEF_TAIL}", "supp_fig"),
+    (r"(?:^#+\s*|!\[)[sS](\d+)\s+Fig\b", "supp_fig"),
+    (rf"^\*\*[sS](\d+)\s+Fig{_BOLD_DEF_TAIL}", "supp_fig"),
+    (r"(?:^#+\s*|!\[)Fig(?:ure)?\.?\s*(\d+)\b", "fig"),
+    (rf"^\*\*Fig(?:ure)?\.?\s*(\d+){_BOLD_DEF_TAIL}", "fig"),
+    (rf"^#+\s*{_ED_PFX} Table\s*(\d+)\b", "ed_table"),
+    (rf"^\*\*{_ED_PFX} Table\s*(\d+){_BOLD_DEF_TAIL}", "ed_table"),
+    (rf"^#+\s*(?:{_SUPP_PFX} Table\s*[sS]?|Table\s*[sS])(\d+)\b", "supp_table"),
+    (rf"^\*\*(?:{_SUPP_PFX} Table\s*[sS]?|Table\s*[sS])(\d+){_BOLD_DEF_TAIL}", "supp_table"),
+    (r"^#+\s*[sS](\d+)\s+Table\b", "supp_table"),
+    (rf"^\*\*[sS](\d+)\s+Table{_BOLD_DEF_TAIL}", "supp_table"),
+    (r"^#+\s*Table\s*(\d+)\b", "table"),
+    (rf"^\*\*Table\s*(\d+){_BOLD_DEF_TAIL}", "table"),
+    (rf"^#+\s*(?:{_SUPP_PFX} Note\s*[sS]?|Note\s*[sS])(\d+)\b", "supp_note"),
+    (rf"^\*\*(?:{_SUPP_PFX} Note\s*[sS]?|Note\s*[sS])(\d+){_BOLD_DEF_TAIL}", "supp_note"),
+    (r"^#+\s*[sS](\d+)\s+Text\b", "supp_note"),
+    (rf"^\*\*[sS](\d+)\s+Text{_BOLD_DEF_TAIL}", "supp_note"),
 ]
 
 
@@ -359,7 +372,7 @@ def _split_sections(scanned: list[MdLine]) -> list[dict[str, Any]]:
 
 
 def _classify_section(heading: str) -> str:
-    h = heading.lower().strip()
+    h = re.sub(r"\s+#+$", "", heading.lower().strip())
     if h == "__preamble__":
         return "preamble"
     h_clean = re.sub(r"^\d+[.)]\s+", "", h)
@@ -448,7 +461,13 @@ def _extract_legends(
             continue
         s = ln.clean_text.strip()
         m_main = re.match(rf"^\*\*(Fig\.?\s*\d+|Figure\s*\d+){CAPTION_SEP}", s, re.IGNORECASE)
-        m_ed = re.match(rf"^\*\*(Extended Data Fig(?:ure)?\.?\s*\d+){CAPTION_SEP}", s, re.IGNORECASE)
+        m_ed = re.match(rf"^\*\*({_ED_PFX} Fig(?:ure)?\.?\s*\d+){CAPTION_SEP}", s, re.IGNORECASE)
+        m_h_main = None if (m_main or m_ed) else re.match(
+            r"^#{2,4}\s+(Fig\.?\s*\d+|Figure\s*\d+)(?:\s*(?:\||\.|:|—|[–-]\s+)|\s*$)", s, re.IGNORECASE
+        )
+        m_h_ed = None if (m_main or m_ed or m_h_main) else re.match(
+            rf"^#{{2,4}}\s+({_ED_PFX} Fig(?:ure)?\.?\s*\d+)(?:\s*(?:\||\.|:|—|[–-]\s+)|\s*$)", s, re.IGNORECASE
+        )
         if m_main or m_ed:
             is_ed = bool(m_ed)
             label = (m_ed or m_main).group(1)  # type: ignore[union-attr]
@@ -461,11 +480,42 @@ def _extract_legends(
                         j += 1
                         continue
                     break
-                if nxt.startswith(("#", "![", "<!--")) or CAPTION_START_RE.match(nxt):
+                if nxt.startswith(("#", "![", "<!--", "|")) or re.fullmatch(r"[-*_]{3,}", nxt) or CAPTION_START_RE.match(nxt):
                     break
                 para.append(nxt)
                 j += 1
             entry = {"label": label, "words": _count_words(" ".join(para)), "line": ln.lineno, "source": "caption", "text": " ".join(para)}
+            (ed_legends if is_ed else main_legends).append(entry)
+            i = j
+            continue
+        if m_h_main or m_h_ed:
+            is_ed = bool(m_h_ed)
+            label = (m_h_ed or m_h_main).group(1)  # type: ignore[union-attr]
+            j = i + 1
+            while j < len(non_fenced) and non_fenced[j].lineno not in ph_lines and not non_fenced[j].clean_text.strip():
+                j += 1
+            # If the heading immediately precedes a placeholder, image, or bold caption, let that block own the legend entry
+            if j < len(non_fenced):
+                if non_fenced[j].lineno in ph_lines:
+                    i += 1
+                    continue
+                first_nxt = non_fenced[j].clean_text.strip()
+                if first_nxt.startswith("![") or CAPTION_START_RE.match(first_nxt):
+                    i += 1
+                    continue
+            para = [re.sub(r"^#{2,4}\s+", "", s)]
+            while j < len(non_fenced) and non_fenced[j].lineno not in ph_lines:
+                nxt = non_fenced[j].clean_text.strip()
+                if not nxt:
+                    if j + 1 < len(non_fenced) and PANEL_CONT_RE.match(non_fenced[j + 1].clean_text.strip()):
+                        j += 1
+                        continue
+                    break
+                if nxt.startswith(("#", "![", "<!--", "|")) or re.fullmatch(r"[-*_]{3,}", nxt) or CAPTION_START_RE.match(nxt):
+                    break
+                para.append(nxt)
+                j += 1
+            entry = {"label": label, "words": _count_words(" ".join(para)), "line": ln.lineno, "source": "heading", "text": " ".join(para)}
             (ed_legends if is_ed else main_legends).append(entry)
             i = j
             continue
@@ -478,7 +528,7 @@ def _extract_legends(
         entry = {"label": ph["label"], "words": _count_words(combined), "line": ph["start_line"], "source": "placeholder", "text": combined}
         if re.match(r"^(?:Fig\.?|Figure)\s*\d+\b", ph["label"], re.IGNORECASE):
             main_legends.append(entry)
-        elif re.match(r"^Extended Data Fig(?:ure)?\.?\s*\d+\b", ph["label"], re.IGNORECASE):
+        elif re.match(rf"^{_ED_PFX} Fig(?:ure)?\.?\s*\d+\b", ph["label"], re.IGNORECASE):
             ed_legends.append(entry)
     return main_legends, ed_legends
 
@@ -655,7 +705,7 @@ def _collect_cited_anchors(
         s = ln.clean_text.strip()
         if s.startswith(("#", "![")):
             continue
-        work = CAPTION_START_RE.sub("", ln.clean_text)
+        work = CAPTION_START_RE.sub("", s)
         masked, _ = mask_spans(work, defined_link_refs=link_refs)
 
         # Find non-overlapping matches across all families sorted by left-to-right offset
@@ -1709,7 +1759,7 @@ def _parse_ref_entries(refs_text: str) -> tuple[str, dict[int, tuple[str, str]],
     seen_first_entry = False
     last_entry_idx = -1
     for i, l in enumerate(all_lines):
-        if i < len(scanned_refs) and scanned_refs[i].in_comment:
+        if i < len(scanned_refs) and (scanned_refs[i].in_comment or scanned_refs[i].in_frontmatter or scanned_refs[i].in_fence):
             continue
         clean_i = scanned_refs[i].clean_text if i < len(scanned_refs) else l
         if seen_first_entry and hr_re.match(clean_i):
@@ -1719,6 +1769,9 @@ def _parse_ref_entries(refs_text: str) -> tuple[str, dict[int, tuple[str, str]],
             last_entry_idx = i
 
     for idx, ln in enumerate(all_lines):
+        if idx < len(scanned_refs) and scanned_refs[idx].in_frontmatter:
+            header_lines.append(ln)
+            continue
         clean_ln = scanned_refs[idx].clean_text if idx < len(scanned_refs) else ln
         is_full_cmt = idx < len(scanned_refs) and scanned_refs[idx].in_comment
         has_cmt_here = is_full_cmt or (clean_ln != ln)
