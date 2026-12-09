@@ -115,6 +115,13 @@ class TestPluginPackaging(unittest.TestCase):
         self.assertIn("PYTHONDONTWRITEBYTECODE=1", tool)
         self.assertIn("tool_git_head", tool)
         self.assertIn("tool_git_head", syn)
+        # v0.4.0 modular architecture & read-only display-item verification guards
+        scripts_dir = PLUGIN_ROOT / "shared" / "scripts"
+        for mod in ("report_tools.py", "ms_core.py", "ms_reports.py", "ms_manuscript.py"):
+            self.assertTrue((scripts_dir / mod).is_file(), f"Missing modular script {mod}")
+        self.assertIn("sequential_order_issues", syn)
+        self.assertNotIn("--figures", syn)
+        self.assertNotIn("--supp-notes", syn)
 
 
 class TestHashValidateAndInventory(unittest.TestCase):
@@ -591,7 +598,7 @@ Side metric was 61.7% ({{side_auc}}).
             self.assertEqual(res["template_placeholder_diff"]["dropped"], {})
             self.assertIn("{{side_auc}}", res["template_placeholder_diff"]["moved_to_shelved"])
 
-    def test_renumber_external_refs_transactional_and_supp_reordering(self) -> None:
+    def test_renumber_citations_external_refs_dry_run_and_transactional(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             draft = root / "draft.md"
@@ -603,7 +610,7 @@ Side metric was 61.7% ({{side_auc}}).
 
 ## Results
 
-First cite [3], code `arr[1]`, interval CI [1, 3], then [1, 3] (Supplementary Notes 2 and 1).
+First cite [3], code `arr[1]`, interval CI [1, 3], then [1, 3] (Supplementary Notes 1 and 2).
 
 ## References
 
@@ -639,14 +646,31 @@ Original note 2 citing [3].
                 "--supp",
                 str(bad_supp),
                 "--citations",
-                "--supp-notes",
             )
             self.assertEqual(cp_fail.returncode, 1)
             self.assertEqual(draft.read_text(encoding="utf-8"), draft_orig)
             self.assertEqual(refs.read_text(encoding="utf-8"), refs_orig)
             self.assertEqual(supp.read_text(encoding="utf-8"), supp_orig)
 
-            # Now succeed cleanly without bad_supp
+            # Dry-run previews mapping without modifying any file
+            cp_dry = run_cli(
+                "renumber",
+                "--draft",
+                str(draft),
+                "--refs",
+                str(refs),
+                "--supp",
+                str(supp),
+                "--citations",
+                "--dry-run",
+                "--json",
+            )
+            self.assertEqual(cp_dry.returncode, 0, cp_dry.stdout + cp_dry.stderr)
+            self.assertEqual(json.loads(cp_dry.stdout)["citations"]["mapping"], {"3": 1, "1": 2, "2": 3})
+            self.assertEqual(draft.read_text(encoding="utf-8"), draft_orig)
+            self.assertEqual(refs.read_text(encoding="utf-8"), refs_orig)
+
+            # Now apply cleanly without bad_supp
             cp_ok = run_cli(
                 "renumber",
                 "--draft",
@@ -656,65 +680,100 @@ Original note 2 citing [3].
                 "--supp",
                 str(supp),
                 "--citations",
-                "--supp-notes",
                 "--json",
             )
             self.assertEqual(cp_ok.returncode, 0, cp_ok.stdout + cp_ok.stderr)
             new_draft = draft.read_text(encoding="utf-8")
-            # C1: ## Online Methods MUST be preserved!
+            # ## Online Methods preserved and remapped
             self.assertIn("## Online Methods", new_draft)
-            self.assertIn("Methods cite [3] and use Supplementary Note 1.", new_draft)
-            # C5: Inline code and CI interval untouched!
+            self.assertIn("Methods cite [3] and use Supplementary Note 2.", new_draft)
+            # Inline code and CI interval untouched!
             self.assertIn("code `arr[1]`, interval CI [1, 3], then [1, 2]", new_draft)
-            # C10: Plural Supplementary Notes remapped AND physical sections reordered in SUPPLEMENTARY.md!
-            self.assertIn("(Supplementary Notes 1 and 2)", new_draft)
+            # Shared-bib Supplement updated cleanly without touching note headings
             new_supp = supp.read_text(encoding="utf-8")
-            pos_n1 = new_supp.index("## Supplementary Note 1")
-            pos_n2 = new_supp.index("## Supplementary Note 2")
-            self.assertLess(pos_n1, pos_n2)
-            self.assertIn("Original note 2 citing [1].", new_supp[pos_n1:pos_n2])
-            self.assertIn("Original note 1 citing [2].", new_supp[pos_n2:])
+            self.assertIn("Original note 1 citing [2].", new_supp)
+            self.assertIn("Original note 2 citing [1].", new_supp)
 
-    def test_renumber_figures_and_tables(self) -> None:
+    def test_preflight_read_only_sequential_order_and_spelling_auto_advisory(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             draft = root / "draft.md"
             supp = root / "SUPPLEMENTARY.md"
-            draft.write_text(
-                """# Study
+            draft_txt = """# Study
 
 ## Results
 
-First we show Fig. 2a and Table 2, followed by Fig. 1 and Table 1, plus Extended Data Fig. 2 then Extended Data Fig. 1 (Supplementary Table 2 before Supplementary Table 1).
+We analyse and normalize cohorts [2] before [1].
+Main: Fig. 3, then Figs. 1, 2, and 3; Table 2 before Table 1; Extended Data Fig. 2 then Extended Data Fig. 1.
+Science SI: Figs. S2–S4 then Fig. S1; Tables S2–S4 then Table S1; Notes S2–S4 before Note S1.
 
-**Fig. 1 | Old first.**
-<!-- FIGURE-PLACEHOLDER: Fig. 2 | status: pending-render -->
-**Fig. 2 | Old second.**
-<!-- /FIGURE-PLACEHOLDER -->
+**Fig. 1 | F1.**
+**Fig. 2 | F2.**
+**Fig. 3 | F3.**
+**Extended Data Fig. 1 | ED1.**
+**Extended Data Fig. 2 | ED2.**
+**Table 1 | T1.**
+**Table 2 | T2.**
 
-**Extended Data Fig. 1 | Old ED 1.**
-**Extended Data Fig. 2 | Old ED 2.**
-**Table 1 | Old Table 1.**
-**Table 2 | Old Table 2.**
-""",
-                encoding="utf-8",
-            )
-            supp.write_text(
-                """**Supplementary Table 1 | Old ST1.**
-**Supplementary Table 2 | Old ST2.**
-""",
-                encoding="utf-8",
-            )
-            cp = run_cli("renumber", "--draft", str(draft), "--supp", str(supp), "--figures", "--tables", "--json")
+## References
+
+1. First Ref (2024).
+2. Second Ref (2025).
+"""
+            supp_txt = """**Fig. S1 | A.**
+**Fig. S2 | B.**
+**Fig. S3 | C.**
+**Fig. S4 | D.**
+**Table S1 | TA.**
+**Table S2 | TB.**
+**Table S3 | TC.**
+**Table S4 | TD.**
+## Note S1
+N1.
+## Note S2
+N2.
+## Note S3
+N3.
+## Note S4
+N4.
+"""
+            draft.write_text(draft_txt, encoding="utf-8")
+            supp.write_text(supp_txt, encoding="utf-8")
+
+            # Read-only preflight in auto spelling mode: ZERO hard blockers, advisory warnings for order + mixed spelling!
+            cp = run_cli("preflight", "--draft", str(draft), "--supp", str(supp), "--json")
             self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
             res = json.loads(cp.stdout)
-            self.assertEqual(res["figures"]["fig"], {"2": 1, "1": 2})
-            self.assertEqual(res["figures"]["ed_fig"], {"2": 1, "1": 2})
-            self.assertEqual(res["tables"]["table"], {"2": 1, "1": 2})
-            self.assertEqual(res["tables"]["supp_table"], {"2": 1, "1": 2})
-            nd = draft.read_text(encoding="utf-8")
-            self.assertIn("First we show Fig. 1a and Table 1, followed by Fig. 2 and Table 2", nd)
-            self.assertIn("<!-- FIGURE-PLACEHOLDER: Fig. 1 | status: pending-render -->", nd)
+            self.assertTrue(res["HARD_INVARIANTS"]["passed"], res["HARD_INVARIANTS"]["blockers"])
+            by_fam = {x["family"]: x for x in res["HARD_INVARIANTS"]["sequential_order_issues"]}
+            self.assertEqual(by_fam["fig"]["suggested_remap"], {"3": 1, "1": 2, "2": 3})
+            self.assertEqual(by_fam["ed_fig"]["suggested_remap"], {"2": 1, "1": 2})
+            self.assertEqual(by_fam["table"]["suggested_remap"], {"2": 1, "1": 2})
+            self.assertEqual(by_fam["supp_fig"]["suggested_remap"], {"2": 1, "3": 2, "4": 3, "1": 4})
+            self.assertEqual(by_fam["supp_table"]["suggested_remap"], {"2": 1, "3": 2, "4": 3, "1": 4})
+            self.assertEqual(by_fam["supp_note"]["suggested_remap"], {"2": 1, "3": 2, "4": 3, "1": 4})
+            self.assertEqual(by_fam["citations"]["observed_order"], [2, 1])
+            self.assertTrue(any("Mixed UK/US spelling" in w for w in res["HARD_INVARIANTS"]["warnings"]))
+            # Strictly read-only: files completely untouched
+            self.assertEqual(draft.read_text(encoding="utf-8"), draft_txt)
+            self.assertEqual(supp.read_text(encoding="utf-8"), supp_txt)
+
+            # Explicitly locking --spelling uk turns mixed spelling into a hard blocker
+            cp_uk = run_cli("preflight", "--draft", str(draft), "--supp", str(supp), "--spelling", "uk", "--json")
+            self.assertEqual(cp_uk.returncode, 1)
+            self.assertIn("normalize", " ".join(json.loads(cp_uk.stdout)["HARD_INVARIANTS"]["blockers"]).lower())
+
+            # PLOS S<N> Fig / Table / Text sequential order detection
+            d_plos = root / "plos.md"
+            s_plos = root / "plos_si.md"
+            d_plos.write_text("# T\n\n## Results\nSee S2 Fig then S1 Fig, S2 Table then S1 Table, S2 Text then S1 Text.\n", encoding="utf-8")
+            s_plos.write_text("**S1 Fig | A.**\n**S2 Fig | B.**\n**S1 Table | TA.**\n**S2 Table | TB.**\n## S1 Text\nA.\n## S2 Text\nB.\n", encoding="utf-8")
+            cp_p = run_cli("preflight", "--draft", str(d_plos), "--supp", str(s_plos), "--json")
+            self.assertEqual(cp_p.returncode, 0, cp_p.stdout + cp_p.stderr)
+            pfam = {x["family"]: x for x in json.loads(cp_p.stdout)["HARD_INVARIANTS"]["sequential_order_issues"]}
+            self.assertEqual(pfam["supp_fig"]["suggested_remap"], {"2": 1, "1": 2})
+            self.assertEqual(pfam["supp_table"]["suggested_remap"], {"2": 1, "1": 2})
+            self.assertEqual(pfam["supp_note"]["suggested_remap"], {"2": 1, "1": 2})
 
     def test_archive_round_keep_file_empty_and_collision(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -820,7 +879,10 @@ Methods cite [2] with 95% CI [1, 4].
             self.assertEqual(cp_pre.returncode, 0, cp_pre.stdout + cp_pre.stderr)
             pre = json.loads(cp_pre.stdout)
             self.assertTrue(pre["HARD_INVARIANTS"]["passed"], pre["HARD_INVARIANTS"]["blockers"])
-            self.assertEqual(pre["HARD_INVARIANTS"]["warnings"], [], "No ref 1..10 should be misclassified as orphaned")
+            self.assertFalse(
+                any("Orphaned" in w for w in pre["HARD_INVARIANTS"]["warnings"]),
+                "No ref 1..10 should be misclassified as orphaned",
+            )
 
             cp_ren = run_cli("renumber", "--draft", str(draft), "--citations", "--json")
             self.assertEqual(cp_ren.returncode, 0, cp_ren.stdout + cp_ren.stderr)
@@ -829,115 +891,15 @@ Methods cite [2] with 95% CI [1, 4].
             self.assertIn("Keep 95% CI [2, 8] and `arr[0]` untouched.", nd)
             self.assertIn("### Online Methods\n\nMethods cite [10] with 95% CI [1, 4].", nd)
             self.assertIn("[src]: https://example.org/data", nd)
+            # After renumbering citations, preflight reports ZERO warnings
+            cp_after = run_cli("preflight", "--draft", str(draft), "--json")
+            self.assertEqual(cp_after.returncode, 0, cp_after.stdout + cp_after.stderr)
+            self.assertEqual(json.loads(cp_after.stdout)["HARD_INVARIANTS"]["warnings"], [])
 
             # Duplicate reference IDs must abort loudly
             dup = root / "dup.md"
             dup.write_text("# T\n\n## Results\nCite [1].\n\n## References\n\n1. A.\n1. B.\n", encoding="utf-8")
             self.assertEqual(run_cli("renumber", "--draft", str(dup), "--citations").returncode, 1)
-
-    def test_round2_renumber_no_double_remap_science_plos_oxford_and_reverse_range(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            draft = root / "draft.md"
-            supp = root / "SUPPLEMENTARY.md"
-            draft.write_text(
-                """# Study
-
-## Results
-
-Main: Fig. 3, then Figs. 1, 2, and 3, plus typo Figs. 3–1.
-Supp figs: Supplementary Fig. S3, Supplementary Fig. S1, and Supplementary Fig. S2.
-Supp tables: Supplementary Table S3, Supplementary Table S1, and Supplementary Table S2.
-Notes: Notes S2–S4 before Note S1.
-
-![Fig. 1 | First image](figures/fig1.png)
-![Fig. 2 | Second image](figures/fig2.png)
-![Fig. 3 | Third image](figures/fig3.png)
-""",
-                encoding="utf-8",
-            )
-            supp.write_text(
-                """### Supplementary Fig. S1
-### Supplementary Fig. S2
-### Supplementary Fig. S3
-**Supplementary Table S1 | T1.**
-**Supplementary Table S2 | T2.**
-**Supplementary Table S3 | T3.**
-## Note S1
-N1.
-## Note S2
-N2.
-## Note S3
-N3.
-## Note S4
-N4.
-""",
-                encoding="utf-8",
-            )
-            cp = run_cli("renumber", "--draft", str(draft), "--supp", str(supp), "--figures", "--tables", "--supp-notes", "--json")
-            self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
-            res = json.loads(cp.stdout)
-            self.assertEqual(res["figures"]["fig"], {"3": 1, "1": 2, "2": 3})
-            self.assertEqual(res["figures"]["supp_fig"], {"3": 1, "1": 2, "2": 3})
-            self.assertEqual(res["tables"]["supp_table"], {"3": 1, "1": 2, "2": 3})
-            nd = draft.read_text(encoding="utf-8")
-            # C4 Oxford comma + C5 reverse range safe
-            self.assertIn("Main: Fig. 1, then Figs. 2, 3, and 1, plus typo Figs. 3–1.", nd)
-            # C2 No double-remapping on Supplementary Fig. S<N> / Table S<N>
-            self.assertIn("Supplementary Fig. S1, Supplementary Fig. S2, and Supplementary Fig. S3.", nd)
-            self.assertIn("Supplementary Table S1, Supplementary Table S2, and Supplementary Table S3.", nd)
-            # M2 Notes S2–S4 preserves upper S
-            self.assertIn("Notes S1–S3 before Note S4.", nd)
-            # M2 Image alt-text renumbered while image filename path stays intact
-            self.assertIn("![Fig. 1 | Third image](figures/fig3.png)", nd)
-
-            # Science/Cell Fig. S2–S4 before Fig. S1 & Table S2–S4 before Table S1 order discovery & range remap
-            d2 = root / "science.md"
-            s2 = root / "science_si.md"
-            d2.write_text("# T\n\n## Results\nSee Figs. S2–S4 then Fig. S1, and Tables S2–S4 then Table S1.\n", encoding="utf-8")
-            s2.write_text(
-                "**Fig. S1 | A.**\n**Fig. S2 | B.**\n**Fig. S3 | C.**\n**Fig. S4 | D.**\n"
-                "**Table S1 | TA.**\n**Table S2 | TB.**\n**Table S3 | TC.**\n**Table S4 | TD.**\n",
-                encoding="utf-8",
-            )
-            cp2 = run_cli("renumber", "--draft", str(d2), "--supp", str(s2), "--figures", "--tables", "--json")
-            self.assertEqual(cp2.returncode, 0, cp2.stderr)
-            r2 = json.loads(cp2.stdout)
-            self.assertEqual(r2["figures"]["supp_fig"], {"2": 1, "3": 2, "4": 3, "1": 4})
-            self.assertEqual(r2["tables"]["supp_table"], {"2": 1, "3": 2, "4": 3, "1": 4})
-            self.assertIn("See Figs. S1–S3 then Fig. S4, and Tables S1–S3 then Table S4.", d2.read_text(encoding="utf-8"))
-
-    def test_round2_reorder_supp_notes_fence_safe_and_contiguity_guard(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            draft = root / "draft.md"
-            supp_code = root / "supp_code.md"
-            supp_inter = root / "supp_inter.md"
-            draft.write_text("# T\n\n## Results\nSee Supplementary Note 2 then Supplementary Note 1.\n", encoding="utf-8")
-
-            # C3a: Fenced code block containing ## comment inside last note MUST NOT split/corrupt!
-            supp_code.write_text(
-                "## Supplementary Note 1\nBody 1.\n\n## Supplementary Note 2\n```python\n## compute metrics\nx = 1\n```\nAfter.\n",
-                encoding="utf-8",
-            )
-            cp = run_cli("renumber", "--draft", str(draft), "--supp", str(supp_code), "--supp-notes")
-            self.assertEqual(cp.returncode, 0, cp.stderr)
-            sc = supp_code.read_text(encoding="utf-8")
-            self.assertIn("```python\n## compute metrics\nx = 1\n```\nAfter.", sc)
-            self.assertLess(sc.index("## Supplementary Note 1"), sc.index("## Supplementary Note 2"))
-
-            # C3b: Interleaved non-note section skips reordering safely with advisory
-            draft.write_text("# T\n\n## Results\nSee Supplementary Note 2 then Supplementary Note 1.\n", encoding="utf-8")
-            supp_inter.write_text(
-                "## Supplementary Note 1\nBody 1.\n\n## Supplementary Table 1\nTable.\n\n## Supplementary Note 2\nBody 2.\n",
-                encoding="utf-8",
-            )
-            cp2 = run_cli("renumber", "--draft", str(draft), "--supp", str(supp_inter), "--supp-notes", "--json")
-            self.assertEqual(cp2.returncode, 0, cp2.stderr)
-            self.assertTrue(any("Skipped physical reordering" in a for a in json.loads(cp2.stdout)["advisories"]))
-            si = supp_inter.read_text(encoding="utf-8")
-            self.assertLess(si.index("## Supplementary Note 2"), si.index("## Supplementary Table 1"))
-            self.assertLess(si.index("## Supplementary Table 1"), si.index("## Supplementary Note 1"))
 
     def test_round2_inventory_empty_field_tool_cut_parse_h3_and_hash_quoting(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1097,7 +1059,7 @@ $$
 L(\\theta) = \\frac{1}{\\sqrt{2\\pi\\sigma^2}}
 $$
 
-See Fig. 1a, b and supplementary Fig. 2. Compute cost was $5 per genome (max=$10).
+See Fig. 1a, b and supplementary Fig. 1. Compute cost was $5 per genome (max=$10).
 
 | Metric | Expr |
 |---|---|
@@ -1121,7 +1083,7 @@ Declarative section containing the word Summary stays in Main Body, not Abstract
 """,
                 encoding="utf-8",
             )
-            supp.write_text("### Supplementary Fig. 2\nDetails.\n", encoding="utf-8")
+            supp.write_text("### Supplementary Fig. 1\nDetails.\n", encoding="utf-8")
 
             cp = run_cli(
                 "preflight",

@@ -1,0 +1,405 @@
+#!/usr/bin/env python3
+"""ms_core.py — Shared I/O, single-pass Markdown scanner, span masking, and YAML frontmatter parser."""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+
+# ---------------------------------------------------------------------------
+# Basic I/O & hashing helpers
+# ---------------------------------------------------------------------------
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def read_text_utf8(path: Path) -> str:
+    return path.read_text(encoding="utf-8-sig")
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    tmp.write_text(text, encoding="utf-8", newline="\n")
+    os.replace(tmp, path)
+
+
+def emit(data: dict[str, Any], as_json: bool, lines: list[str]) -> None:
+    if as_json:
+        print(json.dumps(data, indent=2, sort_keys=False))
+    else:
+        print("\n".join(lines))
+
+
+def heading_level(line: str) -> int:
+    m = re.match(r"^(#{1,6})\s+", line)
+    return len(m.group(1)) if m else 0
+
+
+# ---------------------------------------------------------------------------
+# Single-pass CommonMark fence, display-math & References scanner
+# ---------------------------------------------------------------------------
+
+REF_HEADING_RE = re.compile(r"^(#{1,3})\s+(?:References|Bibliography)(?:\s*[:—-].*)?$", re.IGNORECASE)
+PLACEHOLDER_OPEN_RE = re.compile(
+    r"<!--\s*FIGURE-PLACEHOLDER:\s*([^|>]+?)(?:\|\s*status:\s*([^>]+?))?\s*-->",
+    re.IGNORECASE,
+)
+PLACEHOLDER_CLOSE_RE = re.compile(r"<!--\s*/FIGURE-PLACEHOLDER\s*-->", re.IGNORECASE)
+CAPTION_START_RE = re.compile(
+    r"^\*\*(?:(?:Extended Data\s+|Supplementary\s+)?(?:Fig(?:ure)?\.?|Table)\s*S?\d+|S\d+\s+(?:Fig|Table|Text))(?:\*\*)?\s*(?:\||\.|:)",
+    re.IGNORECASE,
+)
+PANEL_CONT_RE = re.compile(r"^\*\*[a-zA-Z][.,:]?\*\*")
+_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+
+
+@dataclasses.dataclass(frozen=True)
+class MdLine:
+    lineno: int
+    text: str
+    raw: str
+    in_fence: bool
+    in_math: bool
+    in_refs: bool
+    heading_level: int
+
+
+def scan_markdown(text: str) -> tuple[list[MdLine], bool]:
+    """Scan Markdown once, tracking CommonMark code fences, $$ display math, and References blocks.
+
+    Returns (lines, unclosed_fence).
+    """
+    out: list[MdLine] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    in_math = False
+    in_refs = False
+    ref_level = 0
+
+    for lineno, raw in enumerate(text.splitlines(keepends=True), start=1):
+        line = raw.rstrip("\r\n")
+        mf = _FENCE_RE.match(line)
+        if mf:
+            tok, rest = mf.group(1), mf.group(2)
+            ch = tok[0]
+            if not in_fence and not in_math:
+                if not (ch == "`" and "`" in rest):
+                    in_fence, fence_char, fence_len = True, ch, len(tok)
+                    out.append(MdLine(lineno, line, raw, True, False, in_refs, 0))
+                    continue
+            elif in_fence and ch == fence_char and len(tok) >= fence_len and not rest.strip():
+                in_fence, fence_char, fence_len = False, "", 0
+                out.append(MdLine(lineno, line, raw, True, False, in_refs, 0))
+                continue
+
+        if in_fence:
+            out.append(MdLine(lineno, line, raw, True, False, in_refs, 0))
+            continue
+
+        if re.match(r"^\s*\$\$\s*$", line):
+            in_math = not in_math
+            out.append(MdLine(lineno, line, raw, False, True, in_refs, 0))
+            continue
+
+        if in_math:
+            out.append(MdLine(lineno, line, raw, False, True, in_refs, 0))
+            continue
+
+        hl = heading_level(line)
+        m_ref = REF_HEADING_RE.match(line)
+        if m_ref:
+            in_refs = True
+            ref_level = len(m_ref.group(1))
+        elif in_refs and 0 < hl <= ref_level:
+            in_refs = False
+            ref_level = 0
+
+        out.append(MdLine(lineno, line, raw, False, False, in_refs, hl))
+
+    return out, in_fence
+
+
+# ---------------------------------------------------------------------------
+# Inline span masking (code, inline math, links, URLs)
+# ---------------------------------------------------------------------------
+
+def mask_spans(
+    line: str,
+    *,
+    mask_links: bool = True,
+    mask_urls: bool = True,
+    mask_code: bool = True,
+    mask_math: bool = True,
+) -> tuple[str, list[str]]:
+    """Temporarily replace code, math, links, and URLs with sentinel tokens."""
+    saved: list[str] = []
+
+    def _save(m: re.Match[str]) -> str:
+        saved.append(m.group(0))
+        return f"\x00MSK{len(saved) - 1}\x00"
+
+    def _save_inline_math(m: re.Match[str]) -> str:
+        inner = m.group(1)
+        # Preserve currency prose ("$5 per run ... $10") rather than masking it as LaTeX math
+        if re.match(r"^\d[\d,.]*\s+[a-zA-Z]", inner) or re.search(
+            r"\b(?:Fig|Table|Note|Supplementary)\b", inner
+        ):
+            return m.group(0)
+        saved.append(m.group(0))
+        return f"\x00MSK{len(saved) - 1}\x00"
+
+    res = line
+    if mask_code:
+        res = re.sub(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)", _save, res)
+    if mask_math:
+        res = re.sub(r"(?<!\\)\$\$(.+?)(?<!\\)\$\$", _save, res)
+        res = re.sub(r"(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)(?<!\\)\$", _save_inline_math, res)
+    if mask_links:
+        res = re.sub(r"!?\[[^\]]*\]\([^)]+\)", _save, res)
+        # Mask Markdown reference links [label][ref], but NOT adjacent numeric citations [1][2]
+        res = re.sub(r"\[(?![\d,\s–-]+\])[^\]]+\]\[[^\]]+\]", _save, res)
+    if mask_urls:
+        res = re.sub(r"https?://\S+", _save, res)
+    return res, saved
+
+
+def unmask_spans(line: str, saved: list[str]) -> str:
+    res = line
+    for idx in range(len(saved) - 1, -1, -1):
+        res = res.replace(f"\x00MSK{idx}\x00", saved[idx])
+    return res
+
+
+# ---------------------------------------------------------------------------
+# Figure placeholder block parser
+# ---------------------------------------------------------------------------
+
+def expand_panel_letters(spec: str) -> list[str]:
+    letters: list[str] = []
+    for part in re.split(r"[,&]|\band\b", spec, flags=re.IGNORECASE):
+        part = part.strip()
+        m_rng = re.fullmatch(r"([a-zA-Z])\s*[–-]\s*([a-zA-Z])", part)
+        if m_rng:
+            a, b = ord(m_rng.group(1).lower()), ord(m_rng.group(2).lower())
+            if a <= b and (b - a) <= 25:
+                letters.extend(chr(c) for c in range(a, b + 1))
+        elif re.fullmatch(r"[a-zA-Z]", part):
+            letters.append(part.lower())
+    return letters
+
+
+def extract_figure_placeholders(
+    scanned: list[MdLine], filename: str
+) -> tuple[list[dict[str, Any]], set[int], set[int]]:
+    """Extract <!-- FIGURE-PLACEHOLDER: ... --> blocks.
+
+    Returns (placeholders, all_placeholder_lines, draft_legend_lines).
+    """
+    placeholders: list[dict[str, Any]] = []
+    placeholder_lines: set[int] = set()
+    legend_lines: set[int] = set()
+    active: dict[str, Any] | None = None
+    in_draft_legend = False
+
+    panel_re = re.compile(
+        r"^\s*-\s+\*\*Panels?\s+([a-zA-Z](?:\s*(?:,\s*and\s*|,\s*|\band\b|&|–|-)\s*[a-zA-Z])*)"
+        r"(?:\s*\([^)]*\))?\s*:?\*\*",
+        re.IGNORECASE,
+    )
+
+    for ln in scanned:
+        if ln.in_fence:
+            continue
+        line = ln.text
+        if active is None:
+            m_open = PLACEHOLDER_OPEN_RE.search(line)
+            if m_open:
+                active = {
+                    "file": filename,
+                    "label": m_open.group(1).strip(),
+                    "status": (m_open.group(2) or "pending-render").strip(),
+                    "start_line": ln.lineno,
+                    "end_line": ln.lineno,
+                    "panels": [],
+                    "title": "",
+                    "draft_legend": "",
+                }
+                placeholder_lines.add(ln.lineno)
+                in_draft_legend = False
+                if PLACEHOLDER_CLOSE_RE.search(line):
+                    placeholders.append(active)
+                    active = None
+            continue
+
+        placeholder_lines.add(ln.lineno)
+        active["end_line"] = ln.lineno
+        if PLACEHOLDER_CLOSE_RE.search(line):
+            placeholders.append(active)
+            active = None
+            in_draft_legend = False
+            continue
+
+        if not active["title"] and CAPTION_START_RE.match(line.strip()):
+            active["title"] = line.strip()
+            legend_lines.add(ln.lineno)
+            in_draft_legend = False
+            continue
+
+        m_panel = panel_re.match(line)
+        if m_panel:
+            active["panels"].extend(expand_panel_letters(m_panel.group(1)))
+            in_draft_legend = False
+            continue
+
+        m_leg = re.match(r"^\s*-\s+\*\*Draft legend\s*:?\*\*\s*(.*)$", line, re.IGNORECASE)
+        if m_leg:
+            active["draft_legend"] = m_leg.group(1).strip()
+            legend_lines.add(ln.lineno)
+            in_draft_legend = True
+            continue
+
+        if in_draft_legend:
+            if re.match(r"^\s*-\s+\*\*[^*]+\*\*", line):
+                in_draft_legend = False
+            elif line.strip():
+                active["draft_legend"] = (active["draft_legend"] + " " + line.strip()).strip()
+                legend_lines.add(ln.lineno)
+
+    if active is not None:
+        active["unclosed"] = True
+        placeholders.append(active)
+    return placeholders, placeholder_lines, legend_lines
+
+
+# ---------------------------------------------------------------------------
+# Lightweight YAML-subset frontmatter parser (stdlib only)
+# ---------------------------------------------------------------------------
+
+def _strip_unquoted_comment(raw: str) -> str:
+    in_s = False
+    in_d = False
+    for i, ch in enumerate(raw):
+        if ch == "'" and not in_d:
+            in_s = not in_s
+        elif ch == '"' and not in_s:
+            in_d = not in_d
+        elif ch == "#" and not in_s and not in_d and (i == 0 or raw[i - 1].isspace()):
+            return raw[:i].rstrip()
+    return raw.strip()
+
+
+def _split_yaml_kv(line: str) -> tuple[str, str] | None:
+    """Split a YAML key: value line safely including quoted or Windows paths (C:\\...)."""
+    s = line.strip()
+    if not s:
+        return None
+    if s[0] in ("'", '"'):
+        q = s[0]
+        end_q = s.find(q, 1)
+        if end_q != -1:
+            after = s[end_q + 1 :].lstrip()
+            if after.startswith(":"):
+                return s[1:end_q], after[1:]
+    if re.match(r"^[A-Za-z]:\\", s):
+        idx = s.find(": ")
+        if idx != -1:
+            return s[:idx].strip(), s[idx + 2 :]
+    m = re.match(r"^(.+?):(?:\s+(.*)|())$", s)
+    if m:
+        return m.group(1).strip(), (m.group(2) if m.group(2) is not None else "")
+    if ":" in s:
+        k, v = s.split(":", 1)
+        return k.strip(), v
+    return None
+
+
+def parse_frontmatter(text: str) -> tuple[dict[str, Any] | None, str, int]:
+    """Parse simple YAML frontmatter (scalars, lists, 1-level maps).
+
+    Returns (frontmatter_dict_or_None, body_text, body_start_line_1based).
+    """
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None, text, 1
+    end_idx = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+    if end_idx is None:
+        return None, text, 1
+
+    fm_lines = lines[1:end_idx]
+    body = "\n".join(lines[end_idx + 1 :])
+    data: dict[str, Any] = {}
+    current_key: str | None = None
+    current_mode: str | None = None
+
+    def _clean_scalar(raw: str) -> Any:
+        val = _strip_unquoted_comment(raw).strip()
+        if not val:
+            return ""
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+            if val[0] == '"':
+                try:
+                    return json.loads(val)
+                except Exception:
+                    return val[1:-1]
+            return val[1:-1]
+        if re.fullmatch(r"-?\d+", val):
+            return int(val)
+        if val.lower() in {"true", "false"}:
+            return val.lower() == "true"
+        return val
+
+    for raw_line in fm_lines:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+
+        if stripped.startswith("- ") and current_key is not None and (indent > 0 or current_mode in (None, "list")):
+            if current_mode is None:
+                data[current_key] = []
+                current_mode = "list"
+            if isinstance(data[current_key], list):
+                data[current_key].append(_clean_scalar(stripped[2:]))
+            continue
+
+        if indent == 0:
+            kv = _split_yaml_kv(raw_line)
+            if kv is None:
+                continue
+            key, rest = kv
+            rest_clean = _strip_unquoted_comment(rest)
+            if rest_clean == "":
+                current_key, current_mode, data[key] = key, None, None
+            elif rest_clean == "{}":
+                current_key, current_mode, data[key] = None, None, {}
+            elif rest_clean.startswith("[") and rest_clean.endswith("]"):
+                inner = rest_clean[1:-1].strip()
+                data[key] = [_clean_scalar(x) for x in inner.split(",") if x.strip()] if inner else []
+                current_key, current_mode = None, None
+            else:
+                data[key] = _clean_scalar(rest_clean)
+                current_key, current_mode = None, None
+        elif current_key is not None:
+            kv = _split_yaml_kv(stripped)
+            if kv is not None:
+                if current_mode is None:
+                    data[current_key] = {}
+                    current_mode = "map"
+                if isinstance(data[current_key], dict):
+                    k, v = kv
+                    data[current_key][k] = _clean_scalar(v)
+
+    return data, body, end_idx + 2

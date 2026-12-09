@@ -63,13 +63,13 @@
 
 ## Shared Deterministic CLI (`shared/scripts/report_tools.py`)
 
-Pure Python 3.10+ standard library (zero external dependencies):
+Pure Python 3.10+ standard library (zero external dependencies), split into a thin CLI dispatcher (`report_tools.py`) over three focused modules (`ms_core.py`, `ms_reports.py`, `ms_manuscript.py`):
 - `hash <files...>` — Emits ready-to-paste YAML `manuscript_files` and 64-char hex `manuscript_sha256` frontmatter blocks.
 - `validate <report.md>` — Validates YAML frontmatter, skill-to-prefix matching, 64-hex SHA-256s, unique `[PREFIX-NN]` card IDs, required fields (preserving fenced code/placeholders inside `Action`), and non-empty `## Self-Review Audit Log`.
 - `inventory --reports-dir <dir>` — Summarizes reports, checks manuscript SHA-256 staleness, flags invalid reports (`--strict` to fail closed), and detects cross-report target conflicts across all 10 specialist skills.
 - `snapshot` / `restore` — Deduplicated, permission-preserving SHA-256-verified pre-edit backups with one-command rollback.
-- `preflight` / `audit-diff` — Separates blocking **`HARD_INVARIANTS`** (cross-refs incl. plural/range/PLOS/Extended Data Tables & placeholder panels, code/math-safe citations & `{{placeholder}}` lock, escaped-pipe GFM tables, UK/US spelling, active hard word/legend caps, prose leaks) from informational **`PLACEHOLDER_STATUS`** (pending figure placeholders & sibling templates) and human-only **`STYLE_DIAGNOSTICS`** (cadence, inline density, em dashes, AI tells), plus Unicode-minus/superscript-aware numeric & template conservation across `draft.md`, new `--supp` files, and `SHELVED_RESULTS.md` (or legacy `CUT_FINDINGS.md`).
-- `renumber` — All-or-nothing transactional bijection-verified sequential renumbering of numbered citations (`--citations`), Supplementary Notes with physical section reordering (`--supp-notes`), figures (`--figures`), and tables (`--tables`).
+- `preflight` / `audit-diff` — Read-only verification separating blocking **`HARD_INVARIANTS`** (broken cross-refs incl. plural/range/Science/PLOS/Extended Data & placeholder panels, missing references, code/math-safe `{{placeholder}}` lock, escaped-pipe/backtick GFM tables, active hard word/legend caps, locked `--spelling uk|us`, prose leaks) from advisory warnings (**sequential first-appearance order checks** with suggested remaps for figures, tables, Supplementary Notes, and citations; orphaned refs; `--spelling auto` mix notices), informational **`PLACEHOLDER_STATUS`**, and human-only **`STYLE_DIAGNOSTICS`**—plus numeric & template conservation across `draft.md`, new `--supp` files, and `SHELVED_RESULTS.md` (or legacy `CUT_FINDINGS.md`).
+- `renumber --citations` — Transactional, bijection-verified sequential renumbering of numbered citations and bibliography entries (plus `--dry-run` preview and shared-bib Supplement syncing while skipping independent-bib Supplements). Figures, tables, and Supplementary Notes are verified read-only by `preflight` rather than regex-rewritten in place.
 - `archive-round` — Collision-safe archiving of completed round reports into `manuscript_reports/history/round_<timestamp>/` (with `--keep-file` support for `DEFERRED_BACKLOG.md`).
 
 ---

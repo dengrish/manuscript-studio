@@ -42,7 +42,7 @@ Audit all 7 dimensions across Abstract ↔ Main Text ↔ Tables ↔ Figures/Plac
 3. **Claim-Strength Calibration Across Sections:** Check whether the Title, Abstract, Discussion, or Cover Letter overstates a finding relative to the actual Results, controls, or CIs (e.g., association in Results upgraded to causation in Abstract).
 4. **Terminology & Acronym Consistency ("Banana Rule"):** Verify group names, model names, variable names, and abbreviations match Methods identically across all sections; verify non-universal acronyms are defined at first use in both Abstract and Main Text; flag leaked raw codebase/pipeline IDs (`Track-B`, `exp042`, column names).
 5. **Cross-Reference, Citation & Placeholder Completeness:**
-   - Surface every broken `Fig.` / `Extended Data Fig.` / `Table` / `Supplementary Note` reference and orphaned reference from `preflight`;
+   - Surface every broken `Fig.` / `Extended Data Fig.` / `Table` / `Supplementary Note` reference, out-of-order sequential numbering warning (`sequential_order_issues`), and orphaned reference from `preflight`;
    - List all pending `<!-- FIGURE-PLACEHOLDER: Fig. N -->` blocks from `PLACEHOLDER_STATUS` clearly (flagging as pre-submission reminder—not a drafting error—when unrendered placeholders remain);
    - Run a **Telephone-Game Citation Check** flagging key empirical statistics cited only via secondary reviews rather than primary papers, and verify 1:1 citation-to-cohort/method accuracy.
 6. **Template & Companion Sync:** On `*.template.md` drafts, confirm all `{{placeholder}}` tokens are intact; check whether changed titles/claims drifted out of sync with `COVER_LETTER.md` or `FIGURE_SPEC.md`.

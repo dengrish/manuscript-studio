@@ -59,7 +59,7 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
         - `CUT-*` vs. `LIT-*` / `EXP-*` / `RES-*` / `FIG-*` / `REV-*` / `CON-*` / `TOOL-*` -> Recommend a clear winner with rationale and let the user override at Gate 1;
         - `STR-*` Option A vs. Option B -> Recommend one clearly and ask the user to confirm.
      2. **Ordered Execution Plan:** Map every proposed/approved `Rec-ID` across Stages 1–5 (including `REV-*` and `TOOL-*` cards, noting `render_figures: OFF` unless `--render-figures` was explicitly requested).
-     3. **Compute, Snapshot & Cap Budget:** List all Stage 1 scripts/experiments and any tool source files to patch, every file to include in the Gate-1 snapshot (`draft`, supplements, refs, active shelved archive—`SHELVED_RESULTS.md` or legacy `CUT_FINDINGS.md`, `numbers.json`, companion docs, and modified scripts/tool files), active venue hard caps, locked spelling variety, and sequential renumbering policy (`--citations`, `--supp-notes`, `--figures`, `--tables`).
+     3. **Compute, Snapshot & Cap Budget:** List all Stage 1 scripts/experiments and any tool source files to patch, every file to include in the Gate-1 snapshot (`draft`, supplements, refs, active shelved archive—`SHELVED_RESULTS.md` or legacy `CUT_FINDINGS.md`, `numbers.json`, companion docs, and modified scripts/tool files), active venue hard caps, locked spelling variety, and sequential renumbering policy (deterministic `--citations` renumbering via `report_tools.py renumber`, plus explicit `edit_file` updates verified read-only by `preflight` for any shifted figures, tables, or Supplementary Notes).
 
 ### Gate 1 — User Approval & Pre-Edit Safety Snapshot
 Present a concise summary of `SYNTHESIS_PLAN.md` (linking the file, highlighting conflicts, template-source selection, major rewrites/cuts, and Stage 1 compute) and **wait for user approval**.
@@ -123,12 +123,17 @@ Load [writing_contract.md](../../shared/references/writing_contract.md) (plus in
 ---
 
 ### Stage 5 — Final Verification, Renumbering & Optional Figure Rendering
-1. **Sequential Renumbering (if citations, Supplementary Notes, figures, or tables shifted and renumbering was approved at Gate 1):**
+1. **Sequential Numbering Alignment (if citations, figures, tables, or Supplementary Notes shifted and alignment was approved at Gate 1):**
+   - **Numbered Citations:** Preview with `--dry-run`, then run deterministic transactional citation renumbering:
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" renumber \
   --draft "<draft_path>" [--supp "<supp_path>" ...] [--refs "<refs_path>"] \
-  [--citations] [--supp-notes] [--figures] [--tables]
+  --citations --dry-run
+python3 "<plugin_dir>/shared/scripts/report_tools.py" renumber \
+  --draft "<draft_path>" [--supp "<supp_path>" ...] [--refs "<refs_path>"] \
+  --citations
 ```
+   - **Figures, Tables & Supplementary Notes:** Inspect `HARD_INVARIANTS.sequential_order_issues` from `preflight` / `audit-diff` (which reports exact first-appearance order and suggested remaps read-only), apply label/caption/section-order/image-path updates cleanly via explicit `edit_file` calls, and re-verify zero missing anchors and zero out-of-order warnings in Step 2.
 2. **Deterministic Diff Audit (`report_tools.py audit-diff`) + Local Verifiers:**
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" audit-diff \

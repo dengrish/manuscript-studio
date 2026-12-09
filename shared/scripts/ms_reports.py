@@ -1,0 +1,693 @@
+#!/usr/bin/env python3
+"""ms_reports.py — Deterministic plumbing for hashing, report validation, inventory, snapshots, and archiving."""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import datetime
+import json
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+from typing import Any
+
+from ms_core import (
+    PLACEHOLDER_CLOSE_RE,
+    PLACEHOLDER_OPEN_RE,
+    emit,
+    parse_frontmatter,
+    read_text_utf8,
+    scan_markdown,
+    sha256_file,
+    write_text_atomic,
+)
+
+
+SKILL_PREFIX_MAP = {
+    "ms-novelty": "LIT",
+    "ms-structure": "STR",
+    "ms-prune": "CUT",
+    "ms-scrutinize": "SCR",
+    "ms-expand": "EXP",
+    "ms-rescue": "RES",
+    "ms-figures": "FIG",
+    "ms-consistency": "CON",
+    "ms-peer-review": "REV",
+    "ms-tool": "TOOL",
+}
+
+REQUIRED_FM_KEYS = [
+    "skill",
+    "generated_at",
+    "manuscript_files",
+    "manuscript_sha256",
+    "target_venue",
+    "self_review_status",
+    "recommendation_count",
+]
+
+REQUIRED_CARD_FIELDS = [
+    "Priority",
+    "Category",
+    "Target",
+    "Status",
+    "Depends On",
+    "Potential Conflicts",
+    "Evidence & Rationale",
+    "Action",
+    "Self-Review Check",
+]
+CANONICAL_CARD_FIELD_SET = set(REQUIRED_CARD_FIELDS)
+
+VALID_PRIORITIES = {"HIGH", "MEDIUM", "LOW"}
+VALID_STATUSES = {"proposed", "approved", "rejected"}
+VALID_SELF_REVIEW = {"PASSED", "PASSED_WITH_CAVEATS"}
+SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+CARD_HEADING_RE = re.compile(r"^###\s+\[([A-Z]{2,6}-\d{2,4})\]\s+(.+?)\s*$")
+CARD_FIELD_RE = re.compile(r"^-\s+\*\*([^*:]+):\*\*\s*(.*)$")
+
+
+def _first_line(fields: dict[str, str], key: str, default: str = "") -> str:
+    raw = fields.get(key)
+    if not raw:
+        return default
+    parts = [p.strip() for p in raw.splitlines() if p.strip()]
+    return parts[0] if parts else default
+
+
+# ---------------------------------------------------------------------------
+# Hash helper subcommand
+# ---------------------------------------------------------------------------
+
+def cmd_hash(args: argparse.Namespace) -> int:
+    files_list: list[str] = []
+    sha_map: dict[str, str] = {}
+    missing: list[str] = []
+    base = Path(args.base_dir).resolve() if args.base_dir else None
+
+    resolved = [Path(f).resolve() for f in args.files]
+    basename_counts = collections.Counter(p.name for p in resolved)
+
+    for p in resolved:
+        if not p.is_file():
+            missing.append(str(p))
+            continue
+        if base is not None:
+            try:
+                key = str(p.relative_to(base)).replace("\\", "/")
+            except ValueError:
+                key = p.name if basename_counts[p.name] == 1 else str(p).replace("\\", "/")
+        elif basename_counts[p.name] > 1:
+            key = f"{p.parent.name}/{p.name}"
+        else:
+            key = p.name
+        files_list.append(key)
+        sha_map[key] = sha256_file(p)
+
+    if missing:
+        print(f"ERROR: File(s) not found: {missing}", file=sys.stderr)
+        return 1
+
+    data = {"manuscript_files": files_list, "manuscript_sha256": sha_map}
+    yaml_lines = (
+        ["manuscript_files:"]
+        + [f"  - {json.dumps(f)}" for f in files_list]
+        + ["manuscript_sha256:"]
+        + [f"  {json.dumps(k)}: {json.dumps(v)}" for k, v in sha_map.items()]
+    )
+    emit(data, args.json, yaml_lines)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Report parsing, validation & inventory
+# ---------------------------------------------------------------------------
+
+def parse_report(path: Path) -> dict[str, Any]:
+    text = read_text_utf8(path)
+    fm, body, body_start_line = parse_frontmatter(text)
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    if fm is None:
+        errors.append("Missing YAML frontmatter delimited by '---'.")
+        fm = {}
+    else:
+        for k in REQUIRED_FM_KEYS:
+            if k not in fm or fm[k] is None:
+                errors.append(f"Missing required frontmatter key: '{k}'.")
+        skill = fm.get("skill")
+        if skill is not None and skill not in SKILL_PREFIX_MAP:
+            errors.append(
+                f"Unknown specialist skill '{skill}' (expected one of {sorted(SKILL_PREFIX_MAP)})."
+            )
+        srs = fm.get("self_review_status")
+        if srs is not None and srs not in VALID_SELF_REVIEW:
+            errors.append(
+                f"Invalid self_review_status '{srs}' (expected one of {sorted(VALID_SELF_REVIEW)})."
+            )
+        if "manuscript_files" in fm:
+            if not isinstance(fm["manuscript_files"], list) or len(fm["manuscript_files"]) == 0:
+                errors.append("Frontmatter 'manuscript_files' must be a non-empty YAML list.")
+        if "manuscript_sha256" in fm:
+            if not isinstance(fm["manuscript_sha256"], dict) or len(fm["manuscript_sha256"]) == 0:
+                errors.append("Frontmatter 'manuscript_sha256' must be a non-empty YAML mapping of file -> sha256.")
+            else:
+                for fk, hv in fm["manuscript_sha256"].items():
+                    if not isinstance(hv, str) or not SHA256_HEX_RE.match(hv):
+                        errors.append(f"Invalid SHA-256 hash for '{fk}' in manuscript_sha256: '{hv}'.")
+
+    expected_prefix = SKILL_PREFIX_MAP.get(str(fm.get("skill", "")))
+    scanned, _ = scan_markdown(body)
+
+    cards: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    has_audit_log = False
+    audit_log_lines: list[str] = []
+    in_audit_log = False
+    in_placeholder = False
+    current_card: dict[str, Any] | None = None
+    current_field: str | None = None
+
+    for ln in scanned:
+        abs_lineno = body_start_line + ln.lineno - 1
+        line = ln.text
+        stripped = line.strip()
+
+        if ln.in_fence:
+            if current_card is not None and current_field is not None:
+                current_card["fields"][current_field] = (
+                    current_card["fields"][current_field] + "\n" + line
+                ).strip()
+            continue
+
+        if current_card is not None and current_field is not None:
+            if PLACEHOLDER_OPEN_RE.search(line):
+                current_card["fields"][current_field] = (
+                    current_card["fields"][current_field] + "\n" + line
+                ).strip()
+                if not PLACEHOLDER_CLOSE_RE.search(line):
+                    in_placeholder = True
+                continue
+            if in_placeholder:
+                current_card["fields"][current_field] = (
+                    current_card["fields"][current_field] + "\n" + line
+                ).strip()
+                if PLACEHOLDER_CLOSE_RE.search(line):
+                    in_placeholder = False
+                continue
+
+        if re.match(r"^##\s+Self-Review Audit Log\b", line):
+            has_audit_log = True
+            in_audit_log = True
+            current_card = None
+            current_field = None
+            continue
+
+        if line.startswith("## ") and not line.startswith("### "):
+            in_audit_log = False
+            current_card = None
+            current_field = None
+            continue
+
+        if in_audit_log and stripped:
+            audit_log_lines.append(stripped)
+
+        m_card = CARD_HEADING_RE.match(line)
+        if m_card:
+            in_audit_log = False
+            rec_id, title = m_card.group(1), m_card.group(2)
+            if rec_id in seen_ids:
+                errors.append(f"Duplicate recommendation ID '{rec_id}'.")
+            seen_ids.add(rec_id)
+            if expected_prefix and not rec_id.startswith(expected_prefix + "-"):
+                errors.append(
+                    f"[{rec_id}] Prefix does not match skill '{fm.get('skill')}' (expected '{expected_prefix}-NN')."
+                )
+            current_card = {"id": rec_id, "title": title, "line": abs_lineno, "fields": {}}
+            cards.append(current_card)
+            current_field = None
+            continue
+
+        if line.startswith("### "):
+            current_card = None
+            current_field = None
+            continue
+
+        if current_card is not None:
+            m_field = CARD_FIELD_RE.match(line)
+            if m_field and m_field.group(1).strip() in CANONICAL_CARD_FIELD_SET:
+                fname = m_field.group(1).strip()
+                current_card["fields"][fname] = m_field.group(2).strip()
+                current_field = fname
+            elif current_field and stripped:
+                current_card["fields"][current_field] = (
+                    current_card["fields"][current_field] + "\n" + stripped
+                ).strip()
+
+    if not has_audit_log:
+        errors.append("Missing mandatory '## Self-Review Audit Log' section.")
+    elif not audit_log_lines:
+        errors.append("'## Self-Review Audit Log' section is empty.")
+
+    for card in cards:
+        cid = card["id"]
+        fields = card["fields"]
+        for req in REQUIRED_CARD_FIELDS:
+            if req not in fields or not fields[req].strip():
+                errors.append(f"[{cid}] Missing or empty required field: '{req}'.")
+        prio = _first_line(fields, "Priority").strip("` ").upper()
+        if prio and prio not in VALID_PRIORITIES:
+            errors.append(f"[{cid}] Invalid Priority '{prio}' (expected HIGH|MEDIUM|LOW).")
+        status = _first_line(fields, "Status").strip("` ").lower()
+        if status and status not in VALID_STATUSES:
+            errors.append(f"[{cid}] Invalid Status '{status}' (expected proposed|approved|rejected).")
+
+    declared_count = fm.get("recommendation_count")
+    if "recommendation_count" in fm and fm["recommendation_count"] is not None:
+        if type(declared_count) is not int:
+            errors.append(
+                f"Frontmatter recommendation_count must be an integer (got {type(declared_count).__name__}: {declared_count!r})."
+            )
+        elif declared_count != len(cards):
+            errors.append(
+                f"Frontmatter recommendation_count ({declared_count}) != parsed card count ({len(cards)})."
+            )
+
+    return {
+        "file": str(path),
+        "frontmatter": fm,
+        "cards": cards,
+        "has_self_review_audit_log": has_audit_log,
+        "valid": len(errors) == 0,
+        "errors": errors,
+        "warnings": warnings,
+    }
+
+
+def _normalize_target_key(target: str) -> str:
+    t = re.sub(r"\s+", " ", target.strip().strip("`").lower())
+    left, scope = ([p.strip() for p in t.split("::", 1)] if "::" in t else ("", t))
+
+    patterns = [
+        (r"\bextended data fig(?:ure)?\.?\s*(\d+)\b", "extended data fig"),
+        (r"\b(?:supplementary fig(?:ure)?\.?\s*s?(\d+)|fig(?:ure)?\.?\s*s(\d+)|s(\d+)\s+fig)\b", "supplementary fig"),
+        (r"\bfig(?:ure)?\.?\s*(\d+)\b", "fig"),
+        (r"\bextended data table\s*(\d+)\b", "extended data table"),
+        (r"\b(?:supplementary table\s*s?(\d+)|table\s*s(\d+)|s(\d+)\s+table)\b", "supplementary table"),
+        (r"\btable\s*(\d+)\b", "table"),
+        (r"\b(?:supplementary note\s*s?(\d+)|note\s*s(\d+)|s(\d+)\s+text)\b", "supplementary note"),
+    ]
+    for pat, prefix in patterns:
+        m = re.search(pat, scope)
+        if m:
+            num = next(g for g in m.groups() if g is not None)
+            return f"{prefix} {num}"
+
+    if left and scope in {"methods", "references", "introduction", "abstract", "overview", "summary"}:
+        return f"{Path(left).name} :: {scope}"
+    return scope
+
+
+def _opposing_categories(cat_a: str, cat_b: str, id_a: str, id_b: str) -> str | None:
+    pref_a, pref_b = id_a.split("-")[0], id_b.split("-")[0]
+    ca, cb = cat_a.strip("` ").lower(), cat_b.strip("` ").lower()
+    is_cut_a = pref_a == "CUT" or any(k in ca for k in ("cut", "remove", "prune", "bloat"))
+    is_cut_b = pref_b == "CUT" or any(k in cb for k in ("cut", "remove", "prune", "bloat"))
+    if (pref_a in {"SCR", "TOOL"} and is_cut_b) or (pref_b in {"SCR", "TOOL"} and is_cut_a):
+        return "scrutinize_vs_cut"
+    keep_prefixes = {"EXP", "RES", "LIT", "STR", "FIG", "REV", "CON"}
+    is_keep_a = pref_a in keep_prefixes and not is_cut_a
+    is_keep_b = pref_b in keep_prefixes and not is_cut_b
+    if (is_cut_a and is_keep_b) or (is_cut_b and is_keep_a):
+        return "cut_vs_keep_or_expand"
+    if pref_a != pref_b and {pref_a, pref_b} <= (keep_prefixes | {"SCR", "TOOL"}):
+        return "multi_skill_same_target"
+    return None
+
+
+def cmd_validate(args: argparse.Namespace) -> int:
+    path = Path(args.report).resolve()
+    if not path.is_file():
+        print(f"ERROR: Report file not found: {path}", file=sys.stderr)
+        return 1
+    res = parse_report(path)
+    lines = [
+        f"Report: {path.name}",
+        f"Status: {'VALID' if res['valid'] else 'INVALID'}",
+        f"Skill:  {res['frontmatter'].get('skill', '<missing>')}",
+        f"Cards:  {len(res['cards'])}",
+    ]
+    if res["errors"]:
+        lines.append("Errors:")
+        lines.extend(f"  - {e}" for e in res["errors"])
+    emit(res, args.json, lines)
+    return 0 if res["valid"] else 1
+
+
+def cmd_inventory(args: argparse.Namespace) -> int:
+    rdir = Path(args.reports_dir).resolve()
+    if not rdir.is_dir():
+        data = {
+            "reports_dir": str(rdir),
+            "report_count": 0,
+            "invalid_report_count": 0,
+            "invalid_reports": [],
+            "reports": [],
+            "totals": {"proposed": 0, "approved": 0, "rejected": 0},
+            "stale_reports": [],
+            "conflicts": [],
+            "polish_only_eligible": True,
+        }
+        emit(data, args.json, [f"No reports directory found at {rdir} (0 reports -> polish-only eligible)."])
+        return 0
+
+    skip_names = {"SYNTHESIS_PLAN.md", "EXPERIMENT_LOG.md", "IMPLEMENTATION_LOG.md", "DEFERRED_BACKLOG.md"}
+    report_paths = sorted(p for p in rdir.glob("*.md") if p.name not in skip_names and p.is_file())
+
+    live_hashes: dict[str, str] = {}
+    for mp in args.manuscript or []:
+        p = Path(mp).resolve()
+        if p.is_file():
+            h = sha256_file(p).lower()
+            live_hashes[p.name] = h
+            live_hashes[str(p)] = h
+
+    reports_summary: list[dict[str, Any]] = []
+    all_active_cards: list[dict[str, Any]] = []
+    stale_reports: list[dict[str, Any]] = []
+    invalid_reports: list[str] = []
+    totals = {"proposed": 0, "approved": 0, "rejected": 0}
+    priorities = {"HIGH": 0, "MEDIUM": 0, "LOW": 0}
+
+    for rp in report_paths:
+        parsed = parse_report(rp)
+        fm = parsed["frontmatter"]
+        if not parsed["valid"]:
+            invalid_reports.append(rp.name)
+
+        sha_map = fm.get("manuscript_sha256") if isinstance(fm.get("manuscript_sha256"), dict) else {}
+        drifted_files: list[str] = []
+        for fname, recorded_sha in sha_map.items():
+            if not isinstance(recorded_sha, str) or not SHA256_HEX_RE.match(recorded_sha):
+                drifted_files.append(f"{fname} (invalid recorded hash)")
+                continue
+            current_sha = live_hashes.get(fname) or live_hashes.get(Path(fname).name)
+            if current_sha is None:
+                for base_cand in (rdir.parent, rdir.parent.parent, Path.cwd()):
+                    cand = (base_cand / fname).resolve()
+                    if cand.is_file():
+                        current_sha = sha256_file(cand).lower()
+                        break
+            if current_sha is None:
+                drifted_files.append(f"{fname} (file not found)")
+            elif current_sha != recorded_sha.lower():
+                drifted_files.append(fname)
+        if drifted_files:
+            stale_reports.append({"report": rp.name, "changed_files": drifted_files})
+
+        card_items = []
+        for c in parsed["cards"]:
+            flds = c["fields"]
+            st = _first_line(flds, "Status", "proposed").strip("` ").lower()
+            pr = _first_line(flds, "Priority", "MEDIUM").strip("` ").upper()
+            cat = _first_line(flds, "Category", "").strip("` ")
+            tgt = _first_line(flds, "Target", "").strip("` ")
+            if st in totals:
+                totals[st] += 1
+            if pr in priorities and st != "rejected":
+                priorities[pr] += 1
+            item = {
+                "report": rp.name,
+                "skill": fm.get("skill", ""),
+                "id": c["id"],
+                "title": c["title"],
+                "priority": pr,
+                "category": cat,
+                "target": tgt,
+                "target_key": _normalize_target_key(tgt),
+                "status": st,
+                "depends_on": _first_line(flds, "Depends On", "none").strip("` "),
+                "declared_conflicts": _first_line(flds, "Potential Conflicts", "none").strip("` "),
+            }
+            card_items.append(item)
+            if st != "rejected":
+                all_active_cards.append(item)
+
+        reports_summary.append({
+            "file": rp.name,
+            "skill": fm.get("skill", "<unknown>"),
+            "valid": parsed["valid"],
+            "errors": parsed["errors"],
+            "self_review_status": fm.get("self_review_status", "<missing>"),
+            "card_count": len(card_items),
+            "cards": card_items,
+            "stale": len(drifted_files) > 0,
+        })
+
+    conflicts: list[dict[str, Any]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    by_target: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    for item in all_active_cards:
+        if item["target_key"] and item["target_key"] not in {"whole manuscript", "general", "none"}:
+            by_target[item["target_key"]].append(item)
+
+    for tkey, items in by_target.items():
+        for i in range(len(items)):
+            for j in range(i + 1, len(items)):
+                a, b = items[i], items[j]
+                pair = tuple(sorted((a["id"], b["id"])))
+                if pair in seen_pairs:
+                    continue
+                ctype = _opposing_categories(a["category"], b["category"], a["id"], b["id"])
+                if ctype:
+                    seen_pairs.add(pair)
+                    conflicts.append({
+                        "type": ctype,
+                        "target_key": tkey,
+                        "ids": [a["id"], b["id"]],
+                        "summary": f"{a['id']} ({a['category']}) vs {b['id']} ({b['category']}) on '{tkey}'",
+                    })
+
+    id_set = {x["id"] for x in all_active_cards}
+    for item in all_active_cards:
+        dc = item["declared_conflicts"]
+        if dc and dc.lower() != "none":
+            for ref_id in re.findall(r"[A-Z]{2,6}-\d{2,4}", dc):
+                if ref_id in id_set and ref_id != item["id"]:
+                    pair = tuple(sorted((item["id"], ref_id)))
+                    if pair not in seen_pairs:
+                        seen_pairs.add(pair)
+                        conflicts.append({
+                            "type": "declared_conflict",
+                            "target_key": item["target_key"],
+                            "ids": list(pair),
+                            "summary": f"{item['id']} declares conflict with {ref_id}",
+                        })
+
+    data = {
+        "reports_dir": str(rdir),
+        "report_count": len(reports_summary),
+        "invalid_report_count": len(invalid_reports),
+        "invalid_reports": invalid_reports,
+        "polish_only_eligible": len(reports_summary) == 0,
+        "totals": totals,
+        "active_priorities": priorities,
+        "stale_reports": stale_reports,
+        "conflicts": conflicts,
+        "reports": reports_summary,
+    }
+
+    lines = [
+        f"Reports dir: {rdir}",
+        f"Reports found: {len(reports_summary)} (active cards: {totals['proposed']} proposed, {totals['approved']} approved, {totals['rejected']} rejected)",
+    ]
+    if len(reports_summary) == 0:
+        lines.append("Mode hint: 0 reports found -> eligible for zero-report /sciwrite + /humanizer polish mode.")
+    for r in reports_summary:
+        flag = " [STALE]" if r["stale"] else ""
+        vflag = "" if r["valid"] else f" [INVALID: {len(r['errors'])} errors]"
+        lines.append(f"  - {r['file']} ({r['skill']}): {r['card_count']} cards, self-review={r['self_review_status']}{flag}{vflag}")
+    if conflicts:
+        lines.append(f"Detected conflicts ({len(conflicts)}):")
+        lines.extend(f"  ! [{c['type']}] {c['summary']}" for c in conflicts)
+    else:
+        lines.append("Detected conflicts: 0")
+
+    emit(data, args.json, lines)
+    return 1 if (args.strict and invalid_reports) else 0
+
+
+# ---------------------------------------------------------------------------
+# Snapshot, Restore & Round Archiving
+# ---------------------------------------------------------------------------
+
+def cmd_snapshot(args: argparse.Namespace) -> int:
+    out_dir = Path(args.out).resolve()
+    if (out_dir / "manifest.json").is_file() and not args.overwrite:
+        print(f"ERROR: Snapshot already exists at {out_dir}. Pass a fresh --out path or --overwrite.", file=sys.stderr)
+        return 1
+
+    seen_paths: set[Path] = set()
+    unique_paths: list[Path] = []
+    for fstr in args.files:
+        src = Path(fstr).resolve()
+        if src.is_dir():
+            print(f"ERROR: Snapshot --files expects file paths, got directory: {src}", file=sys.stderr)
+            return 1
+        if src not in seen_paths:
+            seen_paths.add(src)
+            unique_paths.append(src)
+
+    files_dir = out_dir / "files"
+    if out_dir.exists() and args.overwrite:
+        shutil.rmtree(files_dir, ignore_errors=True)
+    files_dir.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        os.chmod(out_dir, 0o700)
+        os.chmod(files_dir, 0o700)
+
+    entries: list[dict[str, Any]] = []
+    for idx, src in enumerate(unique_paths):
+        if src.is_file():
+            orig_mode = src.stat().st_mode & 0o777
+            bname = f"{idx:02d}_{src.name}"
+            dst = files_dir / bname
+            shutil.copy2(src, dst)
+            if os.name != "nt":
+                os.chmod(dst, 0o600)
+            entries.append({
+                "original_path": str(src),
+                "basename": src.name,
+                "backup_rel": f"files/{bname}",
+                "existed": True,
+                "sha256": sha256_file(dst),
+                "size_bytes": dst.stat().st_size,
+                "orig_mode": orig_mode,
+            })
+        else:
+            entries.append({
+                "original_path": str(src),
+                "basename": src.name,
+                "backup_rel": None,
+                "existed": False,
+                "sha256": None,
+                "size_bytes": 0,
+                "orig_mode": None,
+            })
+
+    manifest = {
+        "created_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "backup_dir": str(out_dir),
+        "files": entries,
+    }
+    manifest_path = out_dir / "manifest.json"
+    write_text_atomic(manifest_path, json.dumps(manifest, indent=2) + "\n")
+    if os.name != "nt":
+        os.chmod(manifest_path, 0o600)
+
+    cli_path = (Path(__file__).resolve().parent / "report_tools.py").resolve()
+    restore_cmd = f'python3 "{cli_path}" restore --backup "{out_dir}"'
+    manifest["restore_command"] = restore_cmd
+    lines = [
+        f"Snapshot created: {out_dir}",
+        f"Backed up {sum(1 for e in entries if e['existed'])} existing file(s) ({len(entries)} tracked).",
+        f"Rollback command: {restore_cmd}",
+    ]
+    emit(manifest, args.json, lines)
+    return 0
+
+
+def cmd_restore(args: argparse.Namespace) -> int:
+    bk_dir = Path(args.backup).resolve()
+    manifest_path = bk_dir / "manifest.json"
+    if not manifest_path.is_file():
+        print(f"ERROR: Snapshot manifest not found: {manifest_path}", file=sys.stderr)
+        return 1
+    manifest = json.loads(read_text_utf8(manifest_path))
+
+    for entry in manifest["files"]:
+        if not entry["existed"]:
+            continue
+        bk_file = bk_dir / entry["backup_rel"]
+        if not bk_file.is_file():
+            print(f"ERROR: Backup file missing: {bk_file}", file=sys.stderr)
+            return 1
+        actual = sha256_file(bk_file)
+        if actual != entry["sha256"]:
+            print(
+                f"ERROR: Backup integrity mismatch for {bk_file} (expected {entry['sha256']}, got {actual}).",
+                file=sys.stderr,
+            )
+            return 1
+
+    restored: list[str] = []
+    removed: list[str] = []
+    for entry in manifest["files"]:
+        orig = Path(entry["original_path"])
+        if entry["existed"]:
+            bk_file = bk_dir / entry["backup_rel"]
+            if not args.dry_run:
+                orig.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(bk_file, orig)
+                orig_mode = entry.get("orig_mode")
+                if os.name != "nt" and isinstance(orig_mode, int):
+                    os.chmod(orig, orig_mode)
+            restored.append(str(orig))
+        elif orig.is_file():
+            if not args.dry_run:
+                orig.unlink()
+            removed.append(str(orig))
+
+    result = {
+        "backup_dir": str(bk_dir),
+        "dry_run": bool(args.dry_run),
+        "restored": restored,
+        "removed_newly_created": removed,
+    }
+    lines = [
+        f"Restore {'(DRY RUN) ' if args.dry_run else ''}complete from {bk_dir}",
+        f"Restored {len(restored)} file(s); removed {len(removed)} newly created file(s).",
+    ] + [f"  - restored: {r}" for r in restored] + [f"  - removed:  {rm}" for rm in removed]
+    emit(result, args.json, lines)
+    return 0
+
+
+def cmd_archive_round(args: argparse.Namespace) -> int:
+    rdir = Path(args.reports_dir).resolve()
+    if not rdir.is_dir():
+        print(f"ERROR: Reports directory not found: {rdir}", file=sys.stderr)
+        return 1
+    keep_set = {Path(k).name for k in (args.keep_file or [])}
+    to_move = sorted(p for p in rdir.glob("*.md") if p.is_file() and p.name not in keep_set)
+    if not to_move:
+        data = {"reports_dir": str(rdir), "archive_dir": None, "moved_files": [], "kept_files": sorted(keep_set)}
+        emit(data, args.json, [f"No report/log files to archive in {rdir}."])
+        return 0
+
+    ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
+    suffix = f"_{re.sub(r'[^A-Za-z0-9_-]+', '_', args.label)}" if args.label else ""
+    hist_root = rdir / "history"
+    base_name = f"round_{ts}{suffix}"
+    dest = hist_root / base_name
+    counter = 2
+    while dest.exists():
+        dest = hist_root / f"{base_name}_{counter}"
+        counter += 1
+    dest.mkdir(parents=True, exist_ok=False)
+
+    moved: list[str] = []
+    for p in to_move:
+        shutil.move(str(p), str(dest / p.name))
+        moved.append(p.name)
+
+    data = {"reports_dir": str(rdir), "archive_dir": str(dest), "moved_files": moved, "kept_files": sorted(keep_set)}
+    lines = [f"Archived {len(moved)} report/log file(s) to {dest}"] + [f"  - {m}" for m in moved]
+    if keep_set:
+        lines.append(f"Kept active: {sorted(keep_set)}")
+    emit(data, args.json, lines)
+    return 0
