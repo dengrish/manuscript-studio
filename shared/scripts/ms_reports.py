@@ -93,6 +93,7 @@ def cmd_hash(args: argparse.Namespace) -> int:
 
     resolved = [Path(f).resolve() for f in args.files]
     basename_counts = collections.Counter(p.name for p in resolved)
+    parent_counts = collections.Counter(f"{p.parent.name}/{p.name}" for p in resolved)
 
     for p in resolved:
         if not p.is_file():
@@ -104,7 +105,8 @@ def cmd_hash(args: argparse.Namespace) -> int:
             except ValueError:
                 key = p.name if basename_counts[p.name] == 1 else str(p).replace("\\", "/")
         elif basename_counts[p.name] > 1:
-            key = f"{p.parent.name}/{p.name}"
+            p_key = f"{p.parent.name}/{p.name}"
+            key = p_key if parent_counts[p_key] == 1 else str(p).replace("\\", "/")
         else:
             key = p.name
         files_list.append(key)
@@ -356,8 +358,26 @@ def cmd_validate(args: argparse.Namespace) -> int:
     return 0 if res["valid"] else 1
 
 
+def _md_code_cell(val: str) -> str:
+    s = val.strip().replace("|", "\\|").replace("\n", " ")
+    if not s:
+        return "—"
+    ticks = max((len(m.group(0)) for m in re.finditer(r"`+", s)), default=0) + 1
+    fence = "`" * ticks
+    pad = " " if s.startswith("`") or s.endswith("`") else ""
+    return f"{fence}{pad}{s}{pad}{fence}"
+
+
 def cmd_inventory(args: argparse.Namespace) -> int:
     rdir = Path(args.reports_dir).resolve()
+    ms_resolved: list[Path] = []
+    for mp in (args.manuscript or []):
+        p = Path(mp).resolve()
+        if not p.is_file():
+            print(f"ERROR: Manuscript file not found: {p}", file=sys.stderr)
+            return 1
+        ms_resolved.append(p)
+
     if not rdir.is_dir():
         data = {
             "reports_dir": str(rdir),
@@ -366,8 +386,11 @@ def cmd_inventory(args: argparse.Namespace) -> int:
             "invalid_reports": [],
             "reports": [],
             "totals": {"proposed": 0, "approved": 0, "rejected": 0},
+            "active_priorities": {"HIGH": 0, "MEDIUM": 0, "LOW": 0},
             "stale_reports": [],
             "conflicts": [],
+            "dependencies": [],
+            "dangling_dependencies": [],
             "polish_only_eligible": True,
         }
         emit(data, args.json, [f"No reports directory found at {rdir} (0 reports -> polish-only eligible)."])
@@ -378,7 +401,6 @@ def cmd_inventory(args: argparse.Namespace) -> int:
 
     live_hashes_exact: dict[str, str] = {}
     live_hashes_basename: dict[str, str] = {}
-    ms_resolved = [Path(mp).resolve() for mp in (args.manuscript or []) if Path(mp).is_file()]
     ms_basename_counts = collections.Counter(p.name for p in ms_resolved)
     for p in ms_resolved:
         h = sha256_file(p).lower()
@@ -545,6 +567,8 @@ def cmd_inventory(args: argparse.Namespace) -> int:
         flag = " [STALE]" if r["stale"] else ""
         vflag = "" if r["valid"] else f" [INVALID: {len(r['errors'])} errors]"
         lines.append(f"  - {r['file']} ({r['skill']}): {r['card_count']} cards, self-review={r['self_review_status']}{flag}{vflag}")
+        if not r["valid"]:
+            lines.extend(f"      * {err}" for err in r["errors"])
     if conflicts:
         lines.append(f"Detected conflicts ({len(conflicts)}):")
         lines.extend(f"  ! [{c['type']}] {c['summary']}" for c in conflicts)
@@ -581,18 +605,28 @@ def cmd_inventory(args: argparse.Namespace) -> int:
             key=lambda x: (prio_rank.get(x["priority"], 9), x["report"], x["id"]),
         )
         for item in sorted_cards:
-            c_str = ", ".join(conflict_map.get(item["id"], [])) or "none"
-            d_str = ", ".join(dep_map.get(item["id"], [])) or "none"
-            safe_title = item["title"].replace("|", "\\|")
-            safe_target = (item["target_key"] or item["target"]).replace("|", "\\|")
+            c_str = (", ".join(conflict_map.get(item["id"], [])) or "none").replace("|", "\\|")
+            d_str = (", ".join(dep_map.get(item["id"], [])) or "none").replace("|", "\\|")
+            safe_title = item["title"].replace("|", "\\|").replace("\n", " ")
+            src_ref = f"{item['report']}:{item['line']}"
             md_lines.append(
-                f"| `{item['id']}` | {item['priority']} | `{item['status']}` | "
-                f"`{item['report']}:{item['line']}` | `{item['category']}` | `{safe_target}` | "
-                f"{c_str} | {d_str} | {safe_title} |"
+                f"| {_md_code_cell(item['id'])} | {item['priority']} | {_md_code_cell(item['status'])} | "
+                f"{_md_code_cell(src_ref)} | {_md_code_cell(item['category'])} | "
+                f"{_md_code_cell(item['target_key'] or item['target'])} | {c_str} | {d_str} | {safe_title} |"
             )
+        if totals["rejected"]:
+            md_lines.append("")
+            md_lines.append(f"**Rejected cards (excluded from active table):** {totals['rejected']}")
         if stale_reports:
             md_lines.append("")
             md_lines.append(f"**Stale reports:** {', '.join(s['report'] for s in stale_reports)}")
+        if invalid_reports:
+            md_lines.append("")
+            md_lines.append(f"**Invalid reports ({len(invalid_reports)}):**")
+            for r in reports_summary:
+                if not r["valid"]:
+                    errs = "; ".join(r["errors"]) if r["errors"] else "schema error"
+                    md_lines.append(f"- `{r['file']}`: {errs}")
         print("\n".join(md_lines))
     else:
         emit(data, args.json, lines)
@@ -687,6 +721,23 @@ def cmd_restore(args: argparse.Namespace) -> int:
         return 1
     manifest = json.loads(read_text_utf8(manifest_path))
 
+    extra_rdirs = [bk_dir.parent.parent] if bk_dir.parent.name == "backups" else []
+    try:
+        allowed, lock_lines = enforce_manuscript_write_lock(
+            target_paths=[Path(e["original_path"]) for e in manifest["files"]],
+            reports_dir=getattr(args, "reports_dir", None),
+            global_config=getattr(args, "global_config", None),
+            extra_reports_dirs=extra_rdirs,
+            dry_run=bool(args.dry_run),
+        )
+    except Exception as exc:
+        print(f"ERROR: Write-lock check failed: {exc}", file=sys.stderr)
+        return 1
+    if not allowed:
+        for ll in lock_lines:
+            print(ll, file=sys.stderr)
+        return 1
+
     for entry in manifest["files"]:
         if not entry["existed"]:
             continue
@@ -739,8 +790,18 @@ def cmd_archive_round(args: argparse.Namespace) -> int:
     if not rdir.is_dir():
         print(f"ERROR: Reports directory not found: {rdir}", file=sys.stderr)
         return 1
-    keep_set = {Path(k).name for k in (args.keep_file or [])}
-    to_move = sorted(p for p in rdir.glob("*.md") if p.is_file() and p.name not in keep_set)
+    only_raw = getattr(args, "only", None) or []
+    keep_raw = args.keep_file or []
+    if only_raw and keep_raw:
+        print("ERROR: Cannot combine --only and --keep-file.", file=sys.stderr)
+        return 1
+    if only_raw:
+        only_set = {Path(o).name for o in only_raw}
+        to_move = sorted(p for p in rdir.glob("*.md") if p.is_file() and p.name in only_set)
+        keep_set = {p.name for p in rdir.glob("*.md") if p.is_file() and p.name not in only_set}
+    else:
+        keep_set = {Path(k).name for k in keep_raw}
+        to_move = sorted(p for p in rdir.glob("*.md") if p.is_file() and p.name not in keep_set)
     if not to_move:
         data = {"reports_dir": str(rdir), "archive_dir": None, "moved_files": [], "kept_files": sorted(keep_set)}
         emit(data, args.json, [f"No report/log files to archive in {rdir}."])
@@ -876,6 +937,51 @@ def check_write_allowed(
         f"  Local overrides:  {state['local_overrides'] or '{}'} ({state['local_config_path'] or 'none'})",
     ] + [f"  To re-enable: {c}" for c in re_cmds]
     return False, res, lines
+
+
+def enforce_manuscript_write_lock(
+    *,
+    target_paths: list[Path],
+    reports_dir: str | Path | None = None,
+    global_config: str | Path | None = None,
+    extra_reports_dirs: list[Path] | None = None,
+    dry_run: bool = False,
+) -> tuple[bool, list[str]]:
+    """Unified fail-closed write-lock gate shared by all manuscript-mutating CLI commands."""
+    if dry_run:
+        return True, []
+    gpath = Path(os.path.abspath(global_config)) if global_config else None
+    candidate_rdirs: list[Path] = []
+    seen: set[str] = set()
+
+    def _add(p: Path) -> None:
+        key = os.path.abspath(p)
+        if key not in seen:
+            seen.add(key)
+            candidate_rdirs.append(Path(key))
+
+    if reports_dir is not None:
+        _add(Path(reports_dir))
+    for extra in (extra_reports_dirs or []):
+        if extra.exists() or extra.is_symlink():
+            _add(extra)
+    for tp in target_paths:
+        raw_parent = Path(os.path.abspath(tp)).parent
+        res_parent = tp.resolve().parent
+        for parent in (raw_parent, res_parent):
+            cand = parent / "manuscript_reports"
+            if cand.exists() or cand.is_symlink():
+                _add(cand)
+
+    if not candidate_rdirs:
+        allowed, _, lines = check_write_allowed("manuscript", gpath, None)
+        return allowed, ([] if allowed else lines)
+
+    for rdir in candidate_rdirs:
+        allowed, _, lines = check_write_allowed("manuscript", gpath, rdir)
+        if not allowed:
+            return False, lines
+    return True, []
 
 
 def cmd_config(args: argparse.Namespace) -> int:

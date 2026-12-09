@@ -198,12 +198,16 @@ class TestPluginPackaging(unittest.TestCase):
             "--skip-polish",
             "--wave 2",
             "--review-only",
+            "Single-wave explicit subset",
+            "Autonomous policy",
             "skill_feedback/ms-studio.md",
             "[ms-review](../ms-review/SKILL.md)",
             "[ms-synthesize](../ms-synthesize/SKILL.md)",
             "[ms-evolve](../ms-evolve/SKILL.md)",
         ):
             self.assertIn(token, studio, f"ms-studio missing {token}")
+        self.assertIn("--only", rev_orch)
+        self.assertIn("--reports-dir", syn)
 
 
 class TestHashValidateAndInventory(unittest.TestCase):
@@ -2140,6 +2144,383 @@ recommendation_count: 1
             self.assertIn("| SCR-01 |", out)
             self.assertIn("04_analysis_audit.md:", out)
             self.assertLess(out.index("`SCR-01`"), out.index("`CUT-01`"), "HIGH priority must precede LOW priority")
+
+
+class TestV081HardeningAndFeatures(unittest.TestCase):
+    def test_v081_c1_m1_anti_backtracking_ranges_and_conjunction_bio_panels(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            draft.write_text(
+                """# Title
+
+## Results
+In Figs. 1 and 77.5% of isolates passed. In Figs. 1 and 120% of baseline was observed.
+In Tables 1 and 42:1 ratio was observed. In Figs. 1 and 12,000 genomes were screened.
+In Tables 1 and 12.5 mg/ml remained active. In Figs. 1–2, 42; sensitivity fell (see Figs. 1–2, 42).
+In Figs. 1–2, 5 and 10 ng/ml yielded signal.
+In Fig. 1A and T cells expanded alongside Fig. 1A and B cells on Fig. 1A and X chromosome.
+Meanwhile Fig. 1a and p values, Fig. 1a and t tests, and Fig. 1a and x axis remained stable.
+
+<!-- FIGURE-PLACEHOLDER: Fig. 1 | status: pending-render -->
+**Fig. 1 | Main plot.**
+- **Panel a:** Summary.
+- **Panel b:** Breakdown.
+<!-- /FIGURE-PLACEHOLDER -->
+
+**Fig. 2 | Second plot.**
+**Table 1 | Summary table.**
+""",
+                encoding="utf-8",
+            )
+            cp = run_cli("preflight", "--draft", str(draft), "--json")
+            self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+            self.assertTrue(json.loads(cp.stdout)["HARD_INVARIANTS"]["passed"])
+
+            # C1 + M1: audit-diff --strict-no-numeric-change catches mutating every protected prose number!
+            bk = root / "bk"
+            self.assertEqual(run_cli("snapshot", "--files", str(draft), "--out", str(bk)).returncode, 0)
+            draft.write_text(
+                draft.read_text(encoding="utf-8")
+                .replace("77.5%", "88.5%")
+                .replace("12,000", "22,000")
+                .replace("42;", "55;")
+                .replace("5 and 10 ng/ml", "6 and 11 ng/ml"),
+                encoding="utf-8",
+            )
+            cp_mut = run_cli("audit-diff", "--before", str(bk), "--draft", str(draft), "--strict-no-numeric-change", "--json")
+            self.assertEqual(cp_mut.returncode, 1)
+            nd = json.loads(cp_mut.stdout)["numeric_diff"]
+            for tok in ("77.5%", "12000", "42", "5", "10"):
+                self.assertIn(tok, nd["unaccounted_dropped_tokens"])
+            for tok in ("88.5%", "22000", "55", "6", "11"):
+                self.assertIn(tok, nd["added_tokens"])
+
+            # Real broken range list & real undefined conjunction panel STILL caught
+            bad = root / "bad.md"
+            bad.write_text(
+                """# T
+
+## Results
+See Figs. 1–2, 4, and 99. Also Fig. 1a and z show drift.
+
+<!-- FIGURE-PLACEHOLDER: Fig. 1 | status: pending-render -->
+**Fig. 1 | Main.**
+- **Panel a:** A.
+- **Panel b:** B.
+<!-- /FIGURE-PLACEHOLDER -->
+
+**Fig. 2 | B.**
+**Fig. 4 | D.**
+""",
+                encoding="utf-8",
+            )
+            cp_bad = run_cli("preflight", "--draft", str(bad), "--json")
+            self.assertEqual(cp_bad.returncode, 1)
+            blk = " ".join(json.loads(cp_bad.stdout)["HARD_INVARIANTS"]["blockers"])
+            self.assertIn("Fig. 99", blk)
+            self.assertIn("['z']", blk)
+
+    def test_v081_c2_i1_restore_write_lock_and_symlink_renumber(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            gcfg = root / "global_cfg.json"
+            rdir = root / "manuscript_reports"
+            rdir.mkdir()
+            draft = root / "draft.md"
+            draft.write_text("# V1\n", encoding="utf-8")
+            bk = rdir / "backups" / "snap1"
+            self.assertEqual(run_cli("snapshot", "--files", str(draft), "--out", str(bk)).returncode, 0)
+            draft.write_text("# V2\n", encoding="utf-8")
+
+            # Global --read-only blocks restore while --dry-run still works
+            self.assertEqual(run_cli("config", "set", "--read-only", "--global-config", str(gcfg)).returncode, 0)
+            self.assertEqual(run_cli("restore", "--backup", str(bk), "--dry-run", "--global-config", str(gcfg)).returncode, 0)
+            cp_blk_g = run_cli("restore", "--backup", str(bk), "--global-config", str(gcfg))
+            self.assertEqual(cp_blk_g.returncode, 1)
+            self.assertIn("LOCKED", cp_blk_g.stderr)
+            self.assertEqual(draft.read_text(encoding="utf-8"), "# V2\n")
+
+            # Unlock global, lock local manuscript_reports/ -> restore auto-detects local lock & blocks!
+            self.assertEqual(run_cli("config", "set", "--allow-all", "--global-config", str(gcfg)).returncode, 0)
+            self.assertEqual(
+                run_cli("config", "set", "--scope", "local", "--reports-dir", str(rdir), "--allow-manuscript-edits", "false", "--global-config", str(gcfg)).returncode,
+                0,
+            )
+            cp_blk_l = run_cli("restore", "--backup", str(bk), "--global-config", str(gcfg))
+            self.assertEqual(cp_blk_l.returncode, 1)
+            self.assertEqual(draft.read_text(encoding="utf-8"), "# V2\n")
+
+            # Symlinked draft (docs/draft.md -> ../src/draft.md) respects docs/manuscript_reports/studio_config.json!
+            if os.name != "nt":
+                src_dir = root / "src"
+                docs_dir = root / "docs"
+                src_dir.mkdir()
+                docs_dir.mkdir()
+                real_draft = src_dir / "draft.md"
+                orig = "# T\n\n## Results\nSecond [2] then [1].\n\n## References\n\n1. A.\n2. B.\n"
+                real_draft.write_text(orig, encoding="utf-8")
+                sym_draft = docs_dir / "draft.md"
+                sym_draft.symlink_to(real_draft)
+                docs_rdir = docs_dir / "manuscript_reports"
+                docs_rdir.mkdir()
+                self.assertEqual(
+                    run_cli("config", "set", "--scope", "local", "--reports-dir", str(docs_rdir), "--allow-manuscript-edits", "false", "--global-config", str(gcfg)).returncode,
+                    0,
+                )
+                cp_sym = run_cli("renumber", "--draft", str(sym_draft), "--citations", "--global-config", str(gcfg))
+                self.assertEqual(cp_sym.returncode, 1)
+                self.assertIn("LOCKED", cp_sym.stderr)
+                self.assertEqual(real_draft.read_text(encoding="utf-8"), orig)
+
+    def test_v081_c3_c4_m8_m3_m4_i2_triage_invalid_audit_text_hash_collision_and_archive_only(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.template.md"
+            draft.write_text("# T\n\n## Results\nValue is {{main_auc}}.\n", encoding="utf-8")
+            sha = hashlib.sha256(draft.read_bytes()).hexdigest()
+
+            # m4: missing reports-dir JSON includes stable schema keys
+            cp_empty = run_cli("inventory", "--reports-dir", str(root / "no_reports"), "--json")
+            self.assertEqual(cp_empty.returncode, 0)
+            empty_data = json.loads(cp_empty.stdout)
+            for k in ("active_priorities", "dependencies", "dangling_dependencies"):
+                self.assertIn(k, empty_data)
+
+            # M8: missing --manuscript fails closed (exit 1)
+            self.assertEqual(
+                run_cli("inventory", "--reports-dir", str(root / "no_reports"), "--manuscript", str(root / "missing.md")).returncode, 1
+            )
+
+            # C3 + I2a: inventory --strict --triage-md prints invalid report errors, rejected count, and escapes pipes/backticks
+            rdir = root / "manuscript_reports"
+            rdir.mkdir()
+            (rdir / "01_lit_novelty.md").write_text(
+                f"""---
+skill: ms-novelty
+generated_at: "2026-12-09T02:00:00Z"
+manuscript_files:
+  - draft.template.md
+manuscript_sha256:
+  draft.template.md: "{sha}"
+target_venue: "Nature"
+self_review_status: PASSED
+recommendation_count: 2
+---
+
+### [LIT-01] Cite `foo|bar` baseline
+- **Priority:** HIGH
+- **Category:** `add_citation`
+- **Target:** `draft.template.md :: Results | `foo``
+- **Status:** `proposed`
+- **Depends On:** `none`
+- **Potential Conflicts:** `none`
+- **Evidence & Rationale:** Missing baseline.
+- **Action:** Add citation.
+- **Self-Review Check:** `VERIFIED` — ok.
+
+### [LIT-02] Rejected card
+- **Priority:** LOW
+- **Category:** `add_citation`
+- **Target:** `draft.template.md :: Discussion`
+- **Status:** `rejected`
+- **Depends On:** `none`
+- **Potential Conflicts:** `none`
+- **Evidence & Rationale:** Minor.
+- **Action:** Optional.
+- **Self-Review Check:** `VERIFIED` — ok.
+
+## Self-Review Audit Log
+- Checked 2.
+""",
+                encoding="utf-8",
+            )
+            (rdir / "02_structure_cohesion.md").write_text(
+                f"""---
+skill: ms-structure
+generated_at: "2026-12-09T02:00:00Z"
+manuscript_files:
+  - draft.template.md
+manuscript_sha256:
+  draft.template.md: "{sha}"
+target_venue: "Nature"
+self_review_status: PASSED
+recommendation_count: 1
+---
+
+### [STR-01] Missing audit log report
+- **Priority:** MEDIUM
+- **Category:** `reorder_sections`
+- **Target:** `draft.template.md :: Results`
+- **Status:** `proposed`
+- **Depends On:** `none`
+- **Potential Conflicts:** `none`
+- **Evidence & Rationale:** Flow.
+- **Action:** Reorder.
+- **Self-Review Check:** `VERIFIED` — ok.
+""",
+                encoding="utf-8",
+            )
+            cp_tri = run_cli("inventory", "--reports-dir", str(rdir), "--manuscript", str(draft), "--strict", "--triage-md")
+            self.assertEqual(cp_tri.returncode, 1)
+            self.assertIn("**Invalid reports (1):**", cp_tri.stdout)
+            self.assertIn("02_structure_cohesion.md", cp_tri.stdout)
+            self.assertIn("Self-Review Audit Log", cp_tri.stdout)
+            self.assertIn("**Rejected cards (excluded from active table):** 1", cp_tri.stdout)
+            self.assertIn("\\|", cp_tri.stdout)
+
+            # I2b: archive-round --only moves ONLY the named stale file and rejects --only + --keep-file
+            self.assertEqual(
+                run_cli("archive-round", "--reports-dir", str(rdir), "--only", "02_structure_cohesion.md", "--keep-file", "01_lit_novelty.md").returncode,
+                1,
+            )
+            cp_only = run_cli("archive-round", "--reports-dir", str(rdir), "--only", "02_structure_cohesion.md")
+            self.assertEqual(cp_only.returncode, 0, cp_only.stderr)
+            self.assertTrue((rdir / "01_lit_novelty.md").is_file())
+            self.assertFalse((rdir / "02_structure_cohesion.md").exists())
+
+            # C4: audit-diff non-JSON text mode prints dropped {{placeholder}} blocker explicitly!
+            bk = root / "bk"
+            self.assertEqual(run_cli("snapshot", "--files", str(draft), "--out", str(bk)).returncode, 0)
+            draft.write_text("# T\n\n## Results\nValue removed.\n", encoding="utf-8")
+            cp_aud = run_cli("audit-diff", "--before", str(bk), "--draft", str(draft))
+            self.assertEqual(cp_aud.returncode, 1)
+            self.assertIn("[BLOCKER] Template placeholder(s) dropped", cp_aud.stdout)
+            self.assertIn("{{main_auc}}", cp_aud.stdout)
+
+            # m3: hash parent/name collision without --base-dir falls back to full paths (no overwrite)
+            p1 = root / "a" / "sub" / "draft.md"
+            p2 = root / "b" / "sub" / "draft.md"
+            p1.parent.mkdir(parents=True)
+            p2.parent.mkdir(parents=True)
+            p1.write_text("alpha", encoding="utf-8")
+            p2.write_text("beta", encoding="utf-8")
+            cp_h = run_cli("hash", str(p1), str(p2), "--json")
+            self.assertEqual(cp_h.returncode, 0, cp_h.stderr)
+            hdata = json.loads(cp_h.stdout)
+            self.assertEqual(len(hdata["manuscript_sha256"]), 2)
+            self.assertEqual(len(set(hdata["manuscript_files"])), 2)
+
+    def test_v081_m2_m3_m4_m7_m1_m2_numbers_typed_yaml_flow_pandoc_h1_md_doi_and_math(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "pandoc.template.md"
+            nums = root / "numbers.json"
+            nums.write_text(
+                json.dumps(
+                    {
+                        "_meta": "ignored",
+                        "auroc": 0.9412,
+                        "cohorts": [{"n": 50}],
+                        "exp-2": 12,
+                        "2026_cohort": 99,
+                        "empty_dict": {},
+                        "empty_list": [],
+                        "null_metric": None,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            # M3 (flow list + ... closer), M4 (Pandoc H1 # Abstract / # Results / # Methods / # References),
+            # M2 + I3 ({{auroc:.3f}}, {{cohorts.0.n}}, {{exp-2}}, {{2026_cohort}}), m1 (\\$$), m2 ($5–10 [2] / $5M [1]), M7 ([DOI](https://...))
+            draft.write_text(
+                """---
+title: "Analyze color TODO: yaml"
+keywords: [
+  "phage",
+  "color"
+]
+...
+
+# Abstract
+We analysed {{cohorts.0.n}} genomes and achieved AUROC {{auroc:.3f}} [2].
+
+# Results
+Cost was $5–10 [2] (max=$20) and $5M [1] (max=$10M) across {{exp-2}} and {{2026_cohort}}.
+
+$$
+a &= b \\\\
+c &= d \\\\$$
+
+# Methods
+""" + ("methodword " * 50) + """
+
+# References
+
+1. Author A. First paper.
+
+[DOI](https://doi.org/10.1038/first)
+
+2. Author B. Second paper.
+
+[DOI](https://doi.org/10.1126/second)
+
+Notes: trailing prose.
+""",
+                encoding="utf-8",
+            )
+            cp = run_cli(
+                "preflight", "--draft", str(draft), "--numbers", str(nums), "--spelling", "uk", "--max-main-words", "35", "--json"
+            )
+            self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+            res = json.loads(cp.stdout)
+            self.assertTrue(res["HARD_INVARIANTS"]["passed"], res["HARD_INVARIANTS"]["blockers"])
+            self.assertLessEqual(res["word_counts"]["main_body_words"], 35)
+            self.assertEqual(res["PLACEHOLDER_STATUS"]["numbers_binding"]["missing_keys"], [])
+            self.assertEqual(res["PLACEHOLDER_STATUS"]["numbers_binding"]["null_keys"], [])
+            self.assertEqual(res["PLACEHOLDER_STATUS"]["numbers_binding"]["unused_keys"], [])
+            self.assertNotIn("Orphaned", " ".join(res["HARD_INVARIANTS"]["warnings"]))
+
+            # M2: digits inside {{exp-2}} and {{2026_cohort}} must NOT leak into numeric tokens
+            bk = root / "bk"
+            self.assertEqual(run_cli("snapshot", "--files", str(draft), "--out", str(bk)).returncode, 0)
+            cp_aud_ok = run_cli("audit-diff", "--before", str(bk), "--draft", str(draft), "--numbers", str(nums), "--strict-no-numeric-change", "--json")
+            self.assertEqual(cp_aud_ok.returncode, 0, cp_aud_ok.stdout)
+
+            # M7: renumber keeps final-ref [DOI](https://doi.org/10.1126/second) attached to Author B!
+            cp_ren = run_cli("renumber", "--draft", str(draft), "--citations")
+            self.assertEqual(cp_ren.returncode, 0, cp_ren.stderr)
+            updated = draft.read_text(encoding="utf-8")
+            self.assertLess(updated.index("1. Author B."), updated.index("https://doi.org/10.1126/second"))
+            self.assertLess(updated.index("https://doi.org/10.1126/second"), updated.index("2. Author A."))
+            self.assertLess(updated.index("2. Author A."), updated.index("Notes: trailing prose."))
+
+            # M2 + I3: referencing null_metric and empty_dict BOTH fail closed!
+            bad_tpl = root / "bad_tpl.md"
+            bad_tpl.write_text("# T\n\n## Results\nBad {{null_metric:.2f}} and {{empty_dict}}.\n", encoding="utf-8")
+            cp_bad = run_cli("preflight", "--draft", str(bad_tpl), "--numbers", str(nums), "--json")
+            self.assertEqual(cp_bad.returncode, 1)
+            blk = " ".join(json.loads(cp_bad.stdout)["HARD_INVARIANTS"]["blockers"])
+            self.assertIn("bound to null", blk)
+            self.assertIn("empty_dict", blk)
+
+            # M3: parse_frontmatter accepts `...` closer and JSON-unescapes quoted Windows-style keys
+            rep = root / "08_consistency_audit.md"
+            rep.write_text(
+                f"""---
+skill: ms-consistency
+generated_at: "2026-12-09T02:10:00Z"
+manuscript_files:
+  - "C:\\\\Users\\\\dev\\\\draft.md"
+manuscript_sha256:
+  "C:\\\\Users\\\\dev\\\\draft.md": "{hashlib.sha256(b'x').hexdigest()}"
+target_venue: "Nature"
+self_review_status: PASSED
+recommendation_count: 0
+...
+
+## Recommendations
+No changes recommended.
+
+## Self-Review Audit Log
+- Checked 0.
+""",
+                encoding="utf-8",
+            )
+            cp_val = run_cli("validate", str(rep), "--json")
+            self.assertEqual(cp_val.returncode, 0, cp_val.stdout + cp_val.stderr)
+            vdata = json.loads(cp_val.stdout)
+            self.assertIn("C:\\Users\\dev\\draft.md", vdata["frontmatter"]["manuscript_sha256"])
 
 
 if __name__ == "__main__":

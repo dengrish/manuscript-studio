@@ -27,7 +27,7 @@ from ms_core import (
     unmask_spans,
     write_text_atomic,
 )
-from ms_reports import check_write_allowed
+from ms_reports import enforce_manuscript_write_lock
 
 
 # ---------------------------------------------------------------------------
@@ -88,7 +88,10 @@ SUPERSCRIPT_MAP = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789
 # Plural labels disallow comma-only continuation after ranges ("Figs. 1–2, 120 genomes") and require comma-only lists
 # without "and"/"&" to terminate cleanly at punctuation/EOS (preventing "Figs. 1, 2, 120 genomes").
 # Panel continuations require an anchored panel letter, same case, and reject stats/bio tokens ("p-value", "e.g.", "E. coli", "R^2", "N/A").
-_PTAIL_GUARD = r"(?!\w|[-–]\w|\.[A-Za-z]|\.\s+[a-z]|[\^/(]|\s*[=<>≈≤≥~])"
+_PTAIL_GUARD = (
+    r"(?!\w|[-–]\w|\.[A-Za-z]|\.\s+[a-z]|[\^/(]|\s*[=<>≈≤≥~]"
+    r"|\s+(?:cells?|values?|tests?|scores?|ax(?:is|es)|chromosomes?|strains?|types?|groups?|samples?|isolates?|genes?|clades?)\b)"
+)
 _PTAIL_COMMA_END = r"(?=[,;)\]]|\.(?![A-Za-z]|\s+[a-z])|\s+(?:and\b|&)|$)"
 _LO_PTAIL = (
     rf"(?:"
@@ -109,7 +112,7 @@ def _fig_range(pfx: str) -> str:
         rf"{pfx}\d+(?:"
         rf"(?-i:[a-z])\s*[–-]\s*(?:{pfx}\d+)?(?-i:[a-z])(?!\w){_LO_PTAIL}"
         rf"|(?-i:[A-Z])\s*[–-]\s*(?:{pfx}\d+)?(?-i:[A-Z])(?!\w){_HI_PTAIL}"
-        rf"|\s*[–-]\s*{pfx}\d+(?:[a-zA-Z](?!\w))?"
+        rf"|\s*[–-]\s*{pfx}\d+(?:[a-zA-Z](?!\w)|(?!\d))"
         rf")"
     )
 
@@ -119,7 +122,8 @@ def _fig_nonrange(pfx: str) -> str:
         rf"{pfx}\d+(?:"
         rf"(?-i:[a-z])(?!\w){_LO_PTAIL}"
         rf"|(?-i:[A-Z])(?!\w){_HI_PTAIL}"
-        rf")?"
+        rf"|(?!\d)"
+        rf")"
     )
 
 
@@ -128,29 +132,27 @@ def _fig_single(pfx: str) -> str:
 
 
 def _num_range(pfx: str) -> str:
-    return rf"{pfx}\d+\s*[–-]\s*{pfx}\d+"
+    return rf"{pfx}\d+\s*[–-]\s*{pfx}\d+(?!\d)"
 
 
 def _num_nonrange(pfx: str) -> str:
-    return rf"{pfx}\d+"
+    return rf"{pfx}\d+(?!\d)"
 
 
 def _num_only_single(pfx: str) -> str:
-    return rf"{pfx}\d+(?:\s*[–-]\s*{pfx}\d+)?"
+    return rf"{pfx}\d+(?:\s*[–-]\s*{pfx}\d+)?(?!\d)"
 
 
-_LIST_ITEM_GUARD = r"(?!\.\d|,\d{3}(?!\d)|:\d|%)"
+_LIST_ITEM_GUARD = r"(?!\d|\.\d|,\d{3}(?!\d)|:\d|%|\s+[A-Za-zµμ]{1,5}/[A-Za-z])"
 _LIST_COMMA_END = r"(?=[;)\]]|,(?!\d)|\.(?!\d)|:(?!\d)|$)"
 
 
 def _plural_list(first_nonrange: str, first_range: str, next_atom: str) -> str:
-    first = rf"(?:{first_range}|{first_nonrange})"
     guarded_next = rf"{next_atom}{_LIST_ITEM_GUARD}"
     return (
-        rf"({first}(?:"
-        rf"(?:\s*,\s*{guarded_next})*(?:\s*,\s*and\s+|\s+and\s+|\s*&\s*){guarded_next}"
-        rf"|(?:\s*,\s*{guarded_next})+{_LIST_COMMA_END}"
-        rf")?)"
+        rf"({first_range}(?:(?:\s*,\s*{guarded_next})*(?:\s*,\s*and\s+|\s+and\s+|\s*&\s*){guarded_next})?"
+        rf"|{first_nonrange}(?:(?:\s*,\s*{guarded_next})*(?:\s*,\s*and\s+|\s+and\s+|\s*&\s*){guarded_next}"
+        rf"|(?:\s*,\s*{guarded_next})+{_LIST_COMMA_END})?)"
     )
 
 
@@ -232,10 +234,11 @@ def _split_sections(scanned: list[MdLine]) -> list[dict[str, Any]]:
         if ln.in_fence or ln.in_frontmatter:
             continue
         m_h2 = re.match(r"^##\s+(.+?)\s*$", ln.text)
-        m_h1_ref = re.match(r"^#\s+(References|Bibliography)(?:\s*[:—-].*)?$", ln.text, re.IGNORECASE)
-        if (m_h2 and not ln.text.startswith("###")) or m_h1_ref:
+        m_h1 = re.match(r"^#\s+(.+?)\s*$", ln.text) if not ln.text.startswith("##") else None
+        is_h1_sec = bool(m_h1 and _classify_section(m_h1.group(1).strip()) != "other")
+        if (m_h2 and not ln.text.startswith("###")) or is_h1_sec:
             sections.append({"heading": cur_heading, "lines": cur_lines})
-            cur_heading = (m_h2.group(1) if m_h2 else m_h1_ref.group(1)).strip()  # type: ignore[union-attr]
+            cur_heading = (m_h2.group(1) if m_h2 else m_h1.group(1)).strip()  # type: ignore[union-attr]
             cur_lines = []
         else:
             cur_lines.append(ln)
@@ -737,6 +740,7 @@ def _extract_numeric_tokens(text: str, *, shelved_content_only: bool = False) ->
         cleaned = re.sub(r"(!?\[[^\]]*\])\([^)]+\)", r"\1", cleaned)
         cleaned = re.sub(r"https?://\S+", " ", cleaned)
         cleaned = _strip_true_citations(cleaned)
+        cleaned = re.sub(r"\{\{[A-Za-z0-9_.:-]+\}\}", " ", cleaned)
         for pat, _ in CITE_DISPLAY_PATTERNS:
             cleaned = re.sub(pat, " ", cleaned, flags=re.IGNORECASE)
         for m in re.finditer(r"(?<![A-Za-z0-9_.])(-?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?%?)", cleaned):
@@ -766,15 +770,34 @@ def _has_malformed_template_tokens(scanned: list[MdLine]) -> bool:
     return False
 
 
-def _flatten_numbers_keys(obj: dict[str, Any], prefix: str = "") -> set[str]:
-    keys: set[str] = set()
-    for k, v in obj.items():
-        full = f"{prefix}.{k}" if prefix else str(k)
-        if isinstance(v, dict) and v:
-            keys.update(_flatten_numbers_keys(v, full))
-        else:
-            keys.add(full)
-    return keys
+def _flatten_numbers_keys(obj: Any, prefix: str = "") -> tuple[set[str], set[str]]:
+    scalar_keys: set[str] = set()
+    null_keys: set[str] = set()
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            full = f"{prefix}.{k}" if prefix else str(k)
+            if isinstance(v, (dict, list)):
+                if v:
+                    sk, nk = _flatten_numbers_keys(v, full)
+                    scalar_keys.update(sk)
+                    null_keys.update(nk)
+            elif v is None:
+                null_keys.add(full)
+            else:
+                scalar_keys.add(full)
+    elif isinstance(obj, list):
+        for idx, v in enumerate(obj):
+            full = f"{prefix}.{idx}" if prefix else str(idx)
+            if isinstance(v, (dict, list)):
+                if v:
+                    sk, nk = _flatten_numbers_keys(v, full)
+                    scalar_keys.update(sk)
+                    null_keys.update(nk)
+            elif v is None:
+                null_keys.add(full)
+            else:
+                scalar_keys.add(full)
+    return scalar_keys, null_keys
 
 
 # ---------------------------------------------------------------------------
@@ -868,16 +891,33 @@ def run_preflight_analysis(
                 "numbers_file": str(numbers_path),
                 "referenced_keys": sorted(referenced_keys),
                 "missing_keys": sorted(referenced_keys),
+                "null_keys": [],
                 "unused_keys": [],
             }
         else:
-            defined_keys = _flatten_numbers_keys(raw_nums)
-            missing_keys = sorted(referenced_keys - defined_keys)
+            scalar_keys, null_keys = _flatten_numbers_keys(raw_nums)
+            resolved_refs: set[str] = set()
+            missing_keys: list[str] = []
+            null_refs: list[str] = []
+            for raw_k in sorted(referenced_keys):
+                base_k = (
+                    raw_k.split(":", 1)[0]
+                    if (raw_k not in scalar_keys and raw_k not in null_keys and ":" in raw_k)
+                    else raw_k
+                )
+                if base_k in null_keys:
+                    null_refs.append(raw_k)
+                elif base_k in scalar_keys:
+                    resolved_refs.add(base_k)
+                else:
+                    missing_keys.append(raw_k)
             unused_keys = sorted(
-                k for k in (defined_keys - referenced_keys) if not any(seg.startswith("_") for seg in k.split("."))
+                k for k in (scalar_keys - resolved_refs) if not any(seg.startswith("_") for seg in k.split("."))
             )
             if missing_keys:
                 blockers.append(f"Unresolved template placeholder(s) missing from {numbers_path.name}: {missing_keys}.")
+            if null_refs:
+                blockers.append(f"Template placeholder(s) bound to null in {numbers_path.name}: {null_refs}.")
             if referenced_keys and unused_keys:
                 preview = unused_keys[:10]
                 suffix = f" (+{len(unused_keys) - 10} more)" if len(unused_keys) > 10 else ""
@@ -886,6 +926,7 @@ def run_preflight_analysis(
                 "numbers_file": str(numbers_path),
                 "referenced_keys": sorted(referenced_keys),
                 "missing_keys": missing_keys,
+                "null_keys": null_refs,
                 "unused_keys": unused_keys,
             }
     sibling_templates = [str(p) for p in draft_path.parent.glob(f"{draft_path.stem}.template.md")]
@@ -1335,6 +1376,7 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
     )
     preflight_res["HARD_INVARIANTS"]["warnings"].extend(extra_warnings)
 
+    preflight_blocker_count = len(preflight_res["HARD_INVARIANTS"]["blockers"])
     blockers = list(preflight_res["HARD_INVARIANTS"]["blockers"])
     if unaccounted_dropped_tpl:
         blockers.append(f"Template placeholder(s) dropped without moving to SHELVED_RESULTS.md: {dict(unaccounted_dropped_tpl)}.")
@@ -1342,6 +1384,7 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
         blockers.append(
             f"Strict zero-number-mutation violation: dropped={dict(unaccounted_drops)}, added={dict(added_in_after)}."
         )
+    extra_blockers = blockers[preflight_blocker_count:]
 
     result = {
         "before_snapshot": str(bk_dir),
@@ -1364,6 +1407,11 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
 
     lines = _format_preflight_lines(preflight_res, f"Audit-Diff: {draft_after.name} vs {bk_dir.name}")
     lines.append(f"Audit-Diff Verdict: {'PASS' if result['passed'] else 'FAIL'} ({len(blockers)} total blocker(s))")
+    lines.extend(f"  [BLOCKER] {b}" for b in extra_blockers)
+    if unaccounted_dropped_tpl:
+        lines.append(f"  - Unaccounted dropped template placeholders: {dict(unaccounted_dropped_tpl)}")
+    if moved_tpl_to_shelved:
+        lines.append(f"  - Template placeholders moved to shelved: {dict(moved_tpl_to_shelved)}")
     lines.append(
         f"Numeric diff: unaccounted_drops={sum(unaccounted_drops.values())}, "
         f"moved_to_shelved={sum(moved_to_shelved.values())}, added={sum(added_in_after.values())}"
@@ -1423,7 +1471,8 @@ def _parse_ref_entries(refs_text: str) -> tuple[str, dict[int, tuple[str, str]],
     ref_entry_re = re.compile(r"^(\s*(?:\[(\d+)\]|\*\*(\d+)\.\*\*|(\d+)\.)\s+)(.*)$")
     hr_re = re.compile(r"^\s*[-*_]{3,}\s*$")
     ref_cont_id_re = re.compile(
-        r"^[<\[]?\s*(?:https?://|doi\s*:|pmid\s*:|pmcid\s*:|arxiv\s*:|biorxiv\s*:|medrxiv\s*:|10\.\d{4,9}/)",
+        r"^(?:[<\[]?\s*(?:https?://|doi\s*:|pmid\s*:|pmcid\s*:|arxiv\s*:|biorxiv\s*:|medrxiv\s*:|10\.\d{4,9}/)"
+        r"|\[[^\]]+\]\(\s*https?://)",
         re.IGNORECASE,
     )
     all_lines = refs_text.splitlines()
@@ -1510,26 +1559,26 @@ def _rewrite_citations_in_prose(text: str, mapping: dict[int, int]) -> str:
 
 
 def cmd_renumber(args: argparse.Namespace) -> int:
-    draft_path = Path(args.draft).resolve()
+    raw_draft = Path(args.draft)
+    draft_path = raw_draft.resolve()
     if not draft_path.is_file():
         print(f"ERROR: Draft file not found: {draft_path}", file=sys.stderr)
         return 1
-    if not args.dry_run:
-        gpath = Path(os.path.abspath(args.global_config)) if getattr(args, "global_config", None) else None
-        if getattr(args, "reports_dir", None):
-            rdir: Path | None = Path(os.path.abspath(args.reports_dir))
-        else:
-            candidate = draft_path.parent / "manuscript_reports"
-            rdir = candidate if (candidate.exists() or candidate.is_symlink()) else None
-        try:
-            allowed, _, lock_lines = check_write_allowed("manuscript", gpath, rdir)
-        except Exception as exc:
-            print(f"ERROR: Write-lock check failed: {exc}", file=sys.stderr)
-            return 1
-        if not allowed:
-            for ll in lock_lines:
-                print(ll, file=sys.stderr)
-            return 1
+    raw_targets = [raw_draft] + [Path(p) for p in (args.supp or [])] + ([Path(args.refs)] if args.refs else [])
+    try:
+        allowed, lock_lines = enforce_manuscript_write_lock(
+            target_paths=raw_targets,
+            reports_dir=getattr(args, "reports_dir", None),
+            global_config=getattr(args, "global_config", None),
+            dry_run=bool(args.dry_run),
+        )
+    except Exception as exc:
+        print(f"ERROR: Write-lock check failed: {exc}", file=sys.stderr)
+        return 1
+    if not allowed:
+        for ll in lock_lines:
+            print(ll, file=sys.stderr)
+        return 1
     supp_paths = [Path(p).resolve() for p in (args.supp or [])]
     refs_path = Path(args.refs).resolve() if args.refs else None
 

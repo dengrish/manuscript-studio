@@ -26,7 +26,7 @@ Read [report_contract.md](../../shared/references/report_contract.md), [writing_
 ## Non-Negotiable Guardrails
 
 1. **Write-Lock & Pre-Edit Safety Snapshot:** Before doing ANY work or editing/creating any manuscript, supplement, references, `SHELVED_RESULTS.md` (or legacy `CUT_FINDINGS.md`), `numbers.json`, companion doc, analysis script, or tool-repo file, verify manuscript edits are enabled (`report_tools.py config check --action manuscript --reports-dir "<manuscript_dir>/manuscript_reports"`—if exit code != 0, **STOP IMMEDIATELY** without modifying any file!). Then check `git status` / branch state (when patching a separate tool repo, verify it is on a clean writable branch or confirm with the user at Gate 1) and run `report_tools.py snapshot` across **every** file that may be modified OR newly created (e.g., `CITATION.cff`, new unit tests, tutorials) so `report_tools.py restore` rolls back cleanly.
-2. **Causality Order & Human Gates:** Always run compute/experiments *before* structural/prose edits (Stage 1 -> Gate 2 -> Stages 2–5). Never run heavy compute or edit live manuscript files before **Gate 1** approval (unless the user explicitly requested an autonomous run).
+2. **Causality Order & Human Gates:** Always run compute/experiments *before* structural/prose edits (Stage 1 -> Gate 2 -> Stages 2–5). Never run heavy compute or edit live manuscript files before **Gate 1** approval (unless the user explicitly requested `--autonomous`, in which case honor all user-marked `rejected` cards, auto-approve only non-destructive `Quick Win`/`Medium` compute and `Option A` edits, defer `Major >1 day` compute, `Option B` `full_rearchitecture`, and dirty tool-repo patches to `DEFERRED_BACKLOG.md`, and route any `FALSIFIED` Gate-2 outcome strictly to claim narrowing or `SHELVED_RESULTS.md`).
 3. **Adversarial Diagnostics Before Prose:** Every new, verified, or rescued computation in Stage 1 MUST pass an independent read-only audit against the 9-point `/ms-scrutinize` checklist (including Axis 9 anti-false-falsification checks) before its numbers enter the manuscript.
 4. **Placeholder-First Figures:** Do **NOT** render figures by default. In Stage 3, incorporate approved `/ms-figures` designs as structured `<!-- FIGURE-PLACEHOLDER: Fig. N -->` text blocks. Render final figures **only** when the user explicitly requests `--render-figures` (executed in Stage 5 Step 3 after prose, analyses, and renumbering pass Steps 1–2, and before Step 4's diff audit).
 5. **Unified Prose Standards (`scidedense` + `/sciwrite` + `/humanizer`):** Apply [writing_contract.md](../../shared/references/writing_contract.md) during all prose edits—honoring all 8 semantic/provenance locks, zero prose em/spaced-en dashes, the **stylistic humanizer ban on archival Supplements**, `*.template.md` `{{placeholder}}` preservation, and defect-anchored anti-churn.
@@ -97,7 +97,7 @@ Record the printed rollback command for the final closeout report.
 2. Enforce strict compute hygiene on every script: one focused question per script, falsificationist framing (never tune to "confirm"), explicit in-code assertions (optimizer bounds, physical validity, `None` lookups), log raw inputs, exact denominators, all tested subgroups, and negative controls.
 3. **Mandatory Adversarial Diagnostics Gate:** Before updating `numbers.json` or writing any new result into the draft, invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, Role `Adversarial Compute Auditor`) to audit every newly produced script and output against the 9-point `/ms-scrutinize` checklist (including Axis 9 anti-false-falsification checks). Downgrade or flag any failing claim.
 4. Write `manuscript_reports/EXPERIMENT_LOG.md` documenting each executed `Rec-ID`, script path, exact raw/rounded metrics, units/denominators, statistical test, falsification outcome (`CONFIRMED` / `PARTIAL_OR_NARROWED` / `FALSIFIED` / `NULL`), and adversarial audit verdict.
-5. **Gate 2 (Mandatory whenever Stage 1 ran experiments):** Summarize `EXPERIMENT_LOG.md` to the user and confirm how verified, narrowed, falsified, or new findings should be placed (Main Results vs. Supplement vs. `SHELVED_RESULTS.md`) before touching manuscript prose. Record Gate-2 placement decisions explicitly in `EXPERIMENT_LOG.md` (they supersede `SYNTHESIS_PLAN.md` wherever outcomes differed).
+5. **Gate 2 (Mandatory whenever Stage 1 ran experiments, unless `--autonomous`):** Summarize `EXPERIMENT_LOG.md` to the user and confirm how verified, narrowed, falsified, or new findings should be placed (Main Results vs. Supplement vs. `SHELVED_RESULTS.md`) before touching manuscript prose (under `--autonomous`, apply the Guardrail #2 policy—strictly narrowing/shelving `FALSIFIED` claims—and log the decision). Record Gate-2 placement decisions explicitly in `EXPERIMENT_LOG.md` (they supersede `SYNTHESIS_PLAN.md` wherever outcomes differed).
 
 ---
 
@@ -140,10 +140,10 @@ Load [writing_contract.md](../../shared/references/writing_contract.md) (plus in
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" renumber \
   --draft "<draft_path>" [--supp "<supp_path>" ...] [--refs "<refs_path>"] \
-  --citations --dry-run
+  --reports-dir "<manuscript_dir>/manuscript_reports" --citations --dry-run
 python3 "<plugin_dir>/shared/scripts/report_tools.py" renumber \
   --draft "<draft_path>" [--supp "<supp_path>" ...] [--refs "<refs_path>"] \
-  --citations
+  --reports-dir "<manuscript_dir>/manuscript_reports" --citations
 ```
    - **Figures, Tables & Supplementary Notes:** Inspect `HARD_INVARIANTS.sequential_order_issues` from `preflight` / `audit-diff` (which reports exact first-appearance order and suggested remaps read-only), apply label/caption/section-order/image-path updates cleanly via explicit `edit_file` calls, and re-verify zero missing anchors and zero out-of-order warnings in Step 2.
 2. **Deterministic Diff Audit (`report_tools.py audit-diff`) + Local Verifiers:**

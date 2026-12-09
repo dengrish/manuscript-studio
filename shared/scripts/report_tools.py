@@ -62,6 +62,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_rest = sub.add_parser("restore", help="Restore files from a snapshot.")
     p_rest.add_argument("--backup", required=True)
+    p_rest.add_argument("--reports-dir", help="Optional manuscript_reports dir for local write-lock check.")
+    p_rest.add_argument("--global-config", help="Optional override path for global studio_config.json.")
     p_rest.add_argument("--dry-run", action="store_true")
     p_rest.add_argument("--json", action="store_true")
     p_rest.set_defaults(func=cmd_restore)
@@ -117,6 +119,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_arc.add_argument("--reports-dir", required=True)
     p_arc.add_argument("--label", default="")
     p_arc.add_argument("--keep-file", action="append", default=[], help="Filename(s) to keep active (e.g., DEFERRED_BACKLOG.md).")
+    p_arc.add_argument("--only", action="append", default=[], help="Archive ONLY the named filename(s), keeping all other reports active.")
     p_arc.add_argument("--json", action="store_true")
     p_arc.set_defaults(func=cmd_archive_round)
 

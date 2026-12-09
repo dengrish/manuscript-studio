@@ -84,4 +84,4 @@ Run **ONLY** when the user explicitly requests rendering (e.g., `/ms-figures ren
    - Open every rendered PNG with `read_file` and inspect labels, overlap, clipping, contrast, alignment, and caption parity. Fix any visual defect in plotting code and re-render until visually clean.
 4. **Manuscript Update Rule:**
    - When invoked via `/ms-synthesize --render-figures`, return the verified image paths, Source Data paths, and final legends for `/ms-synthesize` to swap into the manuscript.
-   - When invoked standalone by the user (`/ms-figures render`), write rendered figures + Source Data and ask before replacing any `<!-- FIGURE-PLACEHOLDER -->` block in `draft.md` (taking a `report_tools.py snapshot` first if replacing).
+   - When invoked standalone by the user (`/ms-figures render`), write rendered figures + Source Data and ask before replacing any `<!-- FIGURE-PLACEHOLDER -->` block in `draft.md` (taking a `report_tools.py snapshot` first and running `report_tools.py audit-diff` after replacing to verify legend word caps and cross-references).

@@ -98,7 +98,7 @@ def scan_markdown(text: str) -> tuple[list[MdLine], bool, bool]:
                 continue
             if yaml_key_re.match(st):
                 has_yaml_key = True
-            elif raw_lines[i].startswith((" ", "\t")) or st.startswith(("-", "#")):
+            elif raw_lines[i].startswith((" ", "\t")) or st.startswith(("-", "#", "]", "}")):
                 continue
             else:
                 valid_fm = False
@@ -140,7 +140,7 @@ def scan_markdown(text: str) -> tuple[list[MdLine], bool, bool]:
         # Detect multi-line $$ display math (including $$\begin{aligned} ... \end{aligned}$$)
         # while ignoring $$ inside inline backtick code spans
         code_masked, _ = mask_spans(line, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)
-        dd_count = len(re.findall(r"(?<!\\)\$\$", code_masked))
+        dd_count = len(re.findall(r"(?<!\\)(?:\\\\)*\$\$", code_masked))
         if dd_count % 2 == 1:
             in_math = not in_math
             out.append(MdLine(lineno, line, raw, False, True, in_refs, 0))
@@ -185,10 +185,11 @@ def mask_spans(
 
     def _save_inline_math(m: re.Match[str]) -> str:
         inner = m.group(1)
-        # Preserve currency prose ("$5 per run ... $10", "$50/sample ... $100", "$500 (see [1]; max=$1,000)")
-        if re.match(r"^\d[\d,.]*(?:\s+[a-zA-Z]|/[a-zA-Z]|\s+[\[(])", inner) or re.search(
-            r"\b(?:Fig|Table|Note|Supplementary)\b", inner
-        ):
+        # Preserve currency prose ("$5 per run ... $10", "$50/sample ... $100", "$5–10 [1] ... $20", "$5M [2] ... $10M", "$500 (see [1]; max=$1,000)")
+        if re.match(
+            r"^\d[\d,.]*(?:[–-]\d[\d,.]*)?(?:[kKmMbB](?!\w))?(?:\s+[a-zA-Z]|/[a-zA-Z]|\s+[\[(])",
+            inner,
+        ) or re.search(r"\b(?:Fig|Table|Note|Supplementary)\b", inner):
             return m.group(0)
         saved.append(m.group(0))
         return f"\x00MSK{len(saved) - 1}\x00"
@@ -197,8 +198,8 @@ def mask_spans(
     if mask_code:
         res = re.sub(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)", _save, res)
     if mask_math:
-        res = re.sub(r"(?<!\\)\$\$(.+?)(?<!\\)\$\$", _save, res)
-        res = re.sub(r"(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)(?<!\\)\$", _save_inline_math, res)
+        res = re.sub(r"(?<!\\)(?:\\\\)*\$\$(.+?)(?<!\\)(?:\\\\)*\$\$", _save, res)
+        res = re.sub(r"(?<!\\)(?:\\\\)*\$(?!\s)([^$\n]+?)(?<!\s)(?<!\\)(?:\\\\)*\$", _save_inline_math, res)
     if mask_links:
         res = re.sub(r"!?\[[^\]]*\]\([^)]+\)", _save, res)
         # Mask Markdown reference links [label][ref], but NOT adjacent numeric citations [1][2]
@@ -341,11 +342,27 @@ def _split_yaml_kv(line: str) -> tuple[str, str] | None:
         return None
     if s[0] in ("'", '"'):
         q = s[0]
-        end_q = s.find(q, 1)
+        i = 1
+        end_q = -1
+        while i < len(s):
+            if q == '"' and s[i] == "\\" and i + 1 < len(s):
+                i += 2
+                continue
+            if s[i] == q:
+                end_q = i
+                break
+            i += 1
         if end_q != -1:
             after = s[end_q + 1 :].lstrip()
             if after.startswith(":"):
-                return s[1:end_q], after[1:]
+                if q == '"':
+                    try:
+                        key = json.loads(s[: end_q + 1])
+                    except Exception:
+                        key = s[1:end_q]
+                else:
+                    key = s[1:end_q]
+                return key, after[1:]
     if re.match(r"^[A-Za-z]:\\", s):
         idx = s.find(": ")
         if idx != -1:
@@ -367,7 +384,7 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any] | None, str, int]:
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
         return None, text, 1
-    end_idx = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+    end_idx = next((i for i in range(1, len(lines)) if lines[i].strip() in {"---", "..."}), None)
     if end_idx is None:
         return None, text, 1
 

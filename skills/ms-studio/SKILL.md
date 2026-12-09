@@ -32,7 +32,7 @@ Read [report_contract.md](../../shared/references/report_contract.md), [ms-revie
 - **`--single-synth`:** Run `Wave 1 → Wave 2` first, then a single full `/ms-synthesize` pass (fewer gates for minor/late-stage revisions).
 - **Presets (`all`, `core`, `science`, `writing`, or explicit skill subset):** Forwarded to Wave 1 and Wave 2.
 - **`--render-figures`:** Forwarded only to the final `/ms-synthesize` pass (Stage 5 Step 3) once text, structure, and analyses are locked.
-- **`--autonomous`:** Only when explicitly requested by the user, proceed through Gate 1 / Gate 2 without pausing for interactive confirmation while keeping every pre-edit snapshot, adversarial diagnostic, `audit-diff`, and diff-audit gate strictly enforced.
+- **`--autonomous`:** Only when explicitly requested by the user, proceed through Gate 1 / Gate 2 without pausing for interactive confirmation while keeping every pre-edit snapshot, adversarial diagnostic, `audit-diff`, and diff-audit gate strictly enforced. Autonomous policy: honor all user-marked `rejected` cards, auto-approve only non-destructive `Quick Win`/`Medium` compute and `Option A` edits (deferring `Major >1 day` compute, `Option B` `full_rearchitecture`, and dirty tool-repo patches to `DEFERRED_BACKLOG.md`), and route any `FALSIFIED` Gate-2 outcome strictly to claim narrowing or `SHELVED_RESULTS.md`.
 
 ---
 
@@ -48,15 +48,17 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" config show \
 3. Route cleanly:
    - **`allow_manuscript_edits == false` OR `--review-only`:** Follow [ms-review](../ms-review/SKILL.md) (full read-only `Wave 1 → Wave 2`), note that edits are disabled / review-only was requested, and stop cleanly.
    - **`--single-synth`:** Follow [ms-review](../ms-review/SKILL.md) (`Wave 1 → Wave 2`), then [ms-synthesize](../ms-synthesize/SKILL.md) (full pass, forwarding `--render-figures` if requested), then Step 5 closeout.
+   - **Single-wave explicit subset:** If the user's explicit skill subset has `0` Wave-1 skills, skip Phases 1–2 and run `Wave 2 → full /ms-synthesize`; if it has `0` Wave-2 skills, skip `--skip-polish` and Phases 3–4 and run `Wave 1 → full /ms-synthesize` (never triggering zero-report `polish-only` mode mid-loop).
    - **Default staged science-first loop:** Execute Steps 1 → 5 below.
 
 ### Step 1 — Phase 1: Wave 1 Blind Ground-Truth & Open-Ended Audits
 Follow [ms-review](../ms-review/SKILL.md) with `--wave 1` (forwarding target venue and any preset/subset). Present the Wave-1 triage summary (using `report_tools.py inventory --strict --triage-md` for quick scanning).
 
 ### Step 2 — Phase 2: Wave-1 Science, Tool & Ground-Truth Synthesis (`--skip-polish`)
-Follow [ms-synthesize](../ms-synthesize/SKILL.md) in `--skip-polish` mode:
-- Build `SYNTHESIS_PLAN.md` and confirm approved Wave-1 cards at Gate 1 (if the user approves 0 Wave-1 cards, skip Phase 2 cleanly and leave the fresh Wave-1 reports in `manuscript_reports/` for Phase 3 to read directly).
-- Take pre-edit `snapshot`, execute Stage 1 tool fixes & compute + adversarial diagnostics (`EXPERIMENT_LOG.md`, Gate 2), apply Stage 2/3 substantive edits, run Stage 5 `audit-diff` + fresh diff review, write `IMPLEMENTATION_LOG.md`, and archive with `archive-round --label wave1`—skipping Stage 4 full prose polish, Stage 5 citation renumbering, and figure rendering.
+- If Wave 1 emitted `0` total recommendation cards, skip Phase 2 cleanly without writing `SYNTHESIS_PLAN.md` and proceed to Step 3.
+- Otherwise, follow [ms-synthesize](../ms-synthesize/SKILL.md) in `--skip-polish` mode:
+  - Build `SYNTHESIS_PLAN.md` and confirm approved Wave-1 cards at Gate 1. If the user rejects/defers **all** Wave-1 cards at Gate 1, write `IMPLEMENTATION_LOG.md` (and `DEFERRED_BACKLOG.md` for deferred cards) and run `archive-round --label wave1` with **zero manuscript edits** so Wave 2 respects those rejections and Phase 4 never re-proposes rejected cards (leave Wave-1 reports active *only* if the user explicitly asks to merge Wave-1 triage into Phase 4, deleting Phase 2's draft `SYNTHESIS_PLAN.md`).
+  - Take pre-edit `snapshot`, execute Stage 1 tool fixes & compute + adversarial diagnostics (`EXPERIMENT_LOG.md`, Gate 2), apply Stage 2/3 substantive edits, run Stage 5 `audit-diff` + fresh diff review, write `IMPLEMENTATION_LOG.md`, and archive with `archive-round --label wave1`—skipping Stage 4 full prose polish, Stage 5 citation renumbering, and figure rendering.
 
 ### Step 3 — Phase 3: Wave 2 Design, Pruning, Expansion & Figures on the Updated Draft
 Follow [ms-review](../ms-review/SKILL.md) with `--wave 2` on the **edited manuscript** (automatically passing the latest archived Wave-1 `IMPLEMENTATION_LOG.md` & `EXPERIMENT_LOG.md`—or active Wave-1 reports if Phase 2 was skipped—plus active `DEFERRED_BACKLOG.md` as read-only context). Present the Wave-2 triage summary.
