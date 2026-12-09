@@ -105,6 +105,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--max-legend-words", type=int, default=0)
     p_pre.add_argument("--max-ed-legend-words", type=int, default=0)
     p_pre.add_argument("--spelling", choices=["auto", "uk", "us"], default="auto")
+    p_pre.add_argument("--strict-crossrefs", action="store_true", help="Promote advisory display-item cross-reference & panel mismatches to hard blockers.")
     p_pre.add_argument("--json", action="store_true")
     p_pre.set_defaults(func=cmd_preflight)
 
@@ -121,6 +122,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_aud.add_argument("--max-legend-words", type=int, default=0)
     p_aud.add_argument("--max-ed-legend-words", type=int, default=0)
     p_aud.add_argument("--spelling", choices=["auto", "uk", "us"], default="auto")
+    p_aud.add_argument("--strict-crossrefs", action="store_true", help="Promote advisory display-item cross-reference & panel mismatches to hard blockers.")
     p_aud.add_argument("--strict-no-numeric-change", action="store_true", help="Fail if any numeric token changed (polish-only mode).")
     p_aud.add_argument("--json", action="store_true")
     p_aud.set_defaults(func=cmd_audit_diff)

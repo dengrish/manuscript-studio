@@ -18,7 +18,7 @@ Run the complete, staged **Science-First → Design & Polish** cycle in one comm
 
 *(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
 
-Read [report_contract.md](../../shared/references/report_contract.md), [ms-review](../ms-review/SKILL.md), and [ms-synthesize](../ms-synthesize/SKILL.md) before starting.
+Read [report_contract.md](../../shared/references/report_contract.md), [manuscript_format.md](../../shared/references/manuscript_format.md), [ms-review](../ms-review/SKILL.md), and [ms-synthesize](../ms-synthesize/SKILL.md) before starting.
 
 ## Guardrails
 
@@ -54,7 +54,8 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run \
 ```
    Pass the created `<run_dir>` (and its printed `agent`/`model`/`run_id` provenance block) as `--reports-dir "<run_dir>"` through every phase below.
 4. Route cleanly:
-   - **`allow_manuscript_edits == false` OR `--review-only`:** Follow [ms-review](../ms-review/SKILL.md) using `<run_dir>` (full read-only `Wave 1 → Wave 2`), note that edits are disabled / review-only was requested, and stop cleanly.
+   - **`allow_manuscript_edits == false` OR `--review-only`:** Follow [ms-review](../ms-review/SKILL.md) using `<run_dir>` (full read-only `Wave 1 → Wave 2`), note that edits are disabled / review-only was requested (never run `/ms-format`), and stop cleanly.
+   - **Optional format check (write mode only):** Run read-only `python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight --draft "<draft_path>" [--supp "<supp_path>" ...] [--refs "<refs_path>"]`. If `format_warnings` are non-empty (non-canonical captions, `ED Fig.` shorthand, trailing ATX hashes, or unsplit multi-paragraph `## Abstract`), offer to run [ms-format](../ms-format/SKILL.md) inside `<run_dir>` before Wave 1 (skip automatically if zero format warnings appear or the user declines).
    - **`--single-synth`:** Follow [ms-review](../ms-review/SKILL.md) (`Wave 1 → Wave 2` in `<run_dir>`), then [ms-synthesize](../ms-synthesize/SKILL.md) (full pass on `<run_dir>`, forwarding `--render-figures` if requested), then Step 5 closeout.
    - **Single-wave explicit subset:** If the user's explicit skill subset has `0` Wave-1 skills, skip Phases 1–2 and run `Wave 2 → full /ms-synthesize` in `<run_dir>`; if it has `0` Wave-2 skills, skip `--skip-polish` and Phases 3–4 and run `Wave 1 → full /ms-synthesize` in `<run_dir>` (never triggering zero-report `polish-only` mode mid-loop).
    - **Default staged science-first loop:** Execute Steps 1 → 5 below inside `<run_dir>`.

@@ -44,11 +44,14 @@ EXPECTED_SKILLS = [
     "ms-open",
     "ms-studio",
     "ms-review",
+    "ms-format",
     "ms-synthesize",
     "ms-evolve",
 ]
 
-SPECIALIST_SKILLS = [s for s in EXPECTED_SKILLS if s not in {"ms-studio", "ms-review", "ms-synthesize", "ms-evolve"}]
+SPECIALIST_SKILLS = [
+    s for s in EXPECTED_SKILLS if s not in {"ms-studio", "ms-review", "ms-format", "ms-synthesize", "ms-evolve"}
+]
 
 
 _TEST_GLOBAL_CONFIG = str(Path(tempfile.gettempdir()) / f"ms_studio_test_nonexistent_cfg_{os.getpid()}.json")
@@ -184,7 +187,16 @@ class TestPluginPackaging(unittest.TestCase):
         self.assertIn("unittest", evo)
         self.assertIn("Never Touch Manuscript Files", evo)
         self.assertIn("/ms-evolve", syn)
-        self.assertIn("all 15:", (PLUGIN_ROOT / "shared" / "references" / "report_contract.md").read_text(encoding="utf-8"))
+        self.assertIn("all 16:", (PLUGIN_ROOT / "shared" / "references" / "report_contract.md").read_text(encoding="utf-8"))
+        # v0.10.0 /ms-format & manuscript_format.md contract guards
+        fmt = (PLUGIN_ROOT / "skills" / "ms-format" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertTrue((PLUGIN_ROOT / "shared" / "references" / "manuscript_format.md").is_file())
+        self.assertIn("skill_feedback/ms-format.md", fmt)
+        self.assertIn("--strict-no-numeric-change", fmt)
+        self.assertIn("config check", fmt)
+        self.assertIn("restore --backup", fmt)
+        self.assertIn("--dry-run", fmt)
+        self.assertIn("ms-format", (PLUGIN_ROOT / "skills" / "ms-studio" / "SKILL.md").read_text(encoding="utf-8"))
         # v0.6.2 bounded adjacent_insight cross-cutting lens across all 11 specialists + orchestrators
         self.assertIn("adjacent_insight", (PLUGIN_ROOT / "shared" / "references" / "report_contract.md").read_text(encoding="utf-8"))
         self.assertIn("adjacent_insight", rev_orch)
@@ -620,7 +632,7 @@ Details citing [2].
                 draft.read_text(encoding="utf-8").replace("Figs. 1 and 2", "Figs. 1 and 9").replace("Fig. 2a", "Fig. 2z"),
                 encoding="utf-8",
             )
-            cp_bad = run_cli("preflight", "--draft", str(draft), "--supp", str(supp), "--json")
+            cp_bad = run_cli("preflight", "--draft", str(draft), "--supp", str(supp), "--strict-crossrefs", "--json")
             self.assertEqual(cp_bad.returncode, 1)
             blk = " ".join(json.loads(cp_bad.stdout)["HARD_INVARIANTS"]["blockers"])
             self.assertIn("Fig. 9", blk)
@@ -1247,7 +1259,7 @@ Declarative section containing the word Summary stays in Main Body, not Abstract
                 .replace("Speedup benchmarked", "Normalized speedup benchmarked")
             )
             draft.write_text(bad, encoding="utf-8")
-            cp_bad = run_cli("preflight", "--draft", str(draft), "--supp", str(supp), "--spelling", "uk", "--json")
+            cp_bad = run_cli("preflight", "--draft", str(draft), "--supp", str(supp), "--spelling", "uk", "--strict-crossrefs", "--json")
             self.assertEqual(cp_bad.returncode, 1)
             blk = " ".join(json.loads(cp_bad.stdout)["HARD_INVARIANTS"]["blockers"])
             self.assertIn("Fig. 99", blk)
@@ -1366,7 +1378,7 @@ Also see Fig. 1a, b and Fig. 1a, a significant jump.
 
             # Broken panel range Fig. 99a–99c MUST NOT be silently dropped!
             draft.write_text("# T\n\n## Results\nSee Fig. 99a–99c.\n", encoding="utf-8")
-            cp_bad = run_cli("preflight", "--draft", str(draft), "--json")
+            cp_bad = run_cli("preflight", "--draft", str(draft), "--strict-crossrefs", "--json")
             self.assertEqual(cp_bad.returncode, 1)
             self.assertIn("Fig. 99", " ".join(json.loads(cp_bad.stdout)["HARD_INVARIANTS"]["blockers"]))
 
@@ -2028,7 +2040,7 @@ See (Fig. 1a, z) and (Fig. 1A, Z).
 """,
                 encoding="utf-8",
             )
-            cp_bp = run_cli("preflight", "--draft", str(d_bad_p), "--json")
+            cp_bp = run_cli("preflight", "--draft", str(d_bad_p), "--strict-crossrefs", "--json")
             self.assertEqual(cp_bp.returncode, 1)
             self.assertIn("['z']", " ".join(json.loads(cp_bp.stdout)["HARD_INVARIANTS"]["blockers"]))
 
@@ -2040,7 +2052,7 @@ See (Fig. 1a, z) and (Fig. 1A, Z).
             ):
                 d_rng = root / "bad_rng.md"
                 d_rng.write_text(f"# T\n\n## Results\n{snippet}\n\n**Fig. 1 | A.**\n**Fig. 2 | B.**\n**Fig. 4 | D.**\n", encoding="utf-8")
-                cp_r = run_cli("preflight", "--draft", str(d_rng), "--json")
+                cp_r = run_cli("preflight", "--draft", str(d_rng), "--strict-crossrefs", "--json")
                 self.assertEqual(cp_r.returncode, 1, snippet)
                 self.assertIn("Fig. 99", " ".join(json.loads(cp_r.stdout)["HARD_INVARIANTS"]["blockers"]), snippet)
 
@@ -2251,7 +2263,7 @@ See Figs. 1–2, 4, and 99. Also Fig. 1a and z show drift.
 """,
                 encoding="utf-8",
             )
-            cp_bad = run_cli("preflight", "--draft", str(bad), "--json")
+            cp_bad = run_cli("preflight", "--draft", str(bad), "--strict-crossrefs", "--json")
             self.assertEqual(cp_bad.returncode, 1)
             blk = " ".join(json.loads(cp_bad.stdout)["HARD_INVARIANTS"]["blockers"])
             self.assertIn("Fig. 99", blk)
@@ -4490,7 +4502,7 @@ class TestV094AuditHardening(unittest.TestCase):
 
             # Broken bold range **Fig. 1–99** MUST trigger broken cross-ref blocker for Fig. 99!
             d_rng.write_text(d_rng.read_text(encoding="utf-8").replace("**Fig. 1–2**", "**Fig. 1–99**"), encoding="utf-8")
-            cp_brk = run_cli("preflight", "--draft", str(d_rng), "--json")
+            cp_brk = run_cli("preflight", "--draft", str(d_rng), "--strict-crossrefs", "--json")
             self.assertEqual(cp_brk.returncode, 1)
             self.assertTrue(any("Fig. 99" in b for b in json.loads(cp_brk.stdout)["HARD_INVARIANTS"]["blockers"]))
 
@@ -4679,7 +4691,7 @@ class TestV096AuditHardening(unittest.TestCase):
 """,
                 encoding="utf-8",
             )
-            cp_m1 = run_cli("preflight", "--draft", str(d_m1), "--json")
+            cp_m1 = run_cli("preflight", "--draft", str(d_m1), "--strict-crossrefs", "--json")
             self.assertEqual(cp_m1.returncode, 1)
             b_txt = " ".join(json.loads(cp_m1.stdout)["HARD_INVARIANTS"]["blockers"])
             for expected in ("Fig. 99", "Table 99", "Extended Data Fig. 99", "Extended Data Fig. 98", "Fig. 88", "Fig. 89"):
@@ -4720,7 +4732,7 @@ See Fig. 1 and Fig. 2.
             # Uppercase bold range **Fig. 1 – 99A** must stay prose and trigger a missing Fig. 99 blocker
             d_m2_rng = root / "upper_bold_rng.md"
             d_m2_rng.write_text("# T\n\n## Results\n**Fig. 1 – 99A** show scaling.\n\n**Fig. 1 | Real.** Caption.\n", encoding="utf-8")
-            cp_m2_rng = run_cli("preflight", "--draft", str(d_m2_rng), "--json")
+            cp_m2_rng = run_cli("preflight", "--draft", str(d_m2_rng), "--strict-crossrefs", "--json")
             self.assertEqual(cp_m2_rng.returncode, 1)
             self.assertTrue(any("Fig. 99" in b for b in json.loads(cp_m2_rng.stdout)["HARD_INVARIANTS"]["blockers"]))
 
@@ -5232,7 +5244,7 @@ class TestV097AuditHardening(unittest.TestCase):
             self.assertEqual(run_cli("preflight", "--draft", str(d_m1)).returncode, 0)
             d_m1_bad = root / "ed_ph_bad.md"
             d_m1_bad.write_text(d_m1.read_text(encoding="utf-8").replace("ED Fig. 1a", "ED Fig. 1z"), encoding="utf-8")
-            cp_m1_bad = run_cli("preflight", "--draft", str(d_m1_bad), "--json")
+            cp_m1_bad = run_cli("preflight", "--draft", str(d_m1_bad), "--strict-crossrefs", "--json")
             self.assertEqual(cp_m1_bad.returncode, 1)
             self.assertTrue(any("panel" in b.lower() for b in json.loads(cp_m1_bad.stdout)["HARD_INVARIANTS"]["blockers"]))
 
@@ -5306,7 +5318,7 @@ class TestV097AuditHardening(unittest.TestCase):
                 "**Fig. 98** — an unreferenced placeholder — is missing.\n",
                 encoding="utf-8",
             )
-            cp_m4d = run_cli("preflight", "--draft", str(d_m4_dash), "--json")
+            cp_m4d = run_cli("preflight", "--draft", str(d_m4_dash), "--strict-crossrefs", "--json")
             self.assertEqual(cp_m4d.returncode, 1)
             b_m4d = " ".join(json.loads(cp_m4d.stdout)["HARD_INVARIANTS"]["blockers"])
             self.assertIn("Fig. 99", b_m4d)
@@ -5363,9 +5375,119 @@ class TestV097AuditHardening(unittest.TestCase):
             )
             d_m6_toc = root / "m6_toc_check.md"
             d_m6_toc.write_text(d_m6.read_text(encoding="utf-8").replace("Supplementary Fig. S1", "Supplementary Table 99"), encoding="utf-8")
-            cp_toc = run_cli("preflight", "--draft", str(d_m6_toc), "--supp", str(s_m6_toc), "--json")
+            cp_toc = run_cli("preflight", "--draft", str(d_m6_toc), "--supp", str(s_m6_toc), "--strict-crossrefs", "--json")
             self.assertEqual(cp_toc.returncode, 1)
             self.assertTrue(any("Supplementary Table 99" in b for b in json.loads(cp_toc.stdout)["HARD_INVARIANTS"]["blockers"]))
+
+
+class TestV0100CanonicalFormatAndAdvisoryCrossrefs(unittest.TestCase):
+    def test_v0100_advisory_crossrefs_default_vs_strict_crossrefs_on_preflight_and_audit_diff(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            draft.write_text(
+                "# Study\n\n## Results\nSee Fig. 99 and Fig. 1z [1].\n\n"
+                "<!-- FIGURE-PLACEHOLDER: Fig. 1 | status: pending-render -->\n"
+                "**Fig. 1 | Main.**\n"
+                "- **Panel a:** Plot.\n"
+                "- **Draft legend:** Short legend.\n"
+                "<!-- /FIGURE-PLACEHOLDER -->\n\n"
+                "## References\n\n1. Ref A.\n",
+                encoding="utf-8",
+            )
+            # Default preflight: cross-ref/panel mismatches are advisory [WARN], NOT hard blockers (exit 0)!
+            cp_adv = run_cli("preflight", "--draft", str(draft), "--json")
+            self.assertEqual(cp_adv.returncode, 0, cp_adv.stdout + cp_adv.stderr)
+            hi_adv = json.loads(cp_adv.stdout)["HARD_INVARIANTS"]
+            self.assertTrue(hi_adv["passed"])
+            self.assertFalse(hi_adv["strict_crossrefs"])
+            self.assertEqual(hi_adv["blockers"], [])
+            warn_str = " ".join(hi_adv["warnings"])
+            self.assertIn("Fig. 99", warn_str)
+            self.assertIn("['z']", warn_str)
+
+            # Opt-in --strict-crossrefs promotes them to hard blockers (exit 1)!
+            cp_str = run_cli("preflight", "--draft", str(draft), "--strict-crossrefs", "--json")
+            self.assertEqual(cp_str.returncode, 1)
+            hi_str = json.loads(cp_str.stdout)["HARD_INVARIANTS"]
+            self.assertFalse(hi_str["passed"])
+            self.assertTrue(hi_str["strict_crossrefs"])
+            blk_str = " ".join(hi_str["blockers"])
+            self.assertIn("Fig. 99", blk_str)
+            self.assertIn("['z']", blk_str)
+
+            # Same contract on audit-diff: passes by default when numbers unchanged, blocks under --strict-crossrefs!
+            bk = root / "bk_v0100"
+            self.assertEqual(run_cli("snapshot", "--files", str(draft), "--out", str(bk)).returncode, 0)
+            self.assertEqual(
+                run_cli("audit-diff", "--before", str(bk), "--draft", str(draft), "--strict-no-numeric-change").returncode,
+                0,
+            )
+            self.assertEqual(
+                run_cli("audit-diff", "--before", str(bk), "--draft", str(draft), "--strict-crossrefs").returncode,
+                1,
+            )
+
+            # Deterministic blockers (e.g., missing citation [99]) STILL fail closed WITHOUT --strict-crossrefs!
+            draft_bad_cite = root / "bad_cite.md"
+            draft_bad_cite.write_text(draft.read_text(encoding="utf-8").replace("[1]", "[99]"), encoding="utf-8")
+            self.assertEqual(run_cli("preflight", "--draft", str(draft_bad_cite)).returncode, 1)
+
+    def test_v0100_end_abstract_delimiter_and_canonical_format_warnings(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # 1. Nature-style ## Abstract + <!-- END-ABSTRACT --> + unheaded Introduction paragraphs
+            nat = root / "nature_delim.md"
+            nat.write_text(
+                "# Nature Draft\n\n## Abstract\n"
+                + ("absword " * 25)
+                + "\n\n<!-- END-ABSTRACT -->\n\n"
+                + ("introword " * 60)
+                + "\n\n## Results\n"
+                + ("resword " * 20)
+                + " See Fig. 1.\n\n**Fig. 1 | Canonical caption.** Clean legend.\n\n## References\n\n1. Ref A.\n",
+                encoding="utf-8",
+            )
+            cp_nat = run_cli("preflight", "--draft", str(nat), "--max-abstract-words", "30", "--json")
+            self.assertEqual(cp_nat.returncode, 0, cp_nat.stdout + cp_nat.stderr)
+            rj = json.loads(cp_nat.stdout)
+            self.assertEqual(rj["word_counts"]["abstract_words"], 25)
+            self.assertGreaterEqual(rj["word_counts"]["main_body_words"], 80)
+            self.assertEqual(rj["HARD_INVARIANTS"]["format_warnings"], [], rj["HARD_INVARIANTS"]["format_warnings"])
+
+            # 2. Non-canonical draft triggers all 6 concise format-conformance warnings while staying non-blocking!
+            messy = root / "messy.md"
+            messy.write_text(
+                "# Messy Draft\n\n## Abstract\n"
+                + ("p1word " * 90)
+                + "\n\n"
+                + ("p2word " * 90)
+                + "\n\n"
+                + ("p3word " * 90)
+                + "\n\n## Results\nSee Fig. 1, Fig. 2, Fig. 3, and ED Fig. 1.\n\n"
+                "### Fig. 1 | Heading legend\n\nHeading legend paragraph.\n\n"
+                "**Fig. 2**\n\nStandalone bare-bold legend paragraph.\n\n"
+                "**Extended Data Fig. 1 | ED.** Legend.\n\n"
+                "## Figure Legends\n"
+                "- **Figure 3 | Bullet legend.** Bullet legend text.\n\n"
+                "## References ##\n\n1. Ref A.\n",
+                encoding="utf-8",
+            )
+            cp_m = run_cli("preflight", "--draft", str(messy), "--json")
+            self.assertEqual(cp_m.returncode, 0, cp_m.stdout + cp_m.stderr)
+            fwarns = json.loads(cp_m.stdout)["HARD_INVARIANTS"]["format_warnings"]
+            joined = " ".join(fwarns)
+            self.assertEqual(len(fwarns), 6, fwarns)
+            for needle in (
+                "heading-style",
+                "bullet-list",
+                "standalone bare-bold",
+                "ED Fig./Table",
+                "END-ABSTRACT",
+                "ATX closing hashes",
+            ):
+                self.assertIn(needle, joined, f"Missing format warning for '{needle}' in: {fwarns}")
 
 
 if __name__ == "__main__":

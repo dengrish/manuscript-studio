@@ -1192,6 +1192,11 @@ def _flatten_numbers_keys(obj: Any, prefix: str = "") -> tuple[set[str], set[str
 # Preflight & Audit-Diff (Read-Only)
 # ---------------------------------------------------------------------------
 
+_END_ABSTRACT_RE = re.compile(r"^<!--\s*END-ABSTRACT\s*-->$", re.IGNORECASE)
+_ED_SHORTHAND_RE = re.compile(r"\bED\s+(?i:Fig(?:ure)?s?\.?|Tables?)\s+\d+")
+_ATX_CLOSING_HASH_RE = re.compile(r"^#{1,6}\s+.*\s+#+\s*$")
+
+
 def run_preflight_analysis(
     draft_path: Path,
     supp_paths: list[Path],
@@ -1202,6 +1207,7 @@ def run_preflight_analysis(
     max_ed_legend_words: int = 0,
     spelling: str = "auto",
     numbers_path: Path | None = None,
+    strict_crossrefs: bool = False,
 ) -> dict[str, Any]:
     draft_text = read_text_utf8(draft_path)
     draft_scan, unclosed_draft, unclosed_draft_math = scan_markdown(draft_text)
@@ -1322,6 +1328,8 @@ def run_preflight_analysis(
         sibling_templates.extend(str(p) for p in (draft_path.parent.parent / "src").glob(f"**/{draft_path.stem}.template.md"))
 
     # 5. Cross-reference anchors, placeholder panels & read-only sequential order verification
+    # Advisory [WARN] by default (semantically verified by /ms-consistency); hard [BLOCKER] when --strict-crossrefs is passed
+    xref_sink = blockers if strict_crossrefs else warnings
     defined, ph_panels = _collect_defined_anchors([draft_scan] + [sc for _, _, sc, _, _ in supp_items], all_phs)
     has_supp_files = len(supp_items) > 0
     draft_order: dict[str, list[int]] = {}
@@ -1338,12 +1346,12 @@ def run_preflight_analysis(
                     if bucket in {"supp_fig", "supp_table", "supp_note"} and not has_supp_files:
                         warnings.append(f"{fname}: '{DISPLAY_LABELS[bucket]} {num}' cited but no --supp file was provided to verify it.")
                     else:
-                        blockers.append(f"{fname}: Cross-reference '{DISPLAY_LABELS[bucket]} {num}' has no matching anchor or FIGURE-PLACEHOLDER.")
+                        xref_sink.append(f"{fname}: Cross-reference '{DISPLAY_LABELS[bucket]} {num}' has no matching anchor or FIGURE-PLACEHOLDER.")
         for (bucket, num), pl_set in sorted(cited_panels.items()):
             if (bucket, num) in ph_panels:
                 bad_panels = sorted(pl_set - ph_panels[(bucket, num)])
                 if bad_panels:
-                    blockers.append(
+                    xref_sink.append(
                         f"{fname}: '{DISPLAY_LABELS[bucket]} {num}' cites undefined panel(s) {bad_panels} "
                         f"(placeholder defines {sorted(ph_panels[(bucket, num)])})."
                     )
@@ -1443,6 +1451,7 @@ def run_preflight_analysis(
     has_abstract = any(_classify_section(s["heading"]) == "abstract" for s in sections)
     seen_post_body = False
     seen_results_or_discussion = False
+    unsplit_abstract_info: tuple[int, int] | None = None
 
     for sec in sections:
         role = _classify_section(sec["heading"])
@@ -1505,7 +1514,31 @@ def run_preflight_analysis(
                 elif len(paras) >= 1:
                     abstract_words += _count_words("\n\n".join(paras))
         elif role == "abstract":
-            abstract_words += _count_words(prose)
+            split_idx = next(
+                (
+                    k
+                    for k, aln in enumerate(sec["lines"])
+                    if not aln.in_fence
+                    and not aln.in_math
+                    and not aln.in_frontmatter
+                    and _END_ABSTRACT_RE.match(aln.text.strip())
+                ),
+                None,
+            )
+            if split_idx is not None:
+                abs_part = _extract_prose_only(sec["lines"][:split_idx], prose_excluded_lines)
+                intro_part = _extract_prose_only(sec["lines"][split_idx + 1 :], prose_excluded_lines)
+                abstract_words += _count_words(abs_part)
+                if intro_part.strip():
+                    main_body_words += _count_words(intro_part)
+                    main_prose_chunks.append(intro_part)
+            else:
+                aw = _count_words(prose)
+                abstract_words += aw
+                if not has_intro and aw > 250:
+                    abs_paras = [p for p in re.split(r"\n\s*\n", prose) if p.strip()]
+                    if len(abs_paras) >= 3:
+                        unsplit_abstract_info = (len(abs_paras), aw)
         elif role in {"intro", "results", "discussion"}:
             main_body_words += _count_words(prose)
             main_prose_chunks.append(prose)
@@ -1567,6 +1600,69 @@ def run_preflight_analysis(
     elif spelling == "auto" and uk_hits and us_hits:
         warnings.append(f"Mixed UK/US spelling detected (UK: {uk_hits[:5]}; US: {us_hits[:5]}). Lock --spelling uk|us to enforce.")
 
+    # 9. Canonical format-conformance notices (non-blocking advisories pointing to /ms-format)
+    format_warnings: list[str] = []
+    heading_legs = [leg for leg in main_legends + ed_legends if leg.get("source") == "heading"]
+    if heading_legs:
+        format_warnings.append(
+            f"Format: {len(heading_legs)} heading-style figure legend(s) detected (e.g., line {heading_legs[0]['line']}); "
+            "canonical format uses '**Fig. N | Title.**' (run /ms-format to normalize)."
+        )
+    bullet_cap_count = 0
+    bare_bold_count = 0
+    has_ed_shorthand = False
+    has_atx_closing = False
+    for fscan, fph, fleg_list in (
+        [(draft_scan, draft_ph_lines, draft_leg_list_lines)]
+        + [(sc, supp_ph_map[sn][0], _legend_list_section_lines(sc)) for sn, _, sc, _, _ in supp_items]
+    ):
+        f_lrefs = collect_link_ref_labels(fscan)
+        for ln in fscan:
+            if ln.in_fence or ln.in_math or ln.in_frontmatter or ln.in_comment:
+                continue
+            s_ln = ln.clean_text.strip()
+            if ln.heading_level > 0 and _ATX_CLOSING_HASH_RE.match(s_ln):
+                has_atx_closing = True
+            if ln.in_refs or ln.lineno in fph:
+                continue
+            if ln.lineno in fleg_list and re.match(r"^[-*]\s+", s_ln):
+                s_strip = re.sub(r"^[-*]\s+", "", s_ln)
+                if CAPTION_START_RE.match(s_strip) or _STANDALONE_BOLD_ANCHOR_RE.match(s_strip):
+                    bullet_cap_count += 1
+            elif _STANDALONE_BOLD_ANCHOR_RE.match(s_ln):
+                bare_bold_count += 1
+            if not has_ed_shorthand:
+                masked_ln, _ = mask_spans(s_ln, defined_link_refs=f_lrefs)
+                if _ED_SHORTHAND_RE.search(masked_ln):
+                    has_ed_shorthand = True
+    if bullet_cap_count:
+        format_warnings.append(
+            f"Format: {bullet_cap_count} bullet-list display caption(s) detected; "
+            "canonical format uses un-bulleted '**Fig. N | Title.**' (run /ms-format to normalize)."
+        )
+    if bare_bold_count:
+        format_warnings.append(
+            f"Format: {bare_bold_count} standalone bare-bold anchor(s) (e.g., '**Fig. N**') detected; "
+            "canonical format uses '**Fig. N | Title.**' (run /ms-format to normalize)."
+        )
+    if has_ed_shorthand:
+        format_warnings.append(
+            "Format: 'ED Fig./Table' shorthand detected; "
+            "canonical format uses 'Extended Data Fig./Table' (run /ms-format to normalize)."
+        )
+    if unsplit_abstract_info is not None:
+        n_ap, w_ap = unsplit_abstract_info
+        format_warnings.append(
+            f"Format: '## Abstract' has {n_ap} paragraphs ({w_ap}w) with no '## Introduction'; "
+            "if unheaded Introduction paragraphs follow the Abstract, insert '<!-- END-ABSTRACT -->' between them (or run /ms-format)."
+        )
+    if has_atx_closing:
+        format_warnings.append(
+            "Format: Trailing ATX closing hashes detected on heading(s); "
+            "canonical format omits closing '#' (run /ms-format to normalize)."
+        )
+    warnings.extend(format_warnings)
+
     return {
         "draft": str(draft_path),
         "word_counts": {
@@ -1577,9 +1673,11 @@ def run_preflight_analysis(
         },
         "HARD_INVARIANTS": {
             "passed": len(blockers) == 0,
+            "strict_crossrefs": strict_crossrefs,
             "blocker_count": len(blockers),
             "blockers": blockers,
             "warnings": warnings,
+            "format_warnings": format_warnings,
             "sequential_order_issues": order_issues,
         },
         "PLACEHOLDER_STATUS": {
@@ -1658,6 +1756,7 @@ def cmd_preflight(args: argparse.Namespace) -> int:
         max_ed_legend_words=args.max_ed_legend_words,
         spelling=args.spelling,
         numbers_path=numbers,
+        strict_crossrefs=bool(getattr(args, "strict_crossrefs", False)),
     )
     emit(res, args.json, _format_preflight_lines(res, f"Preflight: {draft.name}"))
     return 0 if res["HARD_INVARIANTS"]["passed"] else 1
@@ -1858,6 +1957,7 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
         max_ed_legend_words=args.max_ed_legend_words,
         spelling=args.spelling,
         numbers_path=numbers_path,
+        strict_crossrefs=bool(getattr(args, "strict_crossrefs", False)),
     )
     preflight_res["HARD_INVARIANTS"]["warnings"].extend(extra_warnings)
 
