@@ -7,8 +7,9 @@ description: >-
   resampling, leakage, negative controls, code-to-prose fidelity) and Type II
   false falsifications (underpowered null/LOO tests, mediator/collider
   over-adjustment, buggy ablations, non-significant misread as zero effect) to
-  avoid losing real results. Writes manuscript_reports/04_analysis_audit.md
-  after independent code-level self-review. Never edits manuscript or code files.
+  avoid losing real results. Writes 04_analysis_audit.md in the active run
+  folder under manuscript_reports/ after independent code-level self-review.
+  Never edits manuscript or code files.
 ---
 
 # `/ms-scrutinize` — Experimental & Statistical Scrutiny
@@ -17,18 +18,20 @@ Adversarially scrutinize every analysis, statistical test, control, **falsificat
 
 *(Scope boundary: `/ms-scrutinize` audits the paper's statistical analyses, study design, and figure/result scripts; for the released software package/CLI/packaging/release hygiene, run `/ms-tool` → `10_tool_audit.md`.)*
 
+*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
+
 Read [report_contract.md](../../shared/references/report_contract.md) before starting.
 
 ## Guardrails
 
-1. **Read-Only on Manuscript & Codebase:** Write ONLY `<manuscript_dir>/manuscript_reports/04_analysis_audit.md` (plus optional `skill_feedback/ms-scrutinize.md` per `report_contract.md` §5). Never edit scripts, run modifying pipelines, or alter manuscript files (verification experiments are executed later by `/ms-synthesize` Stage 1 after user approval).
+1. **Read-Only on Manuscript & Codebase:** Write ONLY `<run_dir>/04_analysis_audit.md` (plus optional `<run_dir>/skill_feedback/ms-scrutinize.md` per `report_contract.md` §5, where `<run_dir>` is passed by `/ms-studio`/`/ms-review` or initialized standalone via `report_tools.py init-run`). Never edit scripts, run modifying pipelines, or alter manuscript files (verification experiments are executed later by `/ms-synthesize` Stage 1 after user approval).
 2. **Verify Directly on Code & Raw Outputs:** Never rely on manuscript prose alone when analysis scripts, notebooks, cached tables, or `numbers.json` exist in the workspace. Cite exact script paths and line numbers for every finding.
 3. **Falsificationist Discipline:** Every proposed verification experiment must specify an explicit **falsification criterion**—what empirical outcome supports the claim vs. overturns or narrows it.
 
 ## Procedure
 
 ### Step 1 — Map Claims to Underlying Scripts & Outputs
-1. Discover the manuscript bundle (`draft.md`, `SUPPLEMENTARY*.md`, `numbers.json`) and locate the corresponding analysis scripts, notebooks, and output tables in the workspace. Generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
+1. Discover the manuscript bundle (`draft.md`, `SUPPLEMENTARY*.md`, `numbers.json`) and locate the corresponding analysis scripts, notebooks, and output tables in the workspace. Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --label ms-scrutinize` per `report_contract.md` §1) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
 2. Build an **Analysis Traceability Table** mapping every major Results claim to its script(s), raw output file(s), statistical test, sample size/unit, and reported values. Flag any headline number or test that has no traceable script/output on disk.
 
 ### Step 2 — Adversarial Statistical, Code & Falsification Diagnostics Checklist
@@ -69,7 +72,7 @@ Invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, R
 2. **Feasibility & Non-Duplication:** Confirm proposed verification or anti-false-falsification experiments aren't already computed in an existing script/output and reference real data paths.
 3. **Symmetric Rigor Check:** Confirm every verification card states an objective pass/fail criterion—neither letting fragile positive claims slide nor reviving genuinely refuted artifacts without a real methodological flaw in the falsification test.
 
-Apply verifier edits, append `## Self-Review Audit Log`, write `<manuscript_dir>/manuscript_reports/04_analysis_audit.md`, and validate:
+Apply verifier edits, append `## Self-Review Audit Log`, write `<run_dir>/04_analysis_audit.md`, and validate:
 ```bash
-python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<manuscript_dir>/manuscript_reports/04_analysis_audit.md"
+python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<run_dir>/04_analysis_audit.md"
 ```

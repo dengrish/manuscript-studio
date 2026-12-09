@@ -5,27 +5,29 @@ description: >-
   Evaluates existing analyses, available local data, and public benchmarks to
   propose high-leverage new analyses, cross-validations, mechanistic ablations,
   or baselines that make the manuscript substantially stronger. Writes
-  manuscript_reports/05_analysis_expand.md after independent feasibility
-  self-review. Never edits manuscript or code files.
+  05_analysis_expand.md in the active run folder under manuscript_reports/
+  after independent feasibility self-review. Never edits manuscript or code files.
 ---
 
 # `/ms-expand` — Strengthening Analyses & New Experiments
 
 Review all current analyses alongside available project data, code, and public resources to propose concrete **new analyses** that elevate the manuscript's evidence, mechanistic depth, generalizability, or benchmarking strength. Distinct from `/ms-scrutinize` (which tests whether existing claims are airtight), `/ms-expand` asks what *new* experiments will make the paper materially stronger. **Strictly read-only on manuscript and code files.**
 
+*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
+
 Read [report_contract.md](../../shared/references/report_contract.md) and [venue_guides.md](../../shared/references/venue_guides.md) before starting.
 
 ## Guardrails
 
-1. **Read-Only on Manuscript & Codebase:** Write ONLY `<manuscript_dir>/manuscript_reports/05_analysis_expand.md` (plus optional `skill_feedback/ms-expand.md` per `report_contract.md` §5). Never execute new analyses or edit files (approved experiments run in `/ms-synthesize` Stage 1).
+1. **Read-Only on Manuscript & Codebase:** Write ONLY `<run_dir>/05_analysis_expand.md` (plus optional `<run_dir>/skill_feedback/ms-expand.md` per `report_contract.md` §5, where `<run_dir>` is passed by `/ms-studio`/`/ms-review` or initialized standalone via `report_tools.py init-run`). Never execute new analyses or edit files (approved experiments run in `/ms-synthesize` Stage 1).
 2. **Grounded in Real Data & Feasibility:** Inspect the workspace data/code inventory first. Clearly separate **locally runnable computational analyses** (using existing workspace data or accessible public datasets) from **optional external/wet-lab experiments** so proposals stay practical.
 3. **Falsificationist Design (Zero p-Hacking):** Frame every proposed analysis to test a sharp scientific hypothesis or stress-test a boundary condition—never suggest fishing across thresholds/subsets until something becomes significant. Every proposal must state what happens if the result is null.
 
 ## Procedure
 
 ### Step 1 — Inventory Manuscript Gaps & Workspace Assets
-1. Read `draft.md`, `SUPPLEMENTARY*.md`, and `SHELVED_RESULTS.md` (if present, so you do not re-propose already-done shelved work). Generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
-2. **Optional Wave-1 Context (Standalone-Safe):** If active Wave-1 reports exist in `<manuscript_dir>/manuscript_reports/` (`01_lit_novelty.md`, `04_analysis_audit.md`, `06_archive_rescue.md`, `08_consistency_audit.md`, `09_peer_review.md`, `10_tool_audit.md`, `11_open_review.md`), read them as factual context so you target real novelty gaps (`01`), Major Revision blockers (`09`), tool-benchmarking opportunities (`10`), and bold conceptual leaps (`11`) without duplicating verification checks already proposed in `04_analysis_audit.md` or archived results already surfaced in `06_archive_rescue.md`. If Wave 1 was already synthesized and archived (staged workflow), check the latest `manuscript_reports/history/round_*/IMPLEMENTATION_LOG.md` and `EXPERIMENT_LOG.md` (plus active `DEFERRED_BACKLOG.md`) so you build on verified Wave-1 outcomes and never re-propose already-run, falsified, or user-rejected analyses. If none exist, proceed normally on the manuscript alone. Verify every manuscript and workspace reference directly, record exact active Wave-1 IDs in `Depends On` / `Potential Conflicts`, and never treat unexecuted Wave-1 proposals as settled facts.
+1. Read `draft.md`, `SUPPLEMENTARY*.md`, and `SHELVED_RESULTS.md` (if present, so you do not re-propose already-done shelved work). Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --label ms-expand` per `report_contract.md` §1) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
+2. **Optional Wave-1 Context (Standalone-Safe):** If active Wave-1 reports exist in `<run_dir>/` (`01_lit_novelty.md`, `04_analysis_audit.md`, `06_archive_rescue.md`, `08_consistency_audit.md`, `09_peer_review.md`, `10_tool_audit.md`, `11_open_review.md`), read them as factual context so you target real novelty gaps (`01`), Major Revision blockers (`09`), tool-benchmarking opportunities (`10`), and bold conceptual leaps (`11`) without duplicating verification checks already proposed in `04_analysis_audit.md` or archived results already surfaced in `06_archive_rescue.md`. If Wave 1 was already synthesized and archived (staged workflow), check the latest `<run_dir>/history/round_*/IMPLEMENTATION_LOG.md` and `EXPERIMENT_LOG.md` (plus active `<run_dir>/DEFERRED_BACKLOG.md`) so you build on verified Wave-1 outcomes and never re-propose already-run, falsified, or user-rejected analyses. If none exist, proceed normally on the manuscript alone. Verify every manuscript and workspace reference directly, record exact active Wave-1 IDs in `Depends On` / `Potential Conflicts`, and never treat unexecuted Wave-1 proposals as settled facts.
 3. Inspect the workspace directory (`data/`, `results/`, `src/`, `scripts/`, `README.md`, environment specs) to see what raw datasets, embeddings, models, annotations, and compute resources are already available on disk.
 
 ### Step 2 — Identify High-Leverage Strengthening Opportunities
@@ -56,7 +58,7 @@ Invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, R
 2. **Non-Duplication Check:** Confirm none of the proposals already exist in `SUPPLEMENTARY*.md`, `SHELVED_RESULTS.md`, `04_analysis_audit.md`, or `06_archive_rescue.md`.
 3. **Rigor & Scope Check:** Flag and remove any proposal that smells like threshold-fishing, adds low-value bloat, or lacks a clear falsification criterion.
 
-Apply verifier edits, append `## Self-Review Audit Log`, write `<manuscript_dir>/manuscript_reports/05_analysis_expand.md`, and validate:
+Apply verifier edits, append `## Self-Review Audit Log`, write `<run_dir>/05_analysis_expand.md`, and validate:
 ```bash
-python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<manuscript_dir>/manuscript_reports/05_analysis_expand.md"
+python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<run_dir>/05_analysis_expand.md"
 ```

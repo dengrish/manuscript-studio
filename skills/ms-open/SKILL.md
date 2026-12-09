@@ -6,29 +6,32 @@ description: >-
   senior colleague reading the draft over coffee to surface the 3–7 highest-
   leverage ideas that transform the paper's impact—hidden headlines, unstated
   assumptions, elephants in the room, conceptual reframings, or non-obvious
-  connections. Writes manuscript_reports/11_open_review.md after lightweight
-  grounding self-review. Never edits manuscript or code files.
+  connections. Writes 11_open_review.md in the active run folder under
+  manuscript_reports/ after lightweight grounding self-review. Never edits
+  manuscript or code files.
 ---
 
 # `/ms-open` — Unconstrained First-Principles Open-Ended Review
 
 Read the manuscript with **fresh, unprimed eyes**—like a sharp senior colleague reading a draft over coffee and asking *"how do we turn this from a solid paper into an unforgettable one?"* Deliberately avoids narrow rubrics so it catches forest-for-the-trees opportunities, unstated assumptions, buried headlines, and cross-disciplinary leaps that checklist-driven specialists miss. **Strictly read-only on manuscript and code files.**
 
+*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
+
 Read [report_contract.md](../../shared/references/report_contract.md) before starting.
 
 ## Guardrails
 
-1. **Read-Only on Manuscript & Codebase:** Write ONLY `<manuscript_dir>/manuscript_reports/11_open_review.md` (plus optional `skill_feedback/ms-open.md` per `report_contract.md` §5). Never edit manuscript files, Supplements, or code.
+1. **Read-Only on Manuscript & Codebase:** Write ONLY `<run_dir>/11_open_review.md` (plus optional `<run_dir>/skill_feedback/ms-open.md` per `report_contract.md` §5, where `<run_dir>` is passed by `/ms-studio`/`/ms-review` or initialized standalone via `report_tools.py init-run`). Never edit manuscript files, Supplements, or code.
 2. **Anti-Checklist / Anti-Filler Discipline:** Do **NOT** repeat routine copyediting, formatting, typo/spelling checks, or generic boilerplate (*"tighten the Abstract, clarify figure labels, discuss limitations"*) unless tied directly to a major leap in scientific impact.
 3. **Selectivity Over Volume (3–7 Ideas Max):** Emit at most **3–7** genuinely high-leverage recommendations. If the paper only has 3 big opportunities, stop at 3—never pad to fill a quota.
-4. **Epistemic Independence (Wave 1 Blind):** When invoked inside `/ms-review` Wave 1, do **NOT** read sibling specialist reports in `manuscript_reports/`. Preserve an uncontaminated first-principles read.
+4. **Epistemic Independence (Wave 1 Blind):** When invoked inside `/ms-review` Wave 1, do **NOT** read sibling specialist reports in `<run_dir>`. Preserve an uncontaminated first-principles read.
 
 ---
 
 ## Procedure
 
 ### Step 1 — Unprimed Read of the Manuscript
-1. Locate and read `draft.md` (or `*.template.md`) and skim `SUPPLEMENTARY*.md` (plus `README.md` or high-level project context if helpful for understanding what data/results exist). Generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
+1. Locate and read `draft.md` (or `*.template.md`) and skim `SUPPLEMENTARY*.md` (plus `README.md` or high-level project context if helpful for understanding what data/results exist). Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --label ms-open` per `report_contract.md` §1) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
 2. Read the draft end-to-end as a curious, skeptical scientist—not as a copyeditor—noting where your intuition perks up, where a deeper insight seems buried, or where an implicit assumption goes unchallenged.
 
 ### Step 2 — High-Altitude Open Provocations (Not a Mandatory Checklist)
@@ -56,7 +59,7 @@ Invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, R
 2. **Already-Addressed Check:** Flag any suggestion the draft or Supplement already accomplishes (reframe as a visibility/prominence issue or drop if genuinely redundant).
 3. **Preserve Creative Ambition:** Do **NOT** kill or water down bold, high-leverage ideas merely because they are ambitious or require rethinking the draft—only trim generic checklist filler.
 
-Apply verifier edits, append `## Self-Review Audit Log`, write `<manuscript_dir>/manuscript_reports/11_open_review.md`, and validate:
+Apply verifier edits, append `## Self-Review Audit Log`, write `<run_dir>/11_open_review.md`, and validate:
 ```bash
-python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<manuscript_dir>/manuscript_reports/11_open_review.md"
+python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<run_dir>/11_open_review.md"
 ```

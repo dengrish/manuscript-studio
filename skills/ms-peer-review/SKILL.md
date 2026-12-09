@@ -6,19 +6,21 @@ description: >-
   target-journal Editor and 3 distinct referees (Domain Specialist, Statistical
   Skeptic, Broad-Audience Reviewer) to surface desk-reject risks, Major Revision
   blockers, and which SHELVED_RESULTS.md items provide best R1 rebuttal ammo.
-  Writes manuscript_reports/09_peer_review.md after independent self-review.
-  Never edits manuscript files.
+  Writes 09_peer_review.md in the active run folder under manuscript_reports/
+  after independent self-review. Never edits manuscript files.
 ---
 
 # `/ms-peer-review` — Simulated Peer Review Panel & Rebuttal Planner
 
 Stress-test the manuscript through the eyes of a target-journal **Handling Editor** and **three distinct adversarial referees**—predicting desk-reject triggers, Major Revision blockers, and likely R1 questions (or, when given real external referee comments, synthesizing a structured point-by-point **Rebuttal Plan**). **Strictly read-only on manuscript files.**
 
+*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
+
 Read [report_contract.md](../../shared/references/report_contract.md) and [venue_guides.md](../../shared/references/venue_guides.md) before starting.
 
 ## Guardrails
 
-1. **Read-Only on Manuscript Files:** Write ONLY `<manuscript_dir>/manuscript_reports/09_peer_review.md` (plus optional `skill_feedback/ms-peer-review.md` per `report_contract.md` §5). Never edit manuscript files or code.
+1. **Read-Only on Manuscript Files:** Write ONLY `<run_dir>/09_peer_review.md` (plus optional `<run_dir>/skill_feedback/ms-peer-review.md` per `report_contract.md` §5, where `<run_dir>` is passed by `/ms-studio`/`/ms-review` or initialized standalone via `report_tools.py init-run`). Never edit manuscript files or code.
 2. **Constructive, Grounded Critique Only:** Every criticism must cite an exact passage, table, figure/placeholder, or missing control in the actual manuscript. Never fabricate fake missing experiments that are already present in the Supplement or Methods.
 3. **Simulated Review Disclaimer:** Clearly label simulated referee assessments as internal pre-submission stress tests—not an official editorial decision.
 
@@ -30,7 +32,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) and [venue
 ## Procedure (Simulated Panel Mode)
 
 ### Step 1 — Read Full Bundle & Archive Context
-1. Read `draft.md`, `SUPPLEMENTARY*.md`, `REFERENCES*.md`, `COVER_LETTER.md` (if present), and `SHELVED_RESULTS.md` (if present, solely to map which held-back `REVIEWER_RESERVE` analyses already answer predicted reviewer questions!). Generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
+1. Read `draft.md`, `SUPPLEMENTARY*.md`, `REFERENCES*.md`, `COVER_LETTER.md` (if present), and `SHELVED_RESULTS.md` (if present, solely to map which held-back `REVIEWER_RESERVE` analyses already answer predicted reviewer questions!). Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --label ms-peer-review` per `report_contract.md` §1) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
 2. Lock the target journal and paper archetype (`venue_guides.md`).
 
 ### Step 2 — Run 4 Independent Perspectives
@@ -59,7 +61,7 @@ Invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, R
 2. **Evidence Grounding Check:** Confirm every quoted claim or number matches the manuscript verbatim and that every `r1_reserve_match` actually exists in `SHELVED_RESULTS.md`.
 3. **Signal-to-Noise Trim:** Consolidate duplicate criticisms raised by multiple referees into one canonical card rather than inflating card counts.
 
-Apply verifier edits, append `## Self-Review Audit Log`, write `<manuscript_dir>/manuscript_reports/09_peer_review.md`, and validate:
+Apply verifier edits, append `## Self-Review Audit Log`, write `<run_dir>/09_peer_review.md`, and validate:
 ```bash
-python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<manuscript_dir>/manuscript_reports/09_peer_review.md"
+python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<run_dir>/09_peer_review.md"
 ```

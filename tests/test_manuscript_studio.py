@@ -54,8 +54,30 @@ SPECIALIST_SKILLS = [s for s in EXPECTED_SKILLS if s not in {"ms-studio", "ms-re
 _TEST_GLOBAL_CONFIG = str(Path(tempfile.gettempdir()) / f"ms_studio_test_nonexistent_cfg_{os.getpid()}.json")
 
 
+_AGENT_ENV_VARS = (
+    "MS_STUDIO_AGENT",
+    "MS_STUDIO_MODEL",
+    "CLAUDECODE",
+    "CLAUDE_CODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "ANTHROPIC_MODEL",
+    "CLAUDE_MODEL",
+    "CODEX_CI",
+    "CODEX_SANDBOX",
+    "CODEX_THREAD_ID",
+    "OPENAI_CODEX",
+    "CODEX_MODEL",
+    "OPENAI_MODEL",
+    "ANTIGRAVITY_AGENT",
+    "GEMINI_CLI",
+    "GEMINI_MODEL",
+)
+
+
 def run_cli(*args: str, env_override: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
+    for k in _AGENT_ENV_VARS:
+        env.pop(k, None)
     env.setdefault("MS_STUDIO_GLOBAL_CONFIG", _TEST_GLOBAL_CONFIG)
     if env_override:
         env.update(env_override)
@@ -2759,14 +2781,20 @@ recommendation_count: 1
                                 }
 
         cmd_re = re.compile(r'report_tools\.py["\']?\s+([a-z-]+(?:\s+(?:show|check|set))?)((?:[^\n`]|\\\n)*)')
-        for sname in EXPECTED_SKILLS:
-            text = (PLUGIN_ROOT / "skills" / sname / "SKILL.md").read_text(encoding="utf-8")
+        docs_to_check = [(sname, PLUGIN_ROOT / "skills" / sname / "SKILL.md") for sname in EXPECTED_SKILLS]
+        docs_to_check.append(("report_contract.md", PLUGIN_ROOT / "shared" / "references" / "report_contract.md"))
+        for doc_label, doc_path in docs_to_check:
+            text = doc_path.read_text(encoding="utf-8")
             for m in cmd_re.finditer(text):
                 cmd_key = m.group(1).strip()
                 rest = m.group(2)
-                self.assertIn(cmd_key, sub_flags, f"{sname}: unknown report_tools.py subcommand '{cmd_key}'")
+                if doc_label == "report_contract.md" and cmd_key == "config" and (
+                    rest.startswith(" show|check|set") or not re.search(r"--[a-z]", rest)
+                ):
+                    continue
+                self.assertIn(cmd_key, sub_flags, f"{doc_label}: unknown report_tools.py subcommand '{cmd_key}'")
                 for flag in re.findall(r"--[a-z][a-z0-9-]*", rest):
-                    self.assertIn(flag, sub_flags[cmd_key], f"{sname}: unknown flag '{flag}' for '{cmd_key}'")
+                    self.assertIn(flag, sub_flags[cmd_key], f"{doc_label}: unknown flag '{flag}' for '{cmd_key}'")
 
         # 2. Compact end-to-end /ms-studio CLI lifecycle chain (hash -> validate -> inventory -> snapshot -> edit -> audit-diff -> renumber -> archive-round)
         with tempfile.TemporaryDirectory() as td:
@@ -3197,6 +3225,8 @@ recommendation_count: 1
                 [sys.executable, str(installer), "--target", "all", "--home", str(fake_home)],
                 capture_output=True, text=True, check=False,
             )
+            if os.name == "nt" and cp_inst.returncode != 0 and "Developer Mode" in cp_inst.stderr:
+                self.skipTest("Windows host lacks symlink creation privileges")
             self.assertEqual(cp_inst.returncode, 0, cp_inst.stderr)
             for sname in EXPECTED_SKILLS:
                 self.assertTrue((fake_home / ".claude" / "skills" / sname / "SKILL.md").is_file())
@@ -3215,6 +3245,359 @@ recommendation_count: 1
             self.assertEqual(cp_un.returncode, 0, cp_un.stderr)
             self.assertFalse((fake_home / ".claude" / "skills" / "ms-studio").exists())
             self.assertFalse((fake_home / ".codex" / "skills" / "ms-studio").exists())
+
+
+class TestV091AuditHardening(unittest.TestCase):
+    def test_v091_c1_c2_skill_run_dir_and_symlink_bootstrap_guards(self) -> None:
+        # C2: Every SKILL.md must resolve <plugin_dir> via realpath BEFORE its first Read [...] instruction
+        for sname in EXPECTED_SKILLS:
+            text = (PLUGIN_ROOT / "skills" / sname / "SKILL.md").read_text(encoding="utf-8")
+            rp_idx = text.find("realpath")
+            read_idx = text.find("Read [")
+            self.assertGreater(rp_idx, 0, f"{sname}: missing realpath <plugin_dir> symlink bootstrap")
+            self.assertGreater(read_idx, 0, f"{sname}: missing Read [...] instruction")
+            self.assertLess(rp_idx, read_idx, f"{sname}: realpath bootstrap must appear BEFORE first Read [...]")
+
+        # C1: Every specialist skill writes to <run_dir>/ and mentions init-run; never hardcodes flat manuscript_reports/0X_
+        for sname in SPECIALIST_SKILLS:
+            text = (PLUGIN_ROOT / "skills" / sname / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("<run_dir>/", text, f"{sname}: missing <run_dir>/ output path")
+            self.assertIn("init-run", text, f"{sname}: missing standalone init-run guidance")
+            self.assertNotRegex(
+                text,
+                r"manuscript_reports/\d\d_",
+                f"{sname}: still hardcodes flat manuscript_reports/0X_*.md path",
+            )
+            self.assertNotIn("manuscript_reports/history/round_", text, f"{sname}: Wave-2 history path should use <run_dir>/history/round_")
+
+        # C1 orchestrators & m6 docs
+        syn = (PLUGIN_ROOT / "skills" / "ms-synthesize" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("<run_dir>/SYNTHESIS_PLAN.md", syn)
+        self.assertNotIn("Build `manuscript_reports/SYNTHESIS_PLAN.md`", syn)
+        self.assertLess(syn.index("config check"), syn.index("init-run --reports-root"), "ms-synthesize must enforce config check before polish-only init-run")
+
+        rev = (PLUGIN_ROOT / "skills" / "ms-review" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("manuscript_reports/skill_feedback/", rev)
+        self.assertIn("manuscript_reports/*/history/", rev)
+
+        res = (PLUGIN_ROOT / "skills" / "ms-rescue" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("manuscript_reports/*/history/", res)
+
+        evo = (PLUGIN_ROOT / "skills" / "ms-evolve" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("<run_dir>/history/skill_feedback_", evo)
+
+        fig = (PLUGIN_ROOT / "skills" / "ms-figures" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn('--action manuscript --reports-dir "<run_dir>"', fig)
+
+        readme = (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("/manuscript-studio:ms-studio", readme)
+
+    def test_v091_m1_m4_m5_env_isolation_symlink_lock_inventory_collision_and_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            draft.write_text("# T\n\n## Results\nCite [2] then [1].\n\n## References\n\n1. A.\n2. B.\n", encoding="utf-8")
+            sha = hashlib.sha256(draft.read_bytes()).hexdigest()
+            reports_root = root / "manuscript_reports"
+
+            # M1: conflicting vendor env vars must match resolved agent, never leak another vendor's model
+            mixed_env = {
+                "CLAUDECODE": "1",
+                "ANTHROPIC_MODEL": "claude-opus-4-6",
+                "CODEX_MODEL": "gpt-5.4",
+                "GEMINI_MODEL": "gemini-3.1-pro",
+            }
+            cp_codex = run_cli(
+                "init-run", "--reports-root", str(reports_root), "--agent", "codex", "--json",
+                env_override=mixed_env,
+            )
+            self.assertEqual(cp_codex.returncode, 0, cp_codex.stderr)
+            self.assertEqual(json.loads(cp_codex.stdout)["model"], "gpt-5.4")
+
+            cp_agy = run_cli(
+                "init-run", "--reports-root", str(reports_root), "--agent", "antigravity", "--json",
+                env_override=mixed_env,
+            )
+            self.assertEqual(cp_agy.returncode, 0, cp_agy.stderr)
+            self.assertEqual(json.loads(cp_agy.stdout)["model"], "gemini-3.1-pro")
+
+            # M1: whitespace-only --agent / --model fall back to env vars cleanly
+            cp_ws = run_cli(
+                "init-run", "--reports-root", str(reports_root), "--agent", "   ", "--model", "   ", "--json",
+                env_override={"CODEX_CI": "1", "CODEX_MODEL": "gpt-5.4"},
+            )
+            self.assertEqual(cp_ws.returncode, 0, cp_ws.stderr)
+            ws_meta = json.loads(cp_ws.stdout)
+            self.assertEqual(ws_meta["agent"], "codex")
+            self.assertEqual(ws_meta["model"], "gpt-5.4")
+
+            # m4: deterministic same-second _2 collision suffix AND broken-symlink collision handling
+            scripts_dir = str(PLUGIN_ROOT / "shared" / "scripts")
+            if scripts_dir not in sys.path:
+                sys.path.insert(0, scripts_dir)
+            import argparse
+            import datetime as dt_mod
+            from unittest import mock
+            import io
+            import ms_reports  # type: ignore[import-not-found]
+
+            class _FixedDateTime(dt_mod.datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return dt_mod.datetime(2026, 12, 9, 10, 11, 12, tzinfo=tz)
+
+            col_root = root / "col_reports"
+            col_root.mkdir()
+            if os.name != "nt":
+                # Pre-create broken symlink at the exact base run_id to verify atomic collision skip
+                (col_root / "2026-12-09_101112_claude_opus").symlink_to(root / "nonexistent_target")
+            with mock.patch.object(ms_reports.datetime, "datetime", _FixedDateTime):
+                ns = argparse.Namespace(reports_root=str(col_root), agent="claude", model="opus", label="", json=True)
+                buf1 = io.StringIO()
+                with mock.patch("sys.stdout", buf1):
+                    rc1 = ms_reports.cmd_init_run(ns)
+                self.assertEqual(rc1, 0)
+                id1 = json.loads(buf1.getvalue())["run_id"]
+                buf2 = io.StringIO()
+                with mock.patch("sys.stdout", buf2):
+                    rc2 = ms_reports.cmd_init_run(ns)
+                self.assertEqual(rc2, 0)
+                id2 = json.loads(buf2.getvalue())["run_id"]
+            if os.name != "nt":
+                self.assertEqual(id1, "2026-12-09_101112_claude_opus_2")
+                self.assertEqual(id2, "2026-12-09_101112_claude_opus_3")
+            else:
+                self.assertEqual(id1, "2026-12-09_101112_claude_opus")
+                self.assertEqual(id2, "2026-12-09_101112_claude_opus_2")
+
+            # M5 + m4: missing dir JSON keys, active child run dir disables polish_only_eligible, archived child restores it
+            cp_miss = run_cli("inventory", "--reports-dir", str(root / "does_not_exist"), "--json")
+            self.assertEqual(cp_miss.returncode, 0, cp_miss.stderr)
+            miss_j = json.loads(cp_miss.stdout)
+            self.assertIsNone(miss_j["run_meta"])
+            self.assertEqual(miss_j["discovered_run_dirs"], [])
+            self.assertEqual(miss_j["active_run_dirs"], [])
+            self.assertTrue(miss_j["polish_only_eligible"])
+
+            run_dir = Path(ws_meta["run_dir"])
+            (run_dir / "11_open_review.md").write_text(
+                f"---\nskill: ms-open\ngenerated_at: \"2026-12-09T04:00:00Z\"\nmanuscript_files:\n  - draft.md\n"
+                f"manuscript_sha256:\n  draft.md: \"{sha}\"\ntarget_venue: \"Nature\"\nself_review_status: PASSED\n"
+                f"recommendation_count: 0\n---\n\n## Self-Review Audit Log\n- Checked 0.\n",
+                encoding="utf-8",
+            )
+            cp_parent = run_cli("inventory", "--reports-dir", str(reports_root), "--json")
+            self.assertEqual(cp_parent.returncode, 0, cp_parent.stderr)
+            pj = json.loads(cp_parent.stdout)
+            self.assertFalse(pj["polish_only_eligible"])
+            self.assertIn(ws_meta["run_id"], pj["active_run_dirs"])
+            self.assertIn(ws_meta["run_id"], pj["discovered_run_dirs"])
+
+            # After archiving the child run, parent reports_root has 0 active child runs -> polish_only_eligible returns True
+            self.assertEqual(run_cli("archive-round", "--reports-dir", str(run_dir)).returncode, 0)
+            cp_parent2 = run_cli("inventory", "--reports-dir", str(reports_root), "--json")
+            self.assertEqual(cp_parent2.returncode, 0, cp_parent2.stderr)
+            pj2 = json.loads(cp_parent2.stdout)
+            self.assertTrue(pj2["polish_only_eligible"])
+            self.assertEqual(pj2["active_run_dirs"], [])
+            self.assertIn(ws_meta["run_id"], pj2["discovered_run_dirs"])
+
+            # M4: symlinked <run_dir> still inherits resolved parent manuscript_reports/studio_config.json lock
+            gcfg = root / "gcfg.json"
+            self.assertEqual(
+                run_cli("config", "set", "--scope", "local", "--reports-dir", str(reports_root), "--allow-manuscript-edits", "false", "--global-config", str(gcfg)).returncode,
+                0,
+            )
+            if os.name != "nt":
+                ext_link = root / "outside_run_link"
+                ext_link.symlink_to(run_dir)
+                cp_sym = run_cli("config", "check", "--action", "manuscript", "--reports-dir", str(ext_link), "--global-config", str(gcfg))
+                self.assertEqual(cp_sym.returncode, 1)
+
+            # m5: empty --reports-dir "" or --global-config "" fails closed even under --dry-run
+            self.assertEqual(run_cli("renumber", "--draft", str(draft), "--reports-dir", "", "--citations", "--dry-run").returncode, 1)
+            self.assertEqual(run_cli("renumber", "--draft", str(draft), "--global-config", "", "--citations", "--dry-run").returncode, 1)
+
+    def test_v091_m2_installer_edge_cases(self) -> None:
+        installer = PLUGIN_ROOT / "shared" / "scripts" / "install.py"
+        with tempfile.TemporaryDirectory() as td:
+            fake_home = Path(td)
+
+            # --home "" must fail closed
+            self.assertEqual(
+                subprocess.run([sys.executable, str(installer), "--target", "claude", "--home", ""], capture_output=True).returncode,
+                1,
+            )
+
+            # --target all --target agents preserves agents alongside all
+            cp = subprocess.run(
+                [sys.executable, str(installer), "--target", "all", "--target", "agents", "--home", str(fake_home)],
+                capture_output=True, text=True, check=False,
+            )
+            if os.name == "nt" and cp.returncode != 0 and "Developer Mode" in cp.stderr:
+                self.skipTest("Windows host lacks symlink creation privileges")
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            self.assertTrue((fake_home / ".agents" / "skills" / "ms-studio" / "SKILL.md").is_file())
+            self.assertTrue((fake_home / ".claude" / "skills" / "ms-studio" / "SKILL.md").is_file())
+
+            # Non-owned symlink is preserved by --uninstall, while broken symlink is replaced on install
+            if os.name != "nt":
+                other_dir = fake_home / "other_skill_repo"
+                other_dir.mkdir()
+                custom_link = fake_home / ".claude" / "skills" / "ms-open"
+                custom_link.unlink()
+                custom_link.symlink_to(other_dir)
+                cp_un = subprocess.run(
+                    [sys.executable, str(installer), "--target", "claude", "--home", str(fake_home), "--uninstall"],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(cp_un.returncode, 0, cp_un.stderr)
+                self.assertTrue(custom_link.is_symlink(), "Uninstall must not delete non-owned symlinks")
+                self.assertEqual(custom_link.resolve(), other_dir.resolve())
+
+                # Broken symlink at target is cleanly replaced on install
+                broken = fake_home / ".codex" / "skills" / "ms-open"
+                broken.unlink()
+                broken.symlink_to(fake_home / "deleted_plugin_copy")
+                cp_fix = subprocess.run(
+                    [sys.executable, str(installer), "--target", "codex", "--home", str(fake_home)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(cp_fix.returncode, 0, cp_fix.stderr)
+                self.assertTrue((broken / "SKILL.md").is_file())
+
+            # Non-symlink existing directory at target fails closed on install
+            real_dir = fake_home / ".agents" / "skills" / "ms-tool"
+            if real_dir.is_symlink():
+                real_dir.unlink()
+            real_dir.mkdir(parents=True, exist_ok=True)
+            cp_refuse = subprocess.run(
+                [sys.executable, str(installer), "--target", "agents", "--home", str(fake_home)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(cp_refuse.returncode, 1)
+            self.assertTrue(real_dir.is_dir() and not real_dir.is_symlink())
+
+    def test_v091_m3_m2_m3_comments_currency_colon_and_hybrid_h1(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # M3a: Leading single-line comment + Nature unheaded abstract
+            p_nat = root / "comment_nature.md"
+            p_nat.write_text(
+                """<!-- AUTO-GENERATED -->
+# Genome-Scale Phage Host Prediction
+
+**Authors:** Jane Doe, John Smith.
+
+Unheaded abstract paragraph containing exactly ten simple English words here.
+
+# Results
+Ten words inside the main results section of the draft.
+
+# Discussion
+Five words in the discussion.
+""",
+                encoding="utf-8",
+            )
+            cp_nat = run_cli("preflight", "--draft", str(p_nat), "--json")
+            self.assertEqual(cp_nat.returncode, 0, cp_nat.stdout + cp_nat.stderr)
+            wc_nat = json.loads(cp_nat.stdout)["word_counts"]
+            self.assertEqual(wc_nat["abstract_words"], 10)
+            self.assertEqual(wc_nat["main_body_words"], 15)
+
+            # M3b: Leading multi-line HTML comment + body multi-line HTML comment
+            p_ml = root / "multiline_comment.md"
+            p_ml.write_text(
+                """<!--
+AUTO-GENERATED HEADER
+DO NOT EDIT DIRECTLY
+-->
+# A Novel Phage Discovery Tool
+
+**Authors:** Jane Doe.
+
+# Abstract
+Five words in the abstract.
+
+# Methods
+""" + ("methodword " * 40) + """
+
+# Receptor binding governs host range
+<!--
+draft internal note with many words that must never count
+toward main body words at all
+-->
+Ten words in declarative results section right over here now.
+
+# Discussion
+Five words in the discussion.
+""",
+                encoding="utf-8",
+            )
+            cp_ml = run_cli("preflight", "--draft", str(p_ml), "--json")
+            self.assertEqual(cp_ml.returncode, 0, cp_ml.stdout + cp_ml.stderr)
+            wc_ml = json.loads(cp_ml.stdout)["word_counts"]
+            self.assertEqual(wc_ml["abstract_words"], 5)
+            self.assertEqual(wc_ml["main_body_words"], 15)
+
+            # m3a: 3-word colon H1 title + single ## Results + # References stays H2
+            p_col = root / "short_colon_single_h2.md"
+            p_col.write_text(
+                """# Summary: Phage Atlas
+
+## Results
+Ten words inside the main results section of this paper.
+
+# References
+1. Ref A.
+""",
+                encoding="utf-8",
+            )
+            cp_col = run_cli("preflight", "--draft", str(p_col), "--json")
+            self.assertEqual(cp_col.returncode, 0, cp_col.stdout + cp_col.stderr)
+            wc_col = json.loads(cp_col.stdout)["word_counts"]
+            self.assertEqual(wc_col["abstract_words"], 0)
+            self.assertEqual(wc_col["main_body_words"], 10)
+
+            # m3b: PLOS-style hybrid # Methods before ## Results / ## Discussion must NOT swallow ## Results
+            p_plos = root / "plos_hybrid.md"
+            p_plos.write_text(
+                """# Study Title
+
+## Abstract
+Five words in the abstract.
+
+# Methods
+## Sample preparation
+""" + ("methodword " * 30) + """
+
+## Results
+Ten words inside the main results section of this paper.
+
+## Discussion
+Five words in the discussion.
+""",
+                encoding="utf-8",
+            )
+            cp_plos = run_cli("preflight", "--draft", str(p_plos), "--json")
+            self.assertEqual(cp_plos.returncode, 0, cp_plos.stdout + cp_plos.stderr)
+            wc_plos = json.loads(cp_plos.stdout)["word_counts"]
+            self.assertEqual(wc_plos["abstract_words"], 5)
+            self.assertEqual(wc_plos["main_body_words"], 15)
+
+            # m2: directly attached citations after currency ($500[1] (max=$1,000[2]) and $500[1]–$1,000[2])
+            p_cur = root / "cur_attached.md"
+            p_cur.write_text(
+                "# T\n\n## Results\nCost $500[2] (max=$1,000[1]) and range $500[2]–$1,000[1].\n\n## References\n\n1. A.\n2. B.\n",
+                encoding="utf-8",
+            )
+            cp_cur = run_cli("preflight", "--draft", str(p_cur), "--json")
+            self.assertEqual(cp_cur.returncode, 0, cp_cur.stdout + cp_cur.stderr)
+            self.assertNotIn("Orphaned", " ".join(json.loads(cp_cur.stdout)["HARD_INVARIANTS"]["warnings"]))
+            cp_ren = run_cli("renumber", "--draft", str(p_cur), "--citations")
+            self.assertEqual(cp_ren.returncode, 0, cp_ren.stderr)
+            self.assertIn("Cost $500[1] (max=$1,000[2]) and range $500[1]–$1,000[2].", p_cur.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

@@ -6,27 +6,29 @@ description: >-
   Abstract, Introduction, Results, Discussion, figure legends, Methods, and
   Supplements against best-practice rubrics, recommending cross-section moves,
   Main-to-Supplement relocations, or bold re-architectures. Writes
-  manuscript_reports/02_structure_cohesion.md after independent self-review.
-  Never edits manuscript files.
+  02_structure_cohesion.md in the active run folder under manuscript_reports/
+  after independent self-review. Never edits manuscript files.
 ---
 
 # `/ms-structure` — Structure, Cohesion & Presentation Audit
 
 Audit the manuscript's overall narrative architecture, section-by-section presentation, cross-section flow, and Main-vs-Supplement placement, then recommend concrete structural rewrites (from targeted reordering up to full re-architecture when a much stronger story emerges). **Strictly read-only on manuscript files.**
 
+*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
+
 Read [report_contract.md](../../shared/references/report_contract.md), [section_guidelines.md](../../shared/references/section_guidelines.md), and [venue_guides.md](../../shared/references/venue_guides.md) before starting.
 
 ## Guardrails
 
-1. **Read-Only on Manuscript Files:** Write ONLY `<manuscript_dir>/manuscript_reports/02_structure_cohesion.md` (plus optional `skill_feedback/ms-structure.md` per `report_contract.md` §5). Never edit manuscript files.
+1. **Read-Only on Manuscript Files:** Write ONLY `<run_dir>/02_structure_cohesion.md` (plus optional `<run_dir>/skill_feedback/ms-structure.md` per `report_contract.md` §5, where `<run_dir>` is passed by `/ms-studio`/`/ms-review` or initialized standalone via `report_tools.py init-run`). Never edit manuscript files.
 2. **Evidence & Logical-Order Integrity:** Never invent findings to smooth a story arc, and never propose moving a result ahead of a metric, cohort, or control required to understand it.
 3. **No Cosmetic Churn:** If a section is already well structured and cohesive, explicitly mark it `KEEP` rather than inventing busywork rewrites.
 
 ## Procedure
 
 ### Step 1 — Discover Bundle & Build Current Reverse Outline
-1. Locate `draft.md` (or `*.template.md`), `SUPPLEMENTARY*.md`, `REFERENCES*.md`, and any local `verify_*.py` (noting hard word/heading/legend caps). Generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
-2. **Optional Wave-1 Context (Standalone-Safe):** If active Wave-1 reports exist in `<manuscript_dir>/manuscript_reports/` (`01_lit_novelty.md`, `04_analysis_audit.md`, `06_archive_rescue.md`, `08_consistency_audit.md`, `09_peer_review.md`, `10_tool_audit.md`, `11_open_review.md`), read them as factual context so your structural plan aligns with verified novelty framing (`01`), narrowed or `FALSE_FALSIFICATION_RISK` claims (`04`), rescue candidates (`06`), consistency/cap findings (`08`), blind referee structural critiques (`09`), tool-alignment needs (`10`), and big-picture reframing ideas (`11`). If Wave 1 was already synthesized and archived (staged workflow), check the latest `manuscript_reports/history/round_*/IMPLEMENTATION_LOG.md` and `EXPERIMENT_LOG.md` (plus active `DEFERRED_BACKLOG.md`) so your structure builds on settled Wave-1 outcomes and respects rejected items. If none exist, proceed normally on the manuscript alone. Verify all manuscript quotes directly, link exact active Wave-1 IDs in `Depends On` / `Potential Conflicts` where applicable, and never treat unexecuted Wave-1 proposals as already-settled facts.
+1. Locate `draft.md` (or `*.template.md`), `SUPPLEMENTARY*.md`, `REFERENCES*.md`, and any local `verify_*.py` (noting hard word/heading/legend caps). Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --label ms-structure` per `report_contract.md` §1) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
+2. **Optional Wave-1 Context (Standalone-Safe):** If active Wave-1 reports exist in `<run_dir>/` (`01_lit_novelty.md`, `04_analysis_audit.md`, `06_archive_rescue.md`, `08_consistency_audit.md`, `09_peer_review.md`, `10_tool_audit.md`, `11_open_review.md`), read them as factual context so your structural plan aligns with verified novelty framing (`01`), narrowed or `FALSE_FALSIFICATION_RISK` claims (`04`), rescue candidates (`06`), consistency/cap findings (`08`), blind referee structural critiques (`09`), tool-alignment needs (`10`), and big-picture reframing ideas (`11`). If Wave 1 was already synthesized and archived (staged workflow), check the latest `<run_dir>/history/round_*/IMPLEMENTATION_LOG.md` and `EXPERIMENT_LOG.md` (plus active `<run_dir>/DEFERRED_BACKLOG.md`) so your structure builds on settled Wave-1 outcomes and respects rejected items. If none exist, proceed normally on the manuscript alone. Verify all manuscript quotes directly, link exact active Wave-1 IDs in `Depends On` / `Potential Conflicts` where applicable, and never treat unexecuted Wave-1 proposals as already-settled facts.
 3. Run `report_tools.py preflight` (read-only) to capture current Abstract, Main Body, and Legend word counts plus active venue profile & archetype (`venue_guides.md`).
 4. Build a **Current Reverse Outline** in the report:
    - Manuscript title + every `##` / `###` heading + every figure title (`Fig. N`, `Extended Data Fig. N`, or `<!-- FIGURE-PLACEHOLDER -->`);
@@ -57,7 +59,7 @@ Invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, R
 2. **Venue & Control Check:** Verify recommended rewrites respect active venue caps/conventions and never drop negative controls or caveats required for retained claims.
 3. **Anti-Churn Check:** Drop any recommendation that merely swaps equivalent phrasing without a real structural or cohesion win.
 
-Apply verifier edits, append `## Self-Review Audit Log`, write `<manuscript_dir>/manuscript_reports/02_structure_cohesion.md`, and validate:
+Apply verifier edits, append `## Self-Review Audit Log`, write `<run_dir>/02_structure_cohesion.md`, and validate:
 ```bash
-python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<manuscript_dir>/manuscript_reports/02_structure_cohesion.md"
+python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<run_dir>/02_structure_cohesion.md"
 ```

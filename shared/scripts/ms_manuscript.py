@@ -232,13 +232,35 @@ def _looks_like_doc_title_h1(heading: str, role: str) -> bool:
     return role == "other" or (bool(re.search(r"[:—-]", heading)) and len(heading.split()) >= 4)
 
 
+def _first_non_comment_idx(lines: list[MdLine]) -> int | None:
+    in_comment = False
+    for i, ln in enumerate(lines):
+        s = ln.text.strip()
+        if not s:
+            continue
+        if in_comment:
+            if "-->" in s:
+                after = s.split("-->", 1)[1].strip()
+                in_comment = False
+                if after:
+                    return i
+            continue
+        cleaned = re.sub(r"<!--.*?-->", "", s).strip()
+        if "<!--" in cleaned:
+            before = cleaned.split("<!--", 1)[0].strip()
+            in_comment = True
+            if before:
+                return i
+            continue
+        if cleaned:
+            return i
+    return None
+
+
 def _split_sections(scanned: list[MdLine]) -> list[dict[str, Any]]:
     has_fm = any(ln.in_frontmatter for ln in scanned)
     non_fm = [ln for ln in scanned if not ln.in_fence and not ln.in_frontmatter]
-    first_nonempty_idx = next(
-        (i for i, ln in enumerate(non_fm) if ln.text.strip() and not re.fullmatch(r"<!--.*?-->", ln.text.strip())),
-        None,
-    )
+    first_nonempty_idx = _first_non_comment_idx(non_fm)
 
     core_roles = {"abstract", "intro", "results", "discussion"}
     hybrid_h1_roles = {"methods", "legends", "references", "backmatter"}
@@ -251,6 +273,7 @@ def _split_sections(scanned: list[MdLine]) -> list[dict[str, Any]]:
         first_is_title_h1 = _looks_like_doc_title_h1(fh, first_h1_role)
 
     later_h1_roles: set[str] = set()
+    later_h1_core = 0
     h1_rec_eff = 0
     h1_core_eff = 0
     h2_roles: list[str] = []
@@ -259,6 +282,8 @@ def _split_sections(scanned: list[MdLine]) -> list[dict[str, Any]]:
             r = _classify_section(ln.text[1:].strip())
             if i != first_nonempty_idx:
                 later_h1_roles.add(r)
+                if r in core_roles:
+                    later_h1_core += 1
             if not (i == first_nonempty_idx and first_is_title_h1):
                 if r != "other":
                     h1_rec_eff += 1
@@ -268,7 +293,11 @@ def _split_sections(scanned: list[MdLine]) -> list[dict[str, Any]]:
             h2_roles.append(_classify_section(ln.text[2:].strip()))
 
     h2_core = sum(1 for r in h2_roles if r in core_roles)
-    h1_wins_over_h2 = h2_core == 0 or h1_core_eff >= 2 or (h1_core_eff == 1 and h2_core <= 1)
+    h1_wins_over_h2 = (
+        h2_core == 0
+        or h1_core_eff >= 2
+        or (h1_core_eff == 1 and later_h1_core >= 1 and h2_core <= 1)
+    )
     split_level = 1 if ((h1_rec_eff >= 2 and h1_wins_over_h2) or (h1_rec_eff == 1 and not h2_roles)) else 2
     keep_first_h1_in_preamble = (
         split_level == 1
@@ -293,6 +322,9 @@ def _split_sections(scanned: list[MdLine]) -> list[dict[str, Any]]:
                 in_hybrid_h1 = True
                 continue
             in_hybrid_h1 = False
+        if split_level == 2 and in_hybrid_h1 and ln.heading_level == 2:
+            if _classify_section(ln.text[2:].strip()) in {"results", "discussion"}:
+                in_hybrid_h1 = False
         if ln.heading_level == split_level and not in_hybrid_h1:
             if i == first_nonempty_idx and keep_first_h1_in_preamble:
                 cur_lines.append(ln)
@@ -347,6 +379,7 @@ def _classify_section(heading: str) -> str:
 def _extract_prose_only(lines: list[MdLine], placeholder_lines: set[int]) -> str:
     out: list[str] = []
     in_caption = False
+    in_comment = False
     i = 0
     while i < len(lines):
         ln = lines[i]
@@ -354,7 +387,23 @@ def _extract_prose_only(lines: list[MdLine], placeholder_lines: set[int]) -> str
             in_caption = False
             i += 1
             continue
-        s = ln.text.strip()
+        raw_txt = ln.text
+        if in_comment:
+            if "-->" in raw_txt:
+                raw_txt = raw_txt.split("-->", 1)[1]
+                in_comment = False
+            else:
+                i += 1
+                continue
+        if "<!--" in raw_txt:
+            raw_txt = re.sub(r"<!--.*?-->", "", raw_txt)
+            if "<!--" in raw_txt:
+                raw_txt = raw_txt.split("<!--", 1)[0]
+                in_comment = True
+            if not raw_txt.strip():
+                i += 1
+                continue
+        s = raw_txt.strip()
         if not s:
             if in_caption and i + 1 < len(lines) and PANEL_CONT_RE.match(lines[i + 1].text.strip()):
                 i += 1
@@ -372,7 +421,7 @@ def _extract_prose_only(lines: list[MdLine], placeholder_lines: set[int]) -> str
             i += 1
             continue
         if not in_caption:
-            out.append(ln.text)
+            out.append(raw_txt)
         i += 1
     return "\n".join(out)
 

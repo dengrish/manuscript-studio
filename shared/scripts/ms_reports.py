@@ -394,6 +394,9 @@ def cmd_inventory(args: argparse.Namespace) -> int:
     if not rdir.is_dir():
         data = {
             "reports_dir": str(rdir),
+            "run_meta": None,
+            "discovered_run_dirs": [],
+            "active_run_dirs": [],
             "report_count": 0,
             "invalid_report_count": 0,
             "invalid_reports": [],
@@ -568,13 +571,28 @@ def cmd_inventory(args: argparse.Namespace) -> int:
         except Exception:
             run_meta = None
 
+    discovered_run_dirs: list[str] = []
+    active_run_dirs: list[str] = []
+    if len(reports_summary) == 0:
+        skip_subdirs = {"history", "backups", "skill_feedback"}
+        for child in sorted(rdir.iterdir()):
+            if child.is_dir() and child.name not in skip_subdirs:
+                has_meta = (child / "run_meta.json").is_file()
+                has_md = any(p.is_file() and p.name not in skip_names for p in child.glob("*.md"))
+                if has_meta or has_md:
+                    discovered_run_dirs.append(child.name)
+                if has_md:
+                    active_run_dirs.append(child.name)
+
     data = {
         "reports_dir": str(rdir),
         "run_meta": run_meta,
+        "discovered_run_dirs": discovered_run_dirs,
+        "active_run_dirs": active_run_dirs,
         "report_count": len(reports_summary),
         "invalid_report_count": len(invalid_reports),
         "invalid_reports": invalid_reports,
-        "polish_only_eligible": len(reports_summary) == 0,
+        "polish_only_eligible": len(reports_summary) == 0 and len(active_run_dirs) == 0,
         "totals": totals,
         "active_priorities": priorities,
         "stale_reports": stale_reports,
@@ -593,7 +611,19 @@ def cmd_inventory(args: argparse.Namespace) -> int:
         f"Reports found: {len(reports_summary)} (active cards: {totals['proposed']} proposed, {totals['approved']} approved, {totals['rejected']} rejected)",
     ]
     if len(reports_summary) == 0:
-        lines.append("Mode hint: 0 reports found -> eligible for zero-report /sciwrite + /humanizer polish mode.")
+        if active_run_dirs:
+            latest_run = rdir / active_run_dirs[-1]
+            lines.append(
+                f"Discovered {len(active_run_dirs)} active run subfolder(s) under {rdir}: {', '.join(active_run_dirs)}"
+            )
+            lines.append(f"Mode hint: Pass --reports-dir \"{latest_run}\" to inspect the latest active run (not polish-only).")
+        elif discovered_run_dirs:
+            lines.append(
+                f"Discovered {len(discovered_run_dirs)} archived/empty run subfolder(s) under {rdir}: {', '.join(discovered_run_dirs)}"
+            )
+            lines.append("Mode hint: 0 active reports found -> eligible for zero-report /sciwrite + /humanizer polish mode.")
+        else:
+            lines.append("Mode hint: 0 reports found -> eligible for zero-report /sciwrite + /humanizer polish mode.")
     stale_map = {s["report"]: s["changed_files"] for s in stale_reports}
     for r in reports_summary:
         flag = f" [STALE: {', '.join(stale_map[r['file']])}]" if r["stale"] else ""
@@ -945,7 +975,9 @@ def _slugify_run_part(raw: str, fallback: str, max_len: int = 40) -> str:
 
 
 def _detect_agent_and_model(agent_arg: str | None, model_arg: str | None) -> tuple[str, str]:
-    agent = (agent_arg or os.environ.get("MS_STUDIO_AGENT") or "").strip()
+    clean_agent = (agent_arg or "").strip()
+    clean_model = (model_arg or "").strip()
+    agent = clean_agent or (os.environ.get("MS_STUDIO_AGENT") or "").strip()
     if not agent:
         if any(os.environ.get(k) for k in ("CLAUDECODE", "CLAUDE_CODE", "CLAUDE_CODE_ENTRYPOINT")):
             agent = "claude"
@@ -955,17 +987,25 @@ def _detect_agent_and_model(agent_arg: str | None, model_arg: str | None) -> tup
             agent = "antigravity"
         else:
             agent = "agent"
-    model = (
-        model_arg
-        or os.environ.get("MS_STUDIO_MODEL")
-        or os.environ.get("ANTHROPIC_MODEL")
-        or os.environ.get("CLAUDE_MODEL")
-        or os.environ.get("CODEX_MODEL")
-        or os.environ.get("OPENAI_MODEL")
-        or os.environ.get("GEMINI_MODEL")
-        or "unknown"
-    ).strip()
-    return _slugify_run_part(agent, "agent", 24), _slugify_run_part(model, "unknown", 40)
+    agent_slug = _slugify_run_part(agent, "agent", 24)
+
+    vendor_model_envs: dict[str, tuple[str, ...]] = {
+        "claude": ("ANTHROPIC_MODEL", "CLAUDE_MODEL"),
+        "codex": ("CODEX_MODEL", "OPENAI_MODEL"),
+        "antigravity": ("GEMINI_MODEL",),
+    }
+    model = clean_model or (os.environ.get("MS_STUDIO_MODEL") or "").strip()
+    if not model:
+        env_keys = vendor_model_envs.get(
+            agent_slug,
+            ("ANTHROPIC_MODEL", "CLAUDE_MODEL", "CODEX_MODEL", "OPENAI_MODEL", "GEMINI_MODEL"),
+        )
+        for k in env_keys:
+            val = (os.environ.get(k) or "").strip()
+            if val:
+                model = val
+                break
+    return agent_slug, _slugify_run_part(model or "unknown", "unknown", 40)
 
 
 def cmd_init_run(args: argparse.Namespace) -> int:
@@ -995,11 +1035,14 @@ def cmd_init_run(args: argparse.Namespace) -> int:
     run_id = base_id
     run_dir = raw_root / run_id
     counter = 2
-    while run_dir.exists():
-        run_id = f"{base_id}_{counter}"
-        run_dir = raw_root / run_id
-        counter += 1
-    run_dir.mkdir(parents=False, exist_ok=False)
+    while True:
+        try:
+            run_dir.mkdir(parents=False, exist_ok=False)
+            break
+        except FileExistsError:
+            run_id = f"{base_id}_{counter}"
+            run_dir = raw_root / run_id
+            counter += 1
 
     meta = {
         "run_id": run_id,
@@ -1028,23 +1071,43 @@ def _effective_config(global_path: Path, reports_dir: Path | None) -> dict[str, 
     g_ov = _load_config_file(global_path)
     local_path = (reports_dir / "studio_config.json") if reports_dir is not None else None
     l_ov = _load_config_file(local_path) if local_path is not None else {}
-    is_run_subdir = bool(
-        reports_dir is not None
-        and (reports_dir.parent.name == "manuscript_reports" or (reports_dir / "run_meta.json").is_file())
-    )
-    parent_local_path = (reports_dir.parent / "studio_config.json") if (reports_dir is not None and is_run_subdir) else None
-    p_ov = _load_config_file(parent_local_path) if parent_local_path is not None else {}
+
+    parent_entries: list[tuple[Path, dict[str, bool]]] = []
+    if reports_dir is not None:
+        has_run_meta = (reports_dir / "run_meta.json").is_file()
+        seen_parents: set[str] = set()
+        for parent_dir in (reports_dir.parent, reports_dir.resolve().parent):
+            if has_run_meta or parent_dir.name == "manuscript_reports":
+                pkey = os.path.abspath(parent_dir)
+                if pkey not in seen_parents:
+                    seen_parents.add(pkey)
+                    p_cfg = Path(pkey) / "studio_config.json"
+                    parent_entries.append((p_cfg, _load_config_file(p_cfg)))
+
+    merged_p_ov: dict[str, bool] = {}
+    for k in DEFAULT_STUDIO_CONFIG:
+        vals = [ov[k] for _, ov in parent_entries if k in ov]
+        if vals:
+            merged_p_ov[k] = all(vals)
+
     effective: dict[str, bool] = {}
     for k, default in DEFAULT_STUDIO_CONFIG.items():
-        effective[k] = bool(g_ov.get(k, default) and p_ov.get(k, default) and l_ov.get(k, default))
+        effective[k] = bool(g_ov.get(k, default) and merged_p_ov.get(k, default) and l_ov.get(k, default))
+
+    primary_parent_path = next((str(p) for p, ov in parent_entries if ov), None)
+    if primary_parent_path is None and parent_entries:
+        primary_parent_path = str(parent_entries[0][0])
+
     return {
         "effective": effective,
         "global_config_path": str(global_path),
-        "parent_local_config_path": str(parent_local_path) if parent_local_path is not None else None,
+        "parent_local_config_path": primary_parent_path,
+        "parent_local_config_paths": [str(p) for p, ov in parent_entries if ov],
         "local_config_path": str(local_path) if local_path is not None else None,
         "global_overrides": g_ov,
-        "parent_local_overrides": p_ov,
+        "parent_local_overrides": merged_p_ov,
         "local_overrides": l_ov,
+        "_parent_entries": [(str(p), ov) for p, ov in parent_entries],
     }
 
 
@@ -1064,6 +1127,7 @@ def check_write_allowed(
     gpath = global_path if global_path is not None else _default_global_config_path()
     _validate_reports_dir(reports_dir)
     state = _effective_config(gpath, reports_dir)
+    parent_entries = state.pop("_parent_entries", [])
     eff = state["effective"]
     key = "allow_manuscript_edits" if action == "manuscript" else "allow_plugin_edits"
     allowed = eff[key]
@@ -1078,8 +1142,9 @@ def check_write_allowed(
     if state["global_overrides"].get(key) is False:
         g_extra = f' --global-config "{gpath}"' if gpath != default_global else ""
         re_cmds.append(f'python3 "{cli_path}" config set {flag} --scope global{g_extra}')
-    if state.get("parent_local_overrides", {}).get(key) is False and reports_dir is not None:
-        re_cmds.append(f'python3 "{cli_path}" config set {flag} --scope local --reports-dir "{reports_dir.parent}"')
+    for p_cfg_str, p_ov in parent_entries:
+        if p_ov.get(key) is False:
+            re_cmds.append(f'python3 "{cli_path}" config set {flag} --scope local --reports-dir "{Path(p_cfg_str).parent}"')
     if state["local_overrides"].get(key) is False and reports_dir is not None:
         re_cmds.append(f'python3 "{cli_path}" config set {flag} --scope local --reports-dir "{reports_dir}"')
     lines = [
@@ -1104,10 +1169,12 @@ def enforce_manuscript_write_lock(
     dry_run: bool = False,
 ) -> tuple[bool, list[str]]:
     """Unified fail-closed write-lock gate shared by all manuscript-mutating CLI commands."""
-    if dry_run:
-        return True, []
     if global_config is not None and str(global_config).strip() == "":
         raise ValueError("--global-config cannot be empty.")
+    if reports_dir is not None and str(reports_dir).strip() == "":
+        raise ValueError("--reports-dir cannot be empty.")
+    if dry_run:
+        return True, []
     gpath = Path(os.path.abspath(global_config)) if global_config else None
     candidate_rdirs: list[Path] = []
     seen: set[str] = set()
@@ -1119,8 +1186,6 @@ def enforce_manuscript_write_lock(
             candidate_rdirs.append(Path(key))
 
     if reports_dir is not None:
-        if str(reports_dir).strip() == "":
-            raise ValueError("--reports-dir cannot be empty.")
         _add(Path(reports_dir))
     for extra in (extra_reports_dirs or []):
         if extra.exists() or extra.is_symlink():
@@ -1203,6 +1268,7 @@ def cmd_config(args: argparse.Namespace) -> int:
 
             write_text_atomic(target_path, json.dumps(current, indent=2) + "\n")
             state = _effective_config(global_path, reports_dir)
+            state.pop("_parent_entries", None)
             state["written_path"] = str(target_path)
             lines = [
                 f"Updated {args.scope} config: {target_path}",
@@ -1215,6 +1281,7 @@ def cmd_config(args: argparse.Namespace) -> int:
         _validate_reports_dir(reports_dir)
         if args.config_cmd == "show":
             state = _effective_config(global_path, reports_dir)
+            state.pop("_parent_entries", None)
             eff = state["effective"]
             lines = [
                 f"Effective allow_manuscript_edits = {eff['allow_manuscript_edits']}",

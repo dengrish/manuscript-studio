@@ -16,9 +16,9 @@ description: >-
 
 Run the complete, staged **Science-First → Design & Polish** cycle in one command so Wave 2 (`/ms-structure`, `/ms-prune`, `/ms-expand`, `/ms-figures`) operates on settled science, verified numbers, and real post-experiment word counts while final prose polishing and citation renumbering happen only once.
 
-Read [report_contract.md](../../shared/references/report_contract.md), [ms-review](../ms-review/SKILL.md), and [ms-synthesize](../ms-synthesize/SKILL.md) before starting.
+*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
 
-*(Throughout commands below, `<plugin_dir>` is the resolved real path two levels above this `SKILL.md`; see `report_contract.md` §0 for Antigravity, Claude Code, and OpenAI Codex tool mappings.)*
+Read [report_contract.md](../../shared/references/report_contract.md), [ms-review](../ms-review/SKILL.md), and [ms-synthesize](../ms-synthesize/SKILL.md) before starting.
 
 ## Guardrails
 

@@ -4,26 +4,29 @@ description: >-
   Read-only literature search and novelty audit for Markdown scientific
   manuscripts. Searches published and preprint literature for prior art, scoops,
   and missing references, recommends verified citations, and proposes truthful
-  reframing or novelty-creating analyses. Writes manuscript_reports/01_lit_novelty.md
-  after an independent 4-level citation self-review. Never edits manuscript files.
+  reframing or novelty-creating analyses. Writes 01_lit_novelty.md in the
+  active run folder under manuscript_reports/ after an independent 4-level
+  citation self-review. Never edits manuscript files.
 ---
 
 # `/ms-novelty` — Literature Grounding & Novelty Audit
 
 Evaluate whether the manuscript's claims have been reported before, identify missing or mis-cited prior art, and recommend concrete ways to sharpen novelty through better framing or targeted new analyses. **Strictly read-only on manuscript files.**
 
+*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
+
 Read [report_contract.md](../../shared/references/report_contract.md) and [venue_guides.md](../../shared/references/venue_guides.md) before starting.
 
 ## Guardrails
 
-1. **Read-Only on Manuscript Files:** Write ONLY `<manuscript_dir>/manuscript_reports/01_lit_novelty.md` (plus optional `skill_feedback/ms-novelty.md` per `report_contract.md` §5). Never edit `draft.md`, `SUPPLEMENTARY*.md`, `REFERENCES*.md`, or code.
+1. **Read-Only on Manuscript Files:** Write ONLY `<run_dir>/01_lit_novelty.md` (plus optional `<run_dir>/skill_feedback/ms-novelty.md` per `report_contract.md` §5, where `<run_dir>` is passed by `/ms-studio`/`/ms-review` or initialized standalone via `report_tools.py init-run`). Never edit `draft.md`, `SUPPLEMENTARY*.md`, `REFERENCES*.md`, or code.
 2. **Zero Hallucinated Citations (4-Level Faithfulness Gate):** Every recommended reference must be verified via live search/database lookup for: (1) existence, (2) exact authors/year/title/journal/DOI or preprint ID, (3) accessible URL/source, and (4) actual claim match in abstract or full text. Never cite a paper from memory alone.
 3. **Truthful Novelty Framing Only:** Recommend stronger positioning, synthesis angles, or genuinely new analyses—never hype, priority overclaims, or suppression of closely related prior art.
 
 ## Procedure
 
 ### Step 1 — Extract Claims, Methods & Current Bibliography
-1. Discover the manuscript bundle (`draft.md` or `*.template.md`, `SUPPLEMENTARY*.md`, `REFERENCES*.md`) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
+1. Discover the manuscript bundle (`draft.md` or `*.template.md`, `SUPPLEMENTARY*.md`, `REFERENCES*.md`), resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --label ms-novelty` per `report_contract.md` §1), and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
 2. Extract:
    - Core thesis and headline claims (numbered `C1..Ck`);
    - Named datasets, organisms/systems, algorithms, statistical models, and benchmarks;
@@ -51,7 +54,7 @@ Before saving the final report, invoke a **fresh subagent instructed strictly re
 2. **Claim Fidelity:** Verify the report did not misstate what the manuscript currently claims or miss a citation that is *already* in `REFERENCES*.md`.
 3. **Anti-Hype Check:** Reject or tone down any `reframe` suggestion that overstates evidence or dismisses legitimate prior art.
 
-Apply the verifier's drops/revisions, append `## Self-Review Audit Log`, write `<manuscript_dir>/manuscript_reports/01_lit_novelty.md`, and validate:
+Apply the verifier's drops/revisions, append `## Self-Review Audit Log`, write `<run_dir>/01_lit_novelty.md`, and validate:
 ```bash
-python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<manuscript_dir>/manuscript_reports/01_lit_novelty.md"
+python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<run_dir>/01_lit_novelty.md"
 ```

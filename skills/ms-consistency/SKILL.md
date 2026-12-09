@@ -5,8 +5,8 @@ description: >-
   citation integrity, placeholder tracking, and venue-cap audit for Markdown
   scientific manuscripts. Runs deterministic report_tools.py preflight plus a
   semantic audit across Abstract, Main Text, Tables, Figures/Legends, Methods,
-  Supplements, numbers.json, and References. Writes
-  manuscript_reports/08_consistency_audit.md after independent self-review.
+  Supplements, numbers.json, and References. Writes 08_consistency_audit.md in
+  the active run folder under manuscript_reports/ after independent self-review.
   Never edits manuscript files.
 ---
 
@@ -14,18 +14,20 @@ description: >-
 
 Audit every number, claim, unit, cross-reference, citation, acronym, figure placeholder, and venue requirement across the entire manuscript bundle to catch silent drift before submission. **Strictly read-only on manuscript files.**
 
+*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
+
 Read [report_contract.md](../../shared/references/report_contract.md), [writing_contract.md](../../shared/references/writing_contract.md) §5, and [venue_guides.md](../../shared/references/venue_guides.md) before starting.
 
 ## Guardrails
 
-1. **Read-Only on Manuscript Files:** Write ONLY `<manuscript_dir>/manuscript_reports/08_consistency_audit.md` (plus optional `skill_feedback/ms-consistency.md` per `report_contract.md` §5). Never edit manuscript files or `numbers.json`.
+1. **Read-Only on Manuscript Files:** Write ONLY `<run_dir>/08_consistency_audit.md` (plus optional `<run_dir>/skill_feedback/ms-consistency.md` per `report_contract.md` §5, where `<run_dir>` is passed by `/ms-studio`/`/ms-review` or initialized standalone via `report_tools.py init-run`). Never edit manuscript files or `numbers.json`.
 2. **Hard Invariants vs. Human-Only Style Diagnostics:** Strictly preserve the separation from `report_tools.py preflight`—never escalate human-only style diagnostics (sentence cadence, inline numeric density, soft margins) into `HIGH` blockers.
 3. **Exact Evidence Quotes:** Every contradiction or inconsistency must quote the exact conflicting passages, files, and line numbers verbatim. Never guess which conflicting number is correct unless a canonical `numbers.json` or raw output script proves it.
 
 ## Procedure
 
 ### Step 1 — Deterministic Preflight Check
-1. Discover `draft.md` (or `*.template.md`), `SUPPLEMENTARY*.md`, `REFERENCES*.md`, `numbers.json`, `FIGURE_SPEC.md`, `COVER_LETTER.md`, `Source_Data_*`, and any local `verify_*.py`. Generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`. If a sibling `*.template.md` exists alongside a build-rendered `.md`, audit the `*.template.md` source (noting any companion rendered `.md`).
+1. Discover `draft.md` (or `*.template.md`), `SUPPLEMENTARY*.md`, `REFERENCES*.md`, `numbers.json`, `FIGURE_SPEC.md`, `COVER_LETTER.md`, `Source_Data_*`, and any local `verify_*.py`. Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --label ms-consistency` per `report_contract.md` §1) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`. If a sibling `*.template.md` exists alongside a build-rendered `.md`, audit the `*.template.md` source (noting any companion rendered `.md`).
 2. Run `report_tools.py preflight` with active venue hard caps (`--max-main-words`, `--max-abstract-words`, `--max-legend-words`, `--spelling`):
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
@@ -58,7 +60,7 @@ Invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, R
 1. **Quote Verification:** Re-read the exact lines cited in both sides of every `numeric_contradiction`, `claim_calibration`, and `terminology_acronym` card to confirm the conflict is real and not a misread subset or valid rounding.
 2. **Severity Calibration:** Confirm no soft style heuristic was inflated to `HIGH` priority.
 
-Apply verifier edits, append `## Self-Review Audit Log`, write `<manuscript_dir>/manuscript_reports/08_consistency_audit.md`, and validate:
+Apply verifier edits, append `## Self-Review Audit Log`, write `<run_dir>/08_consistency_audit.md`, and validate:
 ```bash
-python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<manuscript_dir>/manuscript_reports/08_consistency_audit.md"
+python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<run_dir>/08_consistency_audit.md"
 ```

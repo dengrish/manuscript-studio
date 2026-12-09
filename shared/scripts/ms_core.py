@@ -185,9 +185,10 @@ def mask_spans(
 
     def _save_inline_math(m: re.Match[str]) -> str:
         inner = m.group(1)
-        # Preserve currency prose ("$5 per run ... $10", "$50/sample ... $100", "$5–10 [1] ... $20", "$5M [2] ... $10M", "($500), see [1] ($1,000)", "$500; [1] ($1,000)")
+        # Preserve currency prose ("$5 per run ... $10", "$50/sample ... $100", "$5–10 [1] ... $20", "$5M [2] ... $10M", "($500), see [1] ($1,000)", "$500[1]–$1,000[2]")
         if re.match(
-            r"^\d[\d,.]*(?:[–-]\d[\d,.]*)?(?:[kKmMbB](?!\w))?(?:\s+[a-zA-Z]|/[a-zA-Z]|\s+[\[(]|\)(?:[\s,;.]|\[)|;\s+(?:[a-zA-Z]|[\[(])|[–-]$)",
+            r"^\d[\d,.]*(?:[–-]\d[\d,.]*)?(?:[kKmMbB](?!\w))?"
+            r"(?:\s+[a-zA-Z]|/[a-zA-Z]|\s+[\[(]|\)(?:[\s,;.]|\[)|;\s+(?:[a-zA-Z]|[\[(])|\[\d+(?:\s*[–-]\s*\d+)?(?:\s*,\s*\d+)*\]|[–-]$)",
             inner,
         ) or re.search(r"\b(?:Fig|Table|Note|Supplementary)\b", inner):
             return m.group(0)

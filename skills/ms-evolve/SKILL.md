@@ -14,13 +14,13 @@ description: >-
 
 Review real-world friction captured during manuscript reviews or synthesis runs (`<manuscript_dir>/manuscript_reports/skill_feedback/*.md`, or direct user feedback) and apply **minimal, generalizable, test-verified improvements** to the `manuscript-studio` plugin itself. **Strictly read-only on manuscript files; the sole skill authorized to edit `<plugin_dir>`.**
 
-Read [report_contract.md](../../shared/references/report_contract.md) §5 before starting.
+*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
 
-*(Throughout commands below, `<plugin_dir>` is the resolved real path two levels above this `SKILL.md`; see `report_contract.md` §0 for Antigravity, Claude Code, and OpenAI Codex tool mappings.)*
+Read [report_contract.md](../../shared/references/report_contract.md) §5 before starting.
 
 ## Guardrails
 
-1. **Never Touch Manuscript Files:** Read ONLY `manuscript_reports/skill_feedback/*.md` (and read-only excerpts of logs/reports if needed to confirm a friction example). Never edit the manuscript, Supplement, `SHELVED_RESULTS.md`, or accompanying tool repository.
+1. **Never Touch Manuscript Files:** Read ONLY `<manuscript_dir>/manuscript_reports/*/skill_feedback/*.md` and legacy flat `<manuscript_dir>/manuscript_reports/skill_feedback/*.md` (plus read-only excerpts of logs/reports if needed to confirm a friction example). Never edit the manuscript, Supplement, `SHELVED_RESULTS.md`, or accompanying tool repository.
 2. **Anti-Bloat & Anti-Overfitting Filter:** Reject any proposed change that:
    - only helps a single quirk of the current paper instead of generalizing to `>=3` unrelated manuscripts;
    - bloats concise skills without a concrete observed failure (prefer tightening or replacing an unclear line over appending new sections; never re-introduce always-on `rules/`);
@@ -74,6 +74,6 @@ python3 -m unittest discover -s "<plugin_dir>/tests" -v
 5. Fix any issue raised by the diff auditor and re-run `unittest`.
 
 ### Step 4 — Archive Processed Feedback & Optional Git Commit
-1. Archive processed feedback files out of `manuscript_reports/skill_feedback/` into `<manuscript_dir>/manuscript_reports/history/skill_feedback_<YYYYMMDD_HHMMSS>/` so the next manuscript round starts clean (leaving any deferred/unprocessed notes if the user asks to keep them). If `/ms-evolve` itself hit concrete workflow friction during this run, optionally write `manuscript_reports/skill_feedback/ms-evolve.md` for the next pass (or include an explicit, user-approved `skills/ms-evolve/SKILL.md` refinement in Step 2—never silently self-modify without approval and diff audit).
+1. Archive each processed per-run `<run_dir>/skill_feedback/*.md` into `<run_dir>/history/skill_feedback_<YYYYMMDD_HHMMSS>/` (and any processed legacy flat `<manuscript_dir>/manuscript_reports/skill_feedback/*.md` into `<manuscript_dir>/manuscript_reports/history/skill_feedback_<YYYYMMDD_HHMMSS>/`) so the next manuscript round starts clean (leaving any deferred/unprocessed notes if the user asks to keep them). If `/ms-evolve` itself hit concrete workflow friction during this run, optionally write `<run_dir>/skill_feedback/ms-evolve.md` (or `<manuscript_dir>/manuscript_reports/skill_feedback/ms-evolve.md` when standalone) for the next pass (or include an explicit, user-approved `skills/ms-evolve/SKILL.md` refinement in Step 2—never silently self-modify without approval and diff audit).
 2. Summarize the applied plugin changes, `git -C "<plugin_dir>" diff --stat`, and exact `unittest` count (`N/N OK`).
-3. Ask the user whether to bump the patch/minor version in `plugin.json`, commit the changes in `<plugin_dir>`, and push to the plugin's git remote.
+3. Ask the user whether to bump the patch/minor version across `plugin.json`, `.claude-plugin/plugin.json`, and `.codex-plugin/plugin.json`, commit the changes in `<plugin_dir>`, and push to the plugin's git remote.
