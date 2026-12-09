@@ -337,6 +337,8 @@ def _split_sections(scanned: list[MdLine]) -> list[dict[str, Any]]:
 
     sections: list[dict[str, Any]] = []
     cur_heading = "__PREAMBLE__"
+    cur_heading_line = 1
+    cur_level = 0
     cur_lines: list[MdLine] = []
     in_hybrid_h1 = False
     hybrid_pre_body = False
@@ -346,8 +348,10 @@ def _split_sections(scanned: list[MdLine]) -> list[dict[str, Any]]:
         if split_level == 2 and ln.heading_level == 1 and i != first_nonempty_idx:
             h1_role = _classify_section(ln.clean_text[1:].strip())
             if h1_role in hybrid_h1_roles:
-                sections.append({"heading": cur_heading, "lines": cur_lines})
+                sections.append({"heading": cur_heading, "heading_line": cur_heading_line, "level": cur_level, "lines": cur_lines})
                 cur_heading = ln.clean_text[1:].strip()
+                cur_heading_line = ln.lineno
+                cur_level = 1
                 cur_lines = []
                 in_hybrid_h1 = True
                 hybrid_pre_body = (h1_role == "methods" and not seen_body_h2)
@@ -374,14 +378,16 @@ def _split_sections(scanned: list[MdLine]) -> list[dict[str, Any]]:
             if i == first_nonempty_idx and keep_first_h1_in_preamble:
                 cur_lines.append(ln)
                 continue
-            sections.append({"heading": cur_heading, "lines": cur_lines})
+            sections.append({"heading": cur_heading, "heading_line": cur_heading_line, "level": cur_level, "lines": cur_lines})
             cur_heading = ln.clean_text[split_level:].strip()
+            cur_heading_line = ln.lineno
+            cur_level = split_level
             if split_level == 2 and _classify_section(cur_heading) in {"results", "discussion"}:
                 seen_body_h2 = True
             cur_lines = []
         else:
             cur_lines.append(ln)
-    sections.append({"heading": cur_heading, "lines": cur_lines})
+    sections.append({"heading": cur_heading, "heading_line": cur_heading_line, "level": cur_level, "lines": cur_lines})
     return sections
 
 
@@ -1085,7 +1091,11 @@ TEMPLATE_TOKEN_RE = re.compile(r"\{\{[A-Za-z0-9_][A-Za-z0-9_.-]*(?::[A-Za-z0-9_.
 
 
 _HEADING_ANCHOR_STRIP_RE = re.compile(
-    rf"^\s*#{{1,6}}\s+(?:(?:(?:{_ED_PFX}|{_SUPP_PFX})\s+)?(?:Fig(?:ure)?\.?|Table|Note)\s*S?\d+|S\d+\s+(?:Fig|Table|Text))(?:\s*(?:\||\.|:|—|[–-]\s+)|(?:\s+#+)?\s*$)",
+    rf"^\s*#{{1,6}}\s+(?:\*\*)?(?:(?:(?:{_ED_PFX}|{_SUPP_PFX})\s+)?(?:Fig(?:ure)?\.?|Table|Note)\s*S?\d+|S\d+\s+(?:Fig|Table|Text))(?:\*\*)?(?:\s*(?:\||\.|:|—|[–-]\s+)|(?:\s+#+)?\s*$)",
+    re.IGNORECASE,
+)
+_BOLD_NOTE_CAPTION_STRIP_RE = re.compile(
+    rf"^\*\*(?:{_SUPP_PFX}\s+)?Note\s*S?\d+{CAPTION_SEP}",
     re.IGNORECASE,
 )
 
@@ -1141,6 +1151,8 @@ def _extract_numeric_tokens(text: str, *, shelved_content_only: bool = False) ->
                 cleaned = " "
             elif CAPTION_START_RE.match(no_bul):
                 cleaned = CAPTION_START_RE.sub(" ", no_bul)
+            elif _BOLD_NOTE_CAPTION_STRIP_RE.match(no_bul):
+                cleaned = _BOLD_NOTE_CAPTION_STRIP_RE.sub(" ", no_bul)
         for pat, _ in CITE_DISPLAY_PATTERNS:
             cleaned = re.sub(pat, " ", cleaned, flags=re.IGNORECASE)
         for m in re.finditer(r"(?<![A-Za-z0-9_.])(-?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?%?)", cleaned):
@@ -1211,7 +1223,7 @@ _END_ABSTRACT_RE = re.compile(r"^<!--\s*END-ABSTRACT\s*-->$", re.IGNORECASE)
 _ED_SHORTHAND_RE = re.compile(r"\bED\s+(?:Fig(?:ure)?s?\.?|Tables?)\s+\d+")
 _ATX_CLOSING_HASH_RE = re.compile(r"^#{1,6}\s+.*\s+#+\s*$")
 _HEADING_OTHER_DISPLAY_RE = re.compile(
-    rf"^#{{2,4}}\s+(?:(?:(?:{_ED_PFX}|{_SUPP_PFX})\s+)?Table\s*S?\d+|{_SUPP_PFX}\s+Fig(?:ure)?\.?\s*S?\d+|Fig(?:ure)?\.?\s*S\d+|S\d+\s+(?:Fig|Table))(?:\s*(?:\||\.|:|—|[–-]\s+)|(?:\s+#+)?\s*$)",
+    rf"^#{{2,4}}\s+(?:(?:(?:{_ED_PFX}|{_SUPP_PFX})\s+)?Table\s*S?\d+|(?:{_ED_PFX}|{_SUPP_PFX})\s+Fig(?:ure)?\.?\s*S?\d+|Fig(?:ure)?\.?\s*S\d+|S\d+\s+(?:Fig|Table))(?:\s*(?:\||\.|:|—|[–-]\s+)|(?:\s+#+)?\s*$)",
     re.IGNORECASE,
 )
 
@@ -1485,7 +1497,7 @@ def run_preflight_analysis(
     has_abstract = any(_classify_section(s["heading"]) == "abstract" for s in sections)
     seen_post_body = False
     seen_results_or_discussion = False
-    unsplit_abstract_info: tuple[int, int] | None = None
+    unsplit_abstract_info: tuple[int, int, str, int] | None = None
 
     for sec in sections:
         role = _classify_section(sec["heading"])
@@ -1576,7 +1588,8 @@ def run_preflight_analysis(
                 if not has_intro and aw > 250:
                     abs_paras = [p for p in re.split(r"\n\s*\n", prose) if p.strip()]
                     if len(abs_paras) >= 3:
-                        unsplit_abstract_info = (len(abs_paras), aw)
+                        abs_hdr = f"{'#' * sec.get('level', 2)} {sec['heading']}".strip()
+                        unsplit_abstract_info = (len(abs_paras), aw, abs_hdr, int(sec.get("heading_line", 1)))
         elif role in {"intro", "results", "discussion"}:
             main_body_words += _count_words(prose)
             main_prose_chunks.append(prose)
@@ -1647,23 +1660,19 @@ def run_preflight_analysis(
     heading_disp_locs: list[str] = [
         f"{draft_path.name}:{leg['line']}" for leg in main_legends + ed_legends if leg.get("source") == "heading"
     ]
+    seen_hdisp: set[str] = set(heading_disp_locs)
     bullet_cap_locs: list[str] = []
     bare_bold_locs: list[str] = []
     ed_short_locs: list[str] = []
     atx_close_locs: list[str] = []
 
-    h1_std_locs: list[str] = []
-    has_h2_std = False
     std_roles = {"abstract", "intro", "results", "discussion", "methods", "references"}
-    for ln in draft_scan:
-        if ln.in_fence or ln.in_math or ln.in_frontmatter or ln.in_comment or ln.heading_level not in {1, 2}:
-            continue
-        htxt = ln.clean_text[ln.heading_level :].strip()
-        r = _classify_section(htxt)
-        if ln.heading_level == 1 and r in std_roles:
-            h1_std_locs.append(f"{draft_path.name}:{ln.lineno}")
-        elif ln.heading_level == 2 and r in std_roles:
-            has_h2_std = True
+    h1_std_locs = [
+        f"{draft_path.name}:{s['heading_line']}"
+        for s in sections
+        if s["heading"] != "__PREAMBLE__" and s.get("level") == 1 and _classify_section(s["heading"]) in std_roles
+    ]
+    has_h2_sections = any(s["heading"] != "__PREAMBLE__" and s.get("level") == 2 for s in sections)
 
     scan_targets: list[tuple[str, list[MdLine], set[int], set[int], bool]] = [
         (draft_path.name, draft_scan, draft_ph_lines, draft_leg_list_lines, False)
@@ -1685,14 +1694,26 @@ def run_preflight_analysis(
             if is_ext_refs_only or ln.in_refs or ln.lineno in fph:
                 continue
             if ln.heading_level in {2, 3, 4} and _HEADING_OTHER_DISPLAY_RE.match(s_ln):
-                k = idx_ln + 1
-                while k < len(fscan) and (fscan[k].in_comment or not fscan[k].clean_text.strip()):
-                    k += 1
-                delegated = k < len(fscan) and (
-                    fscan[k].lineno in fph or CAPTION_START_RE.match(fscan[k].clean_text.strip())
-                )
-                if not delegated:
-                    heading_disp_locs.append(f"{fname}:{ln.lineno}")
+                loc_h = f"{fname}:{ln.lineno}"
+                if loc_h not in seen_hdisp:
+                    k = idx_ln + 1
+                    while k < len(fscan) and (
+                        fscan[k].in_comment
+                        or not fscan[k].clean_text.strip()
+                        or (not fscan[k].in_fence and not fscan[k].in_math and fscan[k].clean_text.strip().startswith("!["))
+                    ):
+                        k += 1
+                    delegated = k < len(fscan) and (
+                        fscan[k].lineno in fph
+                        or (
+                            not fscan[k].in_fence
+                            and not fscan[k].in_math
+                            and CAPTION_START_RE.match(fscan[k].clean_text.strip()) is not None
+                        )
+                    )
+                    if not delegated:
+                        seen_hdisp.add(loc_h)
+                        heading_disp_locs.append(loc_h)
             if ln.lineno in fleg_list and re.match(r"^[-*]\s+", s_ln):
                 s_strip = re.sub(r"^[-*]\s+", "", s_ln)
                 if CAPTION_START_RE.match(s_strip) or _STANDALONE_BOLD_ANCHOR_RE.match(s_strip):
@@ -1703,7 +1724,7 @@ def run_preflight_analysis(
             if _ED_SHORTHAND_RE.search(masked_ln):
                 ed_short_locs.append(f"{fname}:{ln.lineno}")
 
-    if len(h1_std_locs) >= 2 and not has_h2_std:
+    if len(h1_std_locs) >= 2 and not has_h2_sections:
         format_warnings.append(
             f"Format: Pandoc all-H1 section headings detected ({len(h1_std_locs)} hits, e.g., {_fmt_locs(h1_std_locs)}); "
             "canonical format uses '# Title' + '##' top-level sections (run /ms-format to normalize)."
@@ -1729,9 +1750,9 @@ def run_preflight_analysis(
             "canonical format uses 'Extended Data Fig./Table' (run /ms-format to normalize)."
         )
     if unsplit_abstract_info is not None:
-        n_ap, w_ap = unsplit_abstract_info
+        n_ap, w_ap, abs_hdr, abs_line = unsplit_abstract_info
         format_warnings.append(
-            f"Format: '{draft_path.name}' '## Abstract' has {n_ap} paragraphs ({w_ap}w) with no '## Introduction'; "
+            f"Format: '{draft_path.name}:{abs_line}' ('{abs_hdr}') has {n_ap} paragraphs ({w_ap}w) with no '## Introduction'; "
             "if unheaded Introduction paragraphs follow the Abstract, insert '<!-- END-ABSTRACT -->' between them (or run /ms-format)."
         )
     if atx_close_locs:
@@ -1911,6 +1932,8 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
     before_draft_bk: Path | None = None
     before_supp_bks: list[Path] = []
     before_refs_bk: Path | None = None
+    before_numbers_bk: Path | None = None
+    numbers_was_tracked = False
     bk_name_map: dict[str, str] = {}
 
     for entry in manifest["files"]:
@@ -1958,6 +1981,9 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
             bk_file = None
             before_text = ""
         after_text = read_text_utf8(live) if live.is_file() else ""
+        if numbers_path is not None and live_res == numbers_path:
+            numbers_was_tracked = True
+            before_numbers_bk = bk_file
 
         if role == "shelved":
             shelved_was_snapshotted = True
@@ -1992,12 +2018,22 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
         after_tpl += _extract_template_placeholders(after_text)
 
     if explicit_draft is not None and not explicit_draft_matched:
-        print(
-            f"ERROR: Explicit --draft '{explicit_draft}' was not included in snapshot '{bk_dir}'. "
-            "Pass the snapshotted draft path or create a new snapshot.",
-            file=sys.stderr,
-        )
-        return 1
+        if (
+            explicit_draft.is_file()
+            and before_supp_bks
+            and not _file_modified_since_snapshot(explicit_draft, manifest.get("created_at", ""))
+        ):
+            before_draft_bk = explicit_draft
+            extra_warnings.append(
+                f"'{explicit_draft.name}' pre-dates snapshot and was not snapshotted; using it as its own untouched baseline."
+            )
+        else:
+            print(
+                f"ERROR: Explicit --draft '{explicit_draft}' was not included in snapshot '{bk_dir}'. "
+                "Pass the snapshotted draft path or create a new snapshot.",
+                file=sys.stderr,
+            )
+            return 1
 
     for sp in supp_after:
         if sp.is_file() and sp.resolve() not in tracked_live_paths:
@@ -2006,6 +2042,8 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
                 after_nums += _extract_numeric_tokens(stext)
                 after_tpl += _extract_template_placeholders(stext)
             else:
+                if sp not in before_supp_bks:
+                    before_supp_bks.append(sp)
                 extra_warnings.append(f"'{sp.name}' pre-dates snapshot and was not snapshotted; excluded from numeric delta.")
 
     if not shelved_was_snapshotted:
@@ -2072,14 +2110,18 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
 
     before_sig_counts: collections.Counter[str] = collections.Counter()
     if before_draft_bk is not None and before_draft_bk.is_file():
+        eff_before_refs = before_refs_bk
+        if eff_before_refs is None and refs_after is not None and refs_after.is_file() and refs_after.resolve() not in tracked_live_paths:
+            eff_before_refs = refs_after
+        eff_before_numbers = before_numbers_bk if numbers_was_tracked else numbers_path
         before_pf = run_preflight_analysis(
-            before_draft_bk, before_supp_bks, before_refs_bk,
+            before_draft_bk, before_supp_bks, eff_before_refs,
             max_main_words=args.max_main_words,
             max_abstract_words=args.max_abstract_words,
             max_legend_words=args.max_legend_words,
             max_ed_legend_words=args.max_ed_legend_words,
             spelling=args.spelling,
-            numbers_path=numbers_path,
+            numbers_path=eff_before_numbers,
             strict_crossrefs=strict_xref,
         )
         for bb in before_pf["HARD_INVARIANTS"]["blockers"]:
@@ -2087,13 +2129,16 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
 
     preexisting_blockers: list[str] = []
     new_blockers: list[str] = []
+    preflight_blocker_tags: list[tuple[str, str]] = []
     for b in preflight_res["HARD_INVARIANTS"]["blockers"]:
         sig = _norm_blocker_sig(b)
         if before_sig_counts[sig] > 0:
             before_sig_counts[sig] -= 1
             preexisting_blockers.append(b)
+            preflight_blocker_tags.append(("pre-existing", b))
         else:
             new_blockers.append(b)
+            preflight_blocker_tags.append(("new", b))
     new_blockers.extend(extra_blockers)
 
     result = {
@@ -2119,10 +2164,20 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
     }
 
     lines = _format_preflight_lines(preflight_res, f"Audit-Diff: {draft_after.name} vs {bk_dir.name}")
+    if preexisting_blockers:
+        tag_iter = iter(preflight_blocker_tags)
+        lines = [
+            f"  [BLOCKER ({next(tag_iter)[0]})] {ln[len('  [BLOCKER] '):]}"
+            if ln.startswith("  [BLOCKER] ")
+            else ln
+            for ln in lines
+        ]
     lines.append(f"Audit-Diff Verdict: {'PASS' if result['passed'] else 'FAIL'} ({len(blockers)} total blocker(s))")
     if preexisting_blockers:
         lines.append(f"  - Blocker breakdown: {len(new_blockers)} new, {len(preexisting_blockers)} pre-existing.")
-    lines.extend(f"  [BLOCKER] {b}" for b in extra_blockers)
+        lines.extend(f"  [BLOCKER (new)] {b}" for b in extra_blockers)
+    else:
+        lines.extend(f"  [BLOCKER] {b}" for b in extra_blockers)
     if unaccounted_dropped_tpl:
         lines.append(f"  - Unaccounted dropped template placeholders: {dict(unaccounted_dropped_tpl)}")
     if moved_tpl_to_shelved:

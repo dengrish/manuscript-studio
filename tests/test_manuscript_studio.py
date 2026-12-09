@@ -5665,5 +5665,122 @@ class TestV0101AuditHardening(unittest.TestCase):
             self.assertEqual(cj["runs"][0]["run_id"], real_run.name)
 
 
+class TestV0102AuditHardening(unittest.TestCase):
+    def test_v0102_m1_i1_i2_m1_m2_m3_baseline_parity_inline_labels_supp_only_and_format_nits(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # M1a + I1: untouched pre-snapshot SUPPLEMENTARY.md (with TBD) & REFERENCES.md (missing [99]) stay preexisting_blockers when only draft.md is snapshotted!
+            draft = root / "draft.md"
+            supp = root / "SUPPLEMENTARY.md"
+            refs = root / "REFERENCES.md"
+            draft.write_text("# Study\n\n## Results\nCites [99] and metric 42.\n", encoding="utf-8")
+            supp.write_text("# Supplementary Information\n\nPre-existing TBD marker.\n", encoding="utf-8")
+            refs.write_text("1. Real Ref (2024).\n", encoding="utf-8")
+            old_ts = os.path.getmtime(supp) - 10
+            os.utime(supp, (old_ts, old_ts))
+            os.utime(refs, (old_ts, old_ts))
+
+            bk1 = root / "bk_m1a"
+            self.assertEqual(run_cli("snapshot", "--files", str(draft), "--out", str(bk1)).returncode, 0)
+            cp_ad1 = run_cli(
+                "audit-diff", "--before", str(bk1), "--draft", str(draft), "--supp", str(supp), "--refs", str(refs),
+                "--strict-no-numeric-change", "--json",
+            )
+            self.assertEqual(cp_ad1.returncode, 1)
+            j1 = json.loads(cp_ad1.stdout)
+            self.assertEqual(j1["new_blockers"], [], j1)
+            self.assertEqual(len(j1["preexisting_blockers"]), 2, j1)
+
+            # I1: plain-text output tags [BLOCKER (pre-existing)] and [BLOCKER (new)] directly!
+            draft.write_text("# Study\n\n## Results\nCites [99] and metric 999.\n", encoding="utf-8")
+            cp_txt = run_cli(
+                "audit-diff", "--before", str(bk1), "--draft", str(draft), "--supp", str(supp), "--refs", str(refs),
+                "--strict-no-numeric-change",
+            )
+            self.assertEqual(cp_txt.returncode, 1)
+            self.assertIn("[BLOCKER (pre-existing)]", cp_txt.stdout)
+            self.assertIn("[BLOCKER (new)]", cp_txt.stdout)
+
+            # M1b: snapshotted numbers.json mutated so {{acc}} -> null MUST classify as new_blockers (NOT preexisting_blockers)!
+            d_num = root / "draft_num.template.md"
+            nums = root / "numbers.json"
+            d_num.write_text("# Study\n\n## Results\nAccuracy {{acc}}.\n", encoding="utf-8")
+            nums.write_text(json.dumps({"acc": 0.95}), encoding="utf-8")
+            bk_num = root / "bk_num"
+            self.assertEqual(run_cli("snapshot", "--files", str(d_num), str(nums), "--out", str(bk_num)).returncode, 0)
+            nums.write_text(json.dumps({"acc": None}), encoding="utf-8")
+            cp_num = run_cli("audit-diff", "--before", str(bk_num), "--draft", str(d_num), "--numbers", str(nums), "--json")
+            self.assertEqual(cp_num.returncode, 1)
+            jn = json.loads(cp_num.stdout)
+            self.assertEqual(jn["preexisting_blockers"], [], jn)
+            self.assertEqual(len(jn["new_blockers"]), 1, jn)
+
+            # I2: supp-only snapshot with unmodified pre-snapshot --draft passes audit-diff cleanly!
+            d_unmod = root / "draft_unmod.md"
+            s_edit = root / "SUPP_ONLY.md"
+            d_unmod.write_text("# Study\n\n## Results\nSee Supplementary Fig. S1.\n", encoding="utf-8")
+            s_edit.write_text("# Supplementary Information\n\n### Supplementary Fig. S1 | Plot\nCaption.\n", encoding="utf-8")
+            os.utime(d_unmod, (old_ts, old_ts))
+            bk_so = root / "bk_supp_only"
+            self.assertEqual(run_cli("snapshot", "--files", str(s_edit), "--out", str(bk_so)).returncode, 0)
+            s_edit.write_text("# Supplementary Information\n\n**Supplementary Fig. S1 | Plot.** Caption.\n", encoding="utf-8")
+            cp_so = run_cli(
+                "audit-diff", "--before", str(bk_so), "--draft", str(d_unmod), "--supp", str(s_edit),
+                "--strict-no-numeric-change", "--json",
+            )
+            self.assertEqual(cp_so.returncode, 0, cp_so.stdout + cp_so.stderr)
+            self.assertTrue(json.loads(cp_so.stdout)["passed"])
+
+            # m1: ### Supplementary Fig. S2 + ![...] + bold caption delegates cleanly; ### Extended Data Fig. 1 in --supp warns!
+            s_m1 = root / "SI_M1.md"
+            s_m1.write_text(
+                "# Supplementary Information\n\n### Supplementary Fig. S2\n\n![Supplementary Fig. S2](s2.png)\n\n"
+                "**Supplementary Fig. S2 | After image.** Clean caption.\n\n"
+                "### Extended Data Fig. 1 | Supp ED heading\nCaption text.\n",
+                encoding="utf-8",
+            )
+            cp_m1 = run_cli("preflight", "--draft", str(d_unmod), "--supp", str(s_m1), "--json")
+            self.assertEqual(cp_m1.returncode, 0, cp_m1.stdout + cp_m1.stderr)
+            fws_m1 = " ".join(json.loads(cp_m1.stdout)["HARD_INVARIANTS"]["format_warnings"])
+            self.assertIn("SI_M1.md:9", fws_m1)
+            self.assertNotIn("SI_M1.md:3", fws_m1)
+
+            # m2: bold-inside-heading (### **Fig. 1 - 2024...**) and bold Note (**Supplementary Note 1 - 2024...**) pass --strict-no-numeric-change!
+            d_m2 = root / "draft_m2.md"
+            d_m2.write_text(
+                "# Study\n\n## Results\nSee Fig. 1 and Supplementary Note 1.\n\n"
+                "### **Fig. 1 - 2024 Cohort Summary**\nLegend.\n\n"
+                "**Supplementary Note 1 - 2024 Cohort**\nNote text.\n",
+                encoding="utf-8",
+            )
+            bk_m2 = root / "bk_m2"
+            self.assertEqual(run_cli("snapshot", "--files", str(d_m2), "--out", str(bk_m2)).returncode, 0)
+            d_m2.write_text(
+                "# Study\n\n## Results\nSee Fig. 1 and Supplementary Note 1.\n\n"
+                "**Fig. 1 | 2024 Cohort Summary.** Legend.\n\n"
+                "## Supplementary Note 1 | 2024 Cohort\nNote text.\n",
+                encoding="utf-8",
+            )
+            cp_m2 = run_cli("audit-diff", "--before", str(bk_m2), "--draft", str(d_m2), "--strict-no-numeric-change", "--json")
+            self.assertEqual(cp_m2.returncode, 0, cp_m2.stdout + cp_m2.stderr)
+
+            # m3: unsplit ## Summary cites file:line + heading text; hybrid colon-title # Summary: ... does NOT false-trigger Pandoc all-H1!
+            d_m3 = root / "hybrid_m3.md"
+            d_m3.write_text(
+                "# Summary: Global phage atlas across oceans\n\n"
+                "## Summary\n" + ("sumone " * 90) + "\n\n" + ("sumtwo " * 90) + "\n\n" + ("sumthree " * 90) + "\n\n"
+                "## Receptor diversity governs host range\nTen words in declarative results.\n\n"
+                "# Methods\nMethod text.\n\n# References\n1. Ref A.\n",
+                encoding="utf-8",
+            )
+            cp_m3 = run_cli("preflight", "--draft", str(d_m3), "--json")
+            self.assertEqual(cp_m3.returncode, 0, cp_m3.stdout + cp_m3.stderr)
+            fws_m3 = " ".join(json.loads(cp_m3.stdout)["HARD_INVARIANTS"]["format_warnings"])
+            self.assertIn("hybrid_m3.md:3", fws_m3)
+            self.assertIn("## Summary", fws_m3)
+            self.assertNotIn("Pandoc all-H1", fws_m3)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -55,7 +55,7 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
 5. If **zero** mechanical normalizations are needed, report that the manuscript already conforms to `manuscript_format.md` and stop with zero file edits. If `--dry-run` was requested, present the exact list of proposed mechanical normalizations and stop.
 
 ### Step 2 — Pre-Edit SHA-256 Snapshot
-Resolve `<run_dir>` (using the active `<run_dir>` if called from `/ms-studio`, or initializing one via `report_tools.py init-run --reports-root "<manuscript_dir>/manuscript_reports" --agent "<antigravity|claude|codex>" --model "<active_model_id>" --label ms-format`), and snapshot every file that will be touched:
+Resolve `<run_dir>` (using the active `<run_dir>` if called from `/ms-studio`, or initializing one via `report_tools.py init-run --reports-root "<manuscript_dir>/manuscript_reports" --agent "<antigravity|claude|codex>" --model "<active_model_id>" --label ms-format`), and snapshot `<draft_path>` plus every companion file that will be touched (always include `<draft_path>` even if only `SUPPLEMENTARY.md` needs edits, so `audit-diff` has an exact pre-edit baseline):
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" snapshot \
   --files "<draft_path>" ["<supp_path>" ...] ["<refs_path>"] \
