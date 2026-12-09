@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 REPORT_TOOLS = PLUGIN_ROOT / "shared" / "scripts" / "report_tools.py"
@@ -137,6 +138,11 @@ class TestPluginPackaging(unittest.TestCase):
             w2_txt = (PLUGIN_ROOT / "skills" / sname / "SKILL.md").read_text(encoding="utf-8")
             self.assertIn("Optional Wave-1 Context", w2_txt)
             self.assertIn("Depends On", w2_txt)
+        # v0.5.1 regression guards (9-point checklist, depth-limit fallback, External Rebuttal Mode)
+        self.assertIn("9-point", syn)
+        self.assertNotIn("8-point", syn)
+        self.assertIn("NEEDS_TOP_LEVEL_SELF_REVIEW", rev_orch)
+        self.assertIn("External Rebuttal Mode", (PLUGIN_ROOT / "skills" / "ms-peer-review" / "SKILL.md").read_text(encoding="utf-8"))
 
 
 class TestHashValidateAndInventory(unittest.TestCase):
@@ -1204,6 +1210,232 @@ Declarative section containing the word Summary stays in Main Body, not Abstract
             self.assertIn("200", nd["added_tokens"])
             self.assertIn("99", nd["added_tokens"])
             self.assertIn("101", nd["added_tokens"])
+
+
+class TestRound3HardeningRegressions(unittest.TestCase):
+    def test_c1_singular_fig_table_prose_numbers_stats_and_panel_ranges(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            draft.write_text(
+                """# Study
+
+## Results
+
+As shown in Fig. 1, 120 genomes were analyzed (Fig. 1a, P = 0.001, n = 120).
+In Table 1, 5 cohorts exceeded the threshold. In Figs. 1 and 2, 42 isolates passed QC.
+Also see Fig. 1a, b and Fig. 1a, a significant jump.
+
+<!-- FIGURE-PLACEHOLDER: Fig. 1 | status: pending-render -->
+**Fig. 1 | Overview.**
+- **Panels a–b:** Main results.
+- **Draft legend:** Summary.
+<!-- /FIGURE-PLACEHOLDER -->
+
+**Fig. 2 | Secondary.**
+**Table 1 | Summary.**
+""",
+                encoding="utf-8",
+            )
+            cp = run_cli("preflight", "--draft", str(draft), "--json")
+            self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+            res = json.loads(cp.stdout)
+            self.assertTrue(res["HARD_INVARIANTS"]["passed"], res["HARD_INVARIANTS"]["blockers"])
+
+            # audit-diff --strict-no-numeric-change MUST catch mutating "In Table 1, 5 cohorts" -> "999 cohorts"
+            bk = root / "bk"
+            self.assertEqual(run_cli("snapshot", "--files", str(draft), "--out", str(bk)).returncode, 0)
+            draft.write_text(draft.read_text(encoding="utf-8").replace("In Table 1, 5 cohorts", "In Table 1, 999 cohorts"), encoding="utf-8")
+            cp_mut = run_cli("audit-diff", "--before", str(bk), "--draft", str(draft), "--strict-no-numeric-change", "--json")
+            self.assertEqual(cp_mut.returncode, 1)
+            nd = json.loads(cp_mut.stdout)["numeric_diff"]
+            self.assertIn("5", nd["unaccounted_dropped_tokens"])
+            self.assertIn("999", nd["added_tokens"])
+
+            # Broken panel range Fig. 99a–99c MUST NOT be silently dropped!
+            draft.write_text("# T\n\n## Results\nSee Fig. 99a–99c.\n", encoding="utf-8")
+            cp_bad = run_cli("preflight", "--draft", str(draft), "--json")
+            self.assertEqual(cp_bad.returncode, 1)
+            self.assertIn("Fig. 99", " ".join(json.loads(cp_bad.stdout)["HARD_INVARIANTS"]["blockers"]))
+
+    def test_c2_and_m9_citations_post_period_bio_names_footers_and_idempotence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            draft.write_text(
+                """# Study
+
+## Results
+
+We used AlphaFold2[2], ESM2[3], SARS-CoV-2[4], and Smith et al.[1]. Previously shown.[2]
+Keep unbackticked arr[1] and x_i[2] untouched.
+
+## References
+
+1. Ref 1.
+2. Ref 2.
+3. Ref 3.
+4. Ref 4.
+
+---
+*Footer note after references.*
+""",
+                encoding="utf-8",
+            )
+            cp = run_cli("renumber", "--draft", str(draft), "--citations", "--json")
+            self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+            self.assertEqual(json.loads(cp.stdout)["citations"]["mapping"], {"2": 1, "3": 2, "4": 3, "1": 4})
+            once = draft.read_text(encoding="utf-8")
+            self.assertIn("We used AlphaFold2[1], ESM2[2], SARS-CoV-2[3], and Smith et al.[4]. Previously shown.[1]", once)
+            self.assertIn("Keep unbackticked arr[1] and x_i[2] untouched.", once)
+            # M9: Footer rule stays AFTER the reordered bibliography
+            self.assertLess(once.index("4. Ref 1."), once.index("---\n*Footer note after references.*"))
+
+            # M9: Re-running renumber MUST be 100% idempotent (zero blank-line growth!)
+            cp2 = run_cli("renumber", "--draft", str(draft), "--citations")
+            self.assertEqual(cp2.returncode, 0, cp2.stderr)
+            self.assertEqual(draft.read_text(encoding="utf-8"), once)
+
+    def test_c3_m4_m5_parse_report_inline_placeholder_panel_targets_dup_hashes_and_deps(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a").mkdir()
+            (root / "b").mkdir()
+            da = root / "a" / "draft.md"
+            db = root / "b" / "draft.md"
+            da.write_text("# A\n", encoding="utf-8")
+            db.write_text("# B\n", encoding="utf-8")
+            sha_a = hashlib.sha256(da.read_bytes()).hexdigest()
+            sha_b = hashlib.sha256(db.read_bytes()).hexdigest()
+
+            rdir = root / "manuscript_reports"
+            rdir.mkdir()
+            # C3: backticked inline <!-- FIGURE-PLACEHOLDER: ... --> in Evidence & Rationale MUST NOT swallow report!
+            (rdir / "08_consistency_audit.md").write_text(
+                f"""---
+skill: ms-consistency
+generated_at: "2026-12-09T00:00:00Z"
+manuscript_files:
+  - "a/draft.md"
+  - "b/draft.md"
+manuscript_sha256:
+  "a/draft.md": "{sha_a}"
+  "b/draft.md": "{sha_b}"
+target_venue: "Nature"
+self_review_status: PASSED
+recommendation_count: 1
+---
+
+### [CON-01] Pending figure placeholder check
+- **Priority:** LOW
+- **Category:** `pending_figure_placeholder`
+- **Target:** `draft.md :: Fig. 2a`
+- **Status:** `proposed`
+- **Depends On:** `none`
+- **Potential Conflicts:** `none`
+- **Evidence & Rationale:** `draft.md:45` still contains `<!-- FIGURE-PLACEHOLDER: Fig. 2 | status: pending-render -->` awaiting render.
+- **Action:** Render via `/ms-figures render` when text locks.
+- **Self-Review Check:** `VERIFIED` — line 45 confirmed.
+
+## Self-Review Audit Log
+- Checked 1 card.
+""",
+                encoding="utf-8",
+            )
+            # C3b: unfenced placeholder starting directly on - **Action:** line + M4 panel target Fig. 2 vs Fig. 2a + Depends On
+            (rdir / "03_prune_cut.md").write_text(
+                f"""---
+skill: ms-prune
+generated_at: "2026-12-09T00:00:00Z"
+manuscript_files:
+  - "a/draft.md"
+manuscript_sha256:
+  "a/draft.md": "{sha_a}"
+target_venue: "Nature"
+self_review_status: PASSED
+recommendation_count: 1
+---
+
+### [CUT-01] Cut panel 2a
+- **Priority:** MEDIUM
+- **Category:** `OFF_STORY`
+- **Target:** `draft.md :: Figure 2`
+- **Status:** `proposed`
+- **Depends On:** `[CON-01], [SCR-99]`
+- **Potential Conflicts:** `none`
+- **Evidence & Rationale:** Tangent.
+- **Action:** <!-- FIGURE-PLACEHOLDER: Fig. 2 | status: pending-render -->
+**Fig. 2 | Revised.**
+<!-- /FIGURE-PLACEHOLDER -->
+- **Self-Review Check:** `VERIFIED` — ok.
+
+## Self-Review Audit Log
+- Checked 1 card.
+""",
+                encoding="utf-8",
+            )
+
+            self.assertEqual(run_cli("validate", str(rdir / "08_consistency_audit.md")).returncode, 0)
+            self.assertEqual(run_cli("validate", str(rdir / "03_prune_cut.md")).returncode, 0)
+
+            cp_inv = run_cli("inventory", "--reports-dir", str(rdir), "--manuscript", str(da), "--manuscript", str(db), "--strict", "--json")
+            self.assertEqual(cp_inv.returncode, 0, cp_inv.stdout + cp_inv.stderr)
+            inv = json.loads(cp_inv.stdout)
+            # M5: Neither report falsely flagged stale despite duplicate basename 'draft.md'
+            self.assertEqual(inv["stale_reports"], [])
+            # M4: Fig. 2a and Figure 2 normalize to identical 'fig 2' and collide!
+            self.assertEqual(len(inv["conflicts"]), 1)
+            self.assertEqual(inv["conflicts"][0]["target_key"], "fig 2")
+            # Minor 2: active + dangling Depends On surfaced cleanly
+            self.assertEqual(inv["dependencies"], [{"from": "CUT-01", "depends_on": "CON-01"}])
+            self.assertEqual(inv["dangling_dependencies"], [{"from": "CUT-01", "missing_id": "SCR-99"}])
+
+    def test_m6_m7_m8_m10_math_blocks_spelling_missing_flags_and_structured_abstract(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            # M6 aligned math + M7 greedy National Center + M10 multi-paragraph structured abstract
+            draft.write_text(
+                """# Study
+
+## Abstract
+
+**Background:** We study viral host range across clinical isolates from the National Center for Biotechnology Information.
+
+**Results:** Our model achieves 0.91 AUROC and normalized the behavior of all tumor samples across ten diverse cohorts.
+
+## Discovery of receptor motifs
+
+$$\\begin{aligned}
+L(\\theta) &= \\frac{1}{{n + 1}} \\sum x_i[1]
+\\end{aligned}$$
+
+Main body prose.
+""",
+                encoding="utf-8",
+            )
+            # M8: missing --supp must fail closed with exit 1
+            self.assertEqual(run_cli("preflight", "--draft", str(draft), "--supp", str(root / "nonexistent.md")).returncode, 1)
+
+            # M6: aligned $$ block MUST NOT trigger false {{...}} or missing citation [1]
+            # M7: 'normalized', 'behavior', 'tumor' after National Center MUST be caught under --spelling uk
+            # M10: BOTH abstract paragraphs must count toward --max-abstract-words (25w cap exceeded!)
+            cp = run_cli("preflight", "--draft", str(draft), "--max-abstract-words", "20", "--spelling", "uk", "--json")
+            self.assertEqual(cp.returncode, 1)
+            res = json.loads(cp.stdout)
+            blk = " ".join(res["HARD_INVARIANTS"]["blockers"])
+            self.assertNotIn("template token", blk)
+            self.assertIn("Abstract word count", blk)
+            self.assertIn("normalized", blk)
+            self.assertIn("behavior", blk)
+            self.assertIn("tumor", blk)
+
+            # M6b: unclosed $$ block MUST fail closed with a hard blocker
+            unclosed = root / "unclosed.md"
+            unclosed.write_text("# T\n\n## Results\n$$\nx = 1\nStill unclosed TODO: leak\n", encoding="utf-8")
+            cp_u = run_cli("preflight", "--draft", str(unclosed), "--json")
+            self.assertEqual(cp_u.returncode, 1)
+            self.assertIn("Unclosed '$$'", " ".join(json.loads(cp_u.stdout)["HARD_INVARIANTS"]["blockers"]))
 
 
 if __name__ == "__main__":

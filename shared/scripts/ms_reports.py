@@ -18,6 +18,7 @@ from ms_core import (
     PLACEHOLDER_CLOSE_RE,
     PLACEHOLDER_OPEN_RE,
     emit,
+    mask_spans,
     parse_frontmatter,
     read_text_utf8,
     scan_markdown,
@@ -162,7 +163,7 @@ def parse_report(path: Path) -> dict[str, Any]:
                         errors.append(f"Invalid SHA-256 hash for '{fk}' in manuscript_sha256: '{hv}'.")
 
     expected_prefix = SKILL_PREFIX_MAP.get(str(fm.get("skill", "")))
-    scanned, _ = scan_markdown(body)
+    scanned, _, _ = scan_markdown(body)
 
     cards: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -185,21 +186,15 @@ def parse_report(path: Path) -> dict[str, Any]:
                 ).strip()
             continue
 
-        if current_card is not None and current_field is not None:
-            if PLACEHOLDER_OPEN_RE.search(line):
-                current_card["fields"][current_field] = (
-                    current_card["fields"][current_field] + "\n" + line
-                ).strip()
-                if not PLACEHOLDER_CLOSE_RE.search(line):
-                    in_placeholder = True
-                continue
-            if in_placeholder:
-                current_card["fields"][current_field] = (
-                    current_card["fields"][current_field] + "\n" + line
-                ).strip()
-                if PLACEHOLDER_CLOSE_RE.search(line):
-                    in_placeholder = False
-                continue
+        code_masked, _ = mask_spans(line, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)
+
+        if in_placeholder and current_card is not None and current_field is not None:
+            current_card["fields"][current_field] = (
+                current_card["fields"][current_field] + "\n" + line
+            ).strip()
+            if PLACEHOLDER_CLOSE_RE.search(code_masked):
+                in_placeholder = False
+            continue
 
         if re.match(r"^##\s+Self-Review Audit Log\b", line):
             has_audit_log = True
@@ -242,12 +237,19 @@ def parse_report(path: Path) -> dict[str, Any]:
             m_field = CARD_FIELD_RE.match(line)
             if m_field and m_field.group(1).strip() in CANONICAL_CARD_FIELD_SET:
                 fname = m_field.group(1).strip()
-                current_card["fields"][fname] = m_field.group(2).strip()
+                fval = m_field.group(2).strip()
+                current_card["fields"][fname] = fval
                 current_field = fname
+                # Only open multi-line placeholder block if an unbackticked HTML placeholder tag opens on this field
+                fval_masked, _ = mask_spans(fval, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)
+                if PLACEHOLDER_OPEN_RE.search(fval_masked) and not PLACEHOLDER_CLOSE_RE.search(fval_masked):
+                    in_placeholder = True
             elif current_field and stripped:
                 current_card["fields"][current_field] = (
                     current_card["fields"][current_field] + "\n" + stripped
                 ).strip()
+                if PLACEHOLDER_OPEN_RE.search(code_masked) and not PLACEHOLDER_CLOSE_RE.search(code_masked):
+                    in_placeholder = True
 
     if not has_audit_log:
         errors.append("Missing mandatory '## Self-Review Audit Log' section.")
@@ -293,10 +295,11 @@ def _normalize_target_key(target: str) -> str:
     t = re.sub(r"\s+", " ", target.strip().strip("`").lower())
     left, scope = ([p.strip() for p in t.split("::", 1)] if "::" in t else ("", t))
 
+    _p = r"(?:[a-z](?:\s*[–-]\s*[a-z])?)?"
     patterns = [
-        (r"\bextended data fig(?:ure)?\.?\s*(\d+)\b", "extended data fig"),
-        (r"\b(?:supplementary fig(?:ure)?\.?\s*s?(\d+)|fig(?:ure)?\.?\s*s(\d+)|s(\d+)\s+fig)\b", "supplementary fig"),
-        (r"\bfig(?:ure)?\.?\s*(\d+)\b", "fig"),
+        (rf"\bextended data fig(?:ure)?\.?\s*(\d+){_p}\b", "extended data fig"),
+        (rf"\b(?:supplementary fig(?:ure)?\.?\s*s?(\d+)|fig(?:ure)?\.?\s*s(\d+)|s(\d+)\s+fig){_p}\b", "supplementary fig"),
+        (rf"\bfig(?:ure)?\.?\s*(\d+){_p}\b", "fig"),
         (r"\bextended data table\s*(\d+)\b", "extended data table"),
         (r"\b(?:supplementary table\s*s?(\d+)|table\s*s(\d+)|s(\d+)\s+table)\b", "supplementary table"),
         (r"\btable\s*(\d+)\b", "table"),
@@ -369,13 +372,17 @@ def cmd_inventory(args: argparse.Namespace) -> int:
     skip_names = {"SYNTHESIS_PLAN.md", "EXPERIMENT_LOG.md", "IMPLEMENTATION_LOG.md", "DEFERRED_BACKLOG.md"}
     report_paths = sorted(p for p in rdir.glob("*.md") if p.name not in skip_names and p.is_file())
 
-    live_hashes: dict[str, str] = {}
-    for mp in args.manuscript or []:
-        p = Path(mp).resolve()
-        if p.is_file():
-            h = sha256_file(p).lower()
-            live_hashes[p.name] = h
-            live_hashes[str(p)] = h
+    live_hashes_exact: dict[str, str] = {}
+    live_hashes_basename: dict[str, str] = {}
+    ms_resolved = [Path(mp).resolve() for mp in (args.manuscript or []) if Path(mp).is_file()]
+    ms_basename_counts = collections.Counter(p.name for p in ms_resolved)
+    for p in ms_resolved:
+        h = sha256_file(p).lower()
+        live_hashes_exact[str(p)] = h
+        live_hashes_exact[str(p).replace("\\", "/")] = h
+        live_hashes_exact[f"{p.parent.name}/{p.name}"] = h
+        if ms_basename_counts[p.name] == 1:
+            live_hashes_basename[p.name] = h
 
     reports_summary: list[dict[str, Any]] = []
     all_active_cards: list[dict[str, Any]] = []
@@ -396,13 +403,18 @@ def cmd_inventory(args: argparse.Namespace) -> int:
             if not isinstance(recorded_sha, str) or not SHA256_HEX_RE.match(recorded_sha):
                 drifted_files.append(f"{fname} (invalid recorded hash)")
                 continue
-            current_sha = live_hashes.get(fname) or live_hashes.get(Path(fname).name)
+            norm_fn = fname.replace("\\", "/")
+            current_sha = live_hashes_exact.get(fname) or live_hashes_exact.get(norm_fn)
+            if current_sha is None and "/" not in norm_fn:
+                current_sha = live_hashes_basename.get(Path(norm_fn).name)
             if current_sha is None:
                 for base_cand in (rdir.parent, rdir.parent.parent, Path.cwd()):
                     cand = (base_cand / fname).resolve()
                     if cand.is_file():
                         current_sha = sha256_file(cand).lower()
                         break
+            if current_sha is None:
+                current_sha = live_hashes_basename.get(Path(norm_fn).name)
             if current_sha is None:
                 drifted_files.append(f"{fname} (file not found)")
             elif current_sha != recorded_sha.lower():
@@ -474,7 +486,18 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                     })
 
     id_set = {x["id"] for x in all_active_cards}
+    dependencies: list[dict[str, Any]] = []
+    dangling_dependencies: list[dict[str, Any]] = []
     for item in all_active_cards:
+        dep = item["depends_on"]
+        if dep and dep.lower() != "none":
+            for dep_id in re.findall(r"[A-Z]{2,6}-\d{2,4}", dep):
+                if dep_id == item["id"]:
+                    continue
+                if dep_id in id_set:
+                    dependencies.append({"from": item["id"], "depends_on": dep_id})
+                else:
+                    dangling_dependencies.append({"from": item["id"], "missing_id": dep_id})
         dc = item["declared_conflicts"]
         if dc and dc.lower() != "none":
             for ref_id in re.findall(r"[A-Z]{2,6}-\d{2,4}", dc):
@@ -499,6 +522,8 @@ def cmd_inventory(args: argparse.Namespace) -> int:
         "active_priorities": priorities,
         "stale_reports": stale_reports,
         "conflicts": conflicts,
+        "dependencies": dependencies,
+        "dangling_dependencies": dangling_dependencies,
         "reports": reports_summary,
     }
 
@@ -517,6 +542,12 @@ def cmd_inventory(args: argparse.Namespace) -> int:
         lines.extend(f"  ! [{c['type']}] {c['summary']}" for c in conflicts)
     else:
         lines.append("Detected conflicts: 0")
+    if dependencies:
+        lines.append(f"Dependencies ({len(dependencies)}):")
+        lines.extend(f"  -> {d['from']} depends on {d['depends_on']}" for d in dependencies)
+    if dangling_dependencies:
+        lines.append(f"Dangling Depends-On references ({len(dangling_dependencies)}):")
+        lines.extend(f"  ? {d['from']} depends on missing/rejected {d['missing_id']}" for d in dangling_dependencies)
 
     emit(data, args.json, lines)
     return 1 if (args.strict and invalid_reports) else 0

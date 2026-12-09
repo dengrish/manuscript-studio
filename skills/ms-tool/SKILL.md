@@ -28,7 +28,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) and [venue
 
 ### Step 1 — Discover Manuscript Claims & Tool Repository Scope
 1. Locate `draft.md` (or `*.template.md`), `SUPPLEMENTARY*.md`, `METHODS`, `Code Availability`, and the accompanying tool repository/directory (`src/`, `pyproject.toml`/`setup.py`/`DESCRIPTION`, `environment.yml`/`requirements.txt`/`Dockerfile`, CLI entrypoints, `README.md`, `tests/`, example data/tutorials, model weight download scripts).
-2. Generate exact manuscript SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <manuscript_files...>`. Also record the tool repository path, current `git rev-parse HEAD` SHA, and `git status --porcelain` dirty state in extra frontmatter keys (`tool_repo`, `tool_git_head`, `tool_git_dirty`) so `/ms-synthesize` can detect tool-repo drift between audit and synthesis.
+2. Generate exact manuscript SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <manuscript_files...>`. Also record the tool repository path (`tool_repo: "<path>"`), current `git rev-parse HEAD` SHA (`tool_git_head: "<sha>"`), and boolean dirty state (`tool_git_dirty: true|false`, derived from whether `git status --porcelain` is non-empty—never paste raw multi-line `git status` output into YAML frontmatter) so `/ms-synthesize` can detect tool-repo drift between audit and synthesis.
 3. Extract every manuscript claim about the tool:
    - Algorithm steps, model architecture, statistical formulas, and filtering thresholds;
    - Claimed default hyperparameters, CLI flags/subcommands, supported input/output formats;

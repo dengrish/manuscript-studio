@@ -24,7 +24,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) before sta
 1. **Strictly Read-Only on Manuscript, Code & Figures:** Never edit manuscript files, Supplements, `SHELVED_RESULTS.md`, analysis scripts, tool-repo files, or rendered figures. Never invoke `/ms-figures` in `render` mode during `/ms-review`—always run it in default read-only `spec-and-review` mode.
 2. **Preserve Wave-1 Epistemic Independence:** Wave-1 subagents must NOT read each other's reports; they audit primary sources directly (literature, code/data, archives, numeric parity, tool repo, and blind referee read) so convergent findings stay genuinely independent.
 3. **No Cascading Groupthink in Wave 2:** Wave-2 subagents read completed Wave-1 reports as factual context (avoiding duplicate proposals and declaring explicit `Depends On` / `Potential Conflicts` IDs), while independently verifying all manuscript quotes and never treating unexecuted Wave-1 proposals as settled facts.
-4. **Always Invoke `TypeName: self` for Specialist Subagents:** Each specialist skill must write its own report into `manuscript_reports/`, run `report_tools.py validate`, and spawn its own independent self-review subagent (which requires `TypeName: self`, not read-only `research`). Instruct every subagent explicitly to write ONLY its assigned report file.
+4. **Always Invoke `TypeName: self` for Specialist Subagents (with Depth-Limit Fallback):** Each specialist skill must write its own report into `manuscript_reports/`, run `report_tools.py validate`, and spawn its own independent self-review subagent (which requires `TypeName: self`, not read-only `research`). Instruct every subagent explicitly to write ONLY its assigned report file. **Nesting-depth fallback:** if the host runtime blocks nested subagent spawning inside a specialist (depth-1 cap), instruct the specialist to save its draft report without fabricating a self-review log and return `NEEDS_TOP_LEVEL_SELF_REVIEW`; `/ms-review` then runs the independent self-review verifier subagents directly from the top level before Step 3 `inventory --strict`.
 
 ---
 
@@ -46,13 +46,19 @@ Read [report_contract.md](../../shared/references/report_contract.md) before sta
    - Main draft (`draft.md`, or sibling `*.template.md` source when a build-compiled `.md` exists);
    - Companion files (`SUPPLEMENTARY*.md`, `REFERENCES*.md`, `numbers.json`, `SHELVED_RESULTS.md` or legacy `CUT_FINDINGS.md`, `FIGURE_SPEC.md`, `COVER_LETTER.md`);
    - Accompanying computational tool repository/package directory (if any).
-2. Check `<manuscript_dir>/manuscript_reports/`: if stale reports from a prior round already exist, ask whether to archive them via `report_tools.py archive-round` or overwrite them cleanly before launching subagents.
+2. Check `<manuscript_dir>/manuscript_reports/`: if reports from a prior round already exist, archive them cleanly before launching subagents so stale reports never contaminate Wave 2 or Step 3 `inventory --strict`:
+```bash
+python3 "<plugin_dir>/shared/scripts/report_tools.py" archive-round \
+  --reports-dir "<manuscript_dir>/manuscript_reports" \
+  --keep-file DEFERRED_BACKLOG.md
+```
+   *(Overwriting in place without archiving is only safe when re-running ALL existing reports; never leave unselected stale reports on disk during a partial preset run.)*
 3. Compute the canonical SHA-256 frontmatter block ONCE so every subagent targets the exact same file snapshot:
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" hash "<draft_path>" ["<supp_path>" ...] ["<refs_path>"]
 ```
 4. Confirm target venue (from user prompt or manuscript context) and resolve the active skill set:
-   - **Default (`all` applicable):** all 6 Wave-1 + all 4 Wave-2 skills, automatically omitting `/ms-tool` if no accompanying software tool/CLI/package exists and omitting `/ms-rescue` if no `SHELVED_RESULTS.md`/`CUT_FINDINGS.md`, prior revision archive, or relevant git history exists (unless explicitly requested).
+   - **Default (`all` applicable):** all 6 Wave-1 + all 4 Wave-2 skills, automatically omitting `/ms-tool` if no accompanying software tool/CLI/package exists and omitting `/ms-rescue` only if there is no `SHELVED_RESULTS.md`/`CUT_FINDINGS.md`, no prior `manuscript_reports/history/`, no unincluded analyses in `docs/`/`results/`, and no git history to inspect (unless explicitly requested).
    - **Optional presets:**
      - `core`: Wave 1 (`ms-novelty`, `ms-scrutinize`, `ms-consistency`, `ms-peer-review`) → Wave 2 (`ms-structure`, `ms-prune`)
      - `science`: Wave 1 (`ms-novelty`, `ms-scrutinize`, `ms-rescue`, `ms-tool`) → Wave 2 (`ms-expand`)
@@ -101,7 +107,7 @@ Wait for all Wave-2 subagents to complete.
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" inventory \
   --reports-dir "<manuscript_dir>/manuscript_reports" \
-  --manuscript "<draft_path>" [--manuscript "<supp_path>" ...] \
+  --manuscript "<draft_path>" [--manuscript "<supp_path>" ...] [--manuscript "<refs_path>"] \
   --strict
 ```
 2. If any report is `[INVALID]`, message that specific subagent via `send_message` with the exact validation error to repair and re-validate its report, then re-run `inventory --strict`.

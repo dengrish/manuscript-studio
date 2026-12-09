@@ -44,8 +44,14 @@ Evaluate the manuscript systematically from four distinct lenses:
 1. Write a **Simulated Editorial Summary** with:
    - Predicted outcome band for the target venue (`Likely Desk Reject`, `Borderline / High-Risk Review`, `Major Revision Expected`, `Minor Revision Expected`) + top 3 decisive reasons;
    - **Cross-Reviewer Issue Matrix** (`Issue | Raised By | Severity (Desk-Reject / Major / Minor) | Fixable Pre-Submission? | Covered by SHELVED_RESULTS.md?`);
-   - **R1 Reviewer-Ammo Map:** Explicitly notes which items currently in `SHELVED_RESULTS.md` (or proposed in `03_prune_cut.md`) directly preempt predicted Major/Minor objections—distinguishing what should be pulled into Main/Supplement *now* vs. kept in reserve for R1.
+   - **R1 Reviewer-Ammo Map:** Explicitly notes which items currently in `SHELVED_RESULTS.md` (and, in standalone mode only—not `/ms-review` Wave 1—proposed in `03_prune_cut.md`) directly preempt predicted Major/Minor objections—distinguishing what should be pulled into Main/Supplement *now* vs. kept in reserve for R1.
 2. Emit structured Recommendation Cards (`[REV-01]`, `[REV-02]`, ...) using categories: `desk_reject_risk`, `major_revision_blocker`, `minor_reviewer_concern`, `r1_reserve_match` (Simulated Panel Mode), or `rebuttal_experiment`, `rebuttal_edit`, `rebuttal_clarification`, `rebuttal_pushback` (External Rebuttal Mode).
+
+## Procedure (External Rebuttal Mode)
+When the user supplies actual editor/referee comments:
+1. Run Step 1 bundle discovery and `report_tools.py hash`, then index every numbered referee/editor point verbatim (preserving reviewer IDs like `R1.1`, `R2.3`) so zero comments are silently dropped.
+2. Map each point against `draft.md`, `Methods`, `SUPPLEMENTARY*.md`, and `SHELVED_RESULTS.md` to separate points already answered (requiring signposting/clarification) from genuine new analyses or polite evidence-based pushbacks.
+3. Emit one `[REV-NN]` card per actionable cluster using `rebuttal_experiment`, `rebuttal_edit`, `rebuttal_clarification`, or `rebuttal_pushback` (including exact response strategy and falsification criteria for experiments), then run Step 4 self-review verifying 100% referee-comment coverage and zero fabricated manuscript claims.
 
 ### Step 4 — Mandatory Independent Self-Review Pass
 Invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, Role `Peer-Review Grounding Verifier`) to audit every `[REV-*]` card:

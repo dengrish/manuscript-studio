@@ -76,10 +76,10 @@ class MdLine:
     heading_level: int
 
 
-def scan_markdown(text: str) -> tuple[list[MdLine], bool]:
+def scan_markdown(text: str) -> tuple[list[MdLine], bool, bool]:
     """Scan Markdown once, tracking CommonMark code fences, $$ display math, and References blocks.
 
-    Returns (lines, unclosed_fence).
+    Returns (lines, unclosed_fence, unclosed_math).
     """
     out: list[MdLine] = []
     in_fence = False
@@ -109,7 +109,11 @@ def scan_markdown(text: str) -> tuple[list[MdLine], bool]:
             out.append(MdLine(lineno, line, raw, True, False, in_refs, 0))
             continue
 
-        if re.match(r"^\s*\$\$\s*$", line):
+        # Detect multi-line $$ display math (including $$\begin{aligned} ... \end{aligned}$$)
+        # while ignoring $$ inside inline backtick code spans
+        code_masked, _ = mask_spans(line, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)
+        dd_count = len(re.findall(r"(?<!\\)\$\$", code_masked))
+        if dd_count % 2 == 1:
             in_math = not in_math
             out.append(MdLine(lineno, line, raw, False, True, in_refs, 0))
             continue
@@ -129,7 +133,7 @@ def scan_markdown(text: str) -> tuple[list[MdLine], bool]:
 
         out.append(MdLine(lineno, line, raw, False, False, in_refs, hl))
 
-    return out, in_fence
+    return out, in_fence, in_math
 
 
 # ---------------------------------------------------------------------------
@@ -221,11 +225,12 @@ def extract_figure_placeholders(
     )
 
     for ln in scanned:
-        if ln.in_fence:
+        if ln.in_fence or ln.in_math:
             continue
         line = ln.text
+        code_masked, _ = mask_spans(line, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)
         if active is None:
-            m_open = PLACEHOLDER_OPEN_RE.search(line)
+            m_open = PLACEHOLDER_OPEN_RE.search(code_masked)
             if m_open:
                 active = {
                     "file": filename,
@@ -239,14 +244,14 @@ def extract_figure_placeholders(
                 }
                 placeholder_lines.add(ln.lineno)
                 in_draft_legend = False
-                if PLACEHOLDER_CLOSE_RE.search(line):
+                if PLACEHOLDER_CLOSE_RE.search(code_masked):
                     placeholders.append(active)
                     active = None
             continue
 
         placeholder_lines.add(ln.lineno)
         active["end_line"] = ln.lineno
-        if PLACEHOLDER_CLOSE_RE.search(line):
+        if PLACEHOLDER_CLOSE_RE.search(code_masked):
             placeholders.append(active)
             active = None
             in_draft_legend = False
