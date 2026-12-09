@@ -41,6 +41,7 @@ EXPECTED_SKILLS = [
     "ms-consistency",
     "ms-peer-review",
     "ms-tool",
+    "ms-open",
     "ms-review",
     "ms-synthesize",
     "ms-evolve",
@@ -152,8 +153,8 @@ class TestPluginPackaging(unittest.TestCase):
         self.assertIn("unittest", evo)
         self.assertIn("Never Touch Manuscript Files", evo)
         self.assertIn("/ms-evolve", syn)
-        self.assertIn("all 13:", (PLUGIN_ROOT / "shared" / "references" / "report_contract.md").read_text(encoding="utf-8"))
-        # v0.6.2 bounded adjacent_insight cross-cutting lens across all 10 specialists + orchestrators
+        self.assertIn("all 14:", (PLUGIN_ROOT / "shared" / "references" / "report_contract.md").read_text(encoding="utf-8"))
+        # v0.6.2 bounded adjacent_insight cross-cutting lens across all 11 specialists + orchestrators
         self.assertIn("adjacent_insight", (PLUGIN_ROOT / "shared" / "references" / "report_contract.md").read_text(encoding="utf-8"))
         self.assertIn("adjacent_insight", rev_orch)
         self.assertIn("adjacent_insight", syn)
@@ -164,6 +165,12 @@ class TestPluginPackaging(unittest.TestCase):
         # v0.6.3 M4: Wave-1 depth-limit fallback finishes BEFORE launching Wave 2
         self.assertIn("before launching Wave 2", rev_orch)
         self.assertIn("before starting Wave 2", rev_orch)
+        # v0.7.0 /ms-open + config write-lock guards
+        self.assertIn("ms-open", rev_orch)
+        self.assertIn("config check", syn)
+        self.assertIn("config check", evo)
+        self.assertIn("config check", (PLUGIN_ROOT / "skills" / "ms-figures" / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertIn("config show", rev_orch)
 
 
 class TestHashValidateAndInventory(unittest.TestCase):
@@ -1654,6 +1661,84 @@ recommendation_count: 1
             # m1: Multi-line Depends On parses [TOOL-01] and ignores IC-01 / COVID-19!
             self.assertEqual(inv["dependencies"], [{"from": "CUT-01", "depends_on": "TOOL-01"}])
             self.assertEqual(inv["dangling_dependencies"], [])
+
+    def test_v070_ms_open_report_and_config_write_locks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            draft.write_text("# D\n", encoding="utf-8")
+            sha = hashlib.sha256(draft.read_bytes()).hexdigest()
+            rdir = root / "manuscript_reports"
+            rdir.mkdir()
+            gcfg = root / "global_studio_config.json"
+
+            # 1. Default config allows both manuscript and plugin edits
+            self.assertEqual(run_cli("config", "check", "--action", "manuscript", "--global-config", str(gcfg), "--reports-dir", str(rdir)).returncode, 0)
+            self.assertEqual(run_cli("config", "check", "--action", "plugin", "--global-config", str(gcfg), "--reports-dir", str(rdir)).returncode, 0)
+
+            # 2. Global --read-only locks BOTH manuscript and plugin edits
+            cp_ro = run_cli("config", "set", "--read-only", "--global-config", str(gcfg), "--json")
+            self.assertEqual(cp_ro.returncode, 0, cp_ro.stderr)
+            self.assertFalse(json.loads(cp_ro.stdout)["effective"]["allow_manuscript_edits"])
+            self.assertFalse(json.loads(cp_ro.stdout)["effective"]["allow_plugin_edits"])
+            self.assertEqual(run_cli("config", "check", "--action", "manuscript", "--global-config", str(gcfg), "--reports-dir", str(rdir)).returncode, 1)
+            self.assertEqual(run_cli("config", "check", "--action", "plugin", "--global-config", str(gcfg), "--reports-dir", str(rdir)).returncode, 1)
+
+            # 3. Fail-closed intersection: even if local config says true, global false keeps it locked
+            self.assertEqual(
+                run_cli("config", "set", "--scope", "local", "--reports-dir", str(rdir), "--global-config", str(gcfg), "--allow-all").returncode,
+                0,
+            )
+            self.assertEqual(run_cli("config", "check", "--action", "manuscript", "--global-config", str(gcfg), "--reports-dir", str(rdir)).returncode, 1)
+
+            # 4. Global --allow-all + local --allow-manuscript-edits false locks ONLY manuscript (plugin stays allowed)
+            self.assertEqual(run_cli("config", "set", "--allow-all", "--global-config", str(gcfg)).returncode, 0)
+            self.assertEqual(
+                run_cli("config", "set", "--scope", "local", "--reports-dir", str(rdir), "--global-config", str(gcfg), "--allow-manuscript-edits", "false").returncode,
+                0,
+            )
+            self.assertEqual(run_cli("config", "check", "--action", "manuscript", "--global-config", str(gcfg), "--reports-dir", str(rdir)).returncode, 1)
+            self.assertEqual(run_cli("config", "check", "--action", "plugin", "--global-config", str(gcfg), "--reports-dir", str(rdir)).returncode, 0)
+
+            # 5. Validate 11_open_review.md (ms-open / OPEN-01), verify studio_config.json ignored by inventory & preserved by archive-round
+            open_rep = rdir / "11_open_review.md"
+            open_rep.write_text(
+                f"""---
+skill: ms-open
+generated_at: "2026-12-09T01:30:00Z"
+manuscript_files:
+  - draft.md
+manuscript_sha256:
+  draft.md: "{sha}"
+target_venue: "Nature"
+self_review_status: PASSED
+recommendation_count: 1
+---
+
+### [OPEN-01] Elevate buried scaling law to the headline claim
+- **Priority:** HIGH
+- **Category:** `hidden_gem`
+- **Target:** `draft.md :: Results — Section 4`
+- **Status:** `proposed`
+- **Depends On:** `none`
+- **Potential Conflicts:** `none`
+- **Evidence & Rationale:** Section 4 reveals a universal scaling law currently buried as a secondary check.
+- **Action:** Reframe the Abstract and Section 1 around the scaling law.
+- **Self-Review Check:** `VERIFIED` — section 4 verified directly.
+
+## Self-Review Audit Log
+- Checked 1 card.
+""",
+                encoding="utf-8",
+            )
+            self.assertEqual(run_cli("validate", str(open_rep)).returncode, 0)
+            cp_inv = run_cli("inventory", "--reports-dir", str(rdir), "--manuscript", str(draft), "--strict", "--json")
+            self.assertEqual(cp_inv.returncode, 0, cp_inv.stdout + cp_inv.stderr)
+            self.assertEqual(json.loads(cp_inv.stdout)["report_count"], 1)
+
+            self.assertEqual(run_cli("archive-round", "--reports-dir", str(rdir)).returncode, 0)
+            self.assertTrue((rdir / "studio_config.json").is_file(), "studio_config.json must survive archive-round")
+            self.assertFalse(open_rep.exists())
 
 
 if __name__ == "__main__":

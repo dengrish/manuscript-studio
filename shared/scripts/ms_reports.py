@@ -38,6 +38,7 @@ SKILL_PREFIX_MAP = {
     "ms-consistency": "CON",
     "ms-peer-review": "REV",
     "ms-tool": "TOOL",
+    "ms-open": "OPEN",
 }
 
 REQUIRED_FM_KEYS = [
@@ -326,7 +327,7 @@ def _opposing_categories(cat_a: str, cat_b: str, id_a: str, id_b: str) -> str | 
     is_scr_b = pref_b in {"SCR", "TOOL"} and not is_adj_b
     if (is_scr_a and is_cut_b) or (is_scr_b and is_cut_a):
         return "scrutinize_vs_cut"
-    keep_prefixes = {"EXP", "RES", "LIT", "STR", "FIG", "REV", "CON"}
+    keep_prefixes = {"EXP", "RES", "LIT", "STR", "FIG", "REV", "CON", "OPEN"}
     is_keep_a = (pref_a in keep_prefixes or is_adj_a) and not is_cut_a
     is_keep_b = (pref_b in keep_prefixes or is_adj_b) and not is_cut_b
     if (is_cut_a and is_keep_b) or (is_cut_b and is_keep_a):
@@ -488,7 +489,7 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                         "summary": f"{a['id']} ({a['category']}) vs {b['id']} ({b['category']}) on '{tkey}'",
                     })
 
-    rec_id_re = re.compile(r"\b(?:LIT|STR|CUT|SCR|EXP|RES|FIG|CON|REV|TOOL)-\d{2,4}\b")
+    rec_id_re = re.compile(r"\b(?:LIT|STR|CUT|SCR|EXP|RES|FIG|CON|REV|TOOL|OPEN)-\d{2,4}\b")
     id_set = {x["id"] for x in all_active_cards}
     dependencies: list[dict[str, Any]] = []
     dangling_dependencies: list[dict[str, Any]] = []
@@ -728,3 +729,145 @@ def cmd_archive_round(args: argparse.Namespace) -> int:
         lines.append(f"Kept active: {sorted(keep_set)}")
     emit(data, args.json, lines)
     return 0
+
+
+# ---------------------------------------------------------------------------
+# Write-Lock Configuration (global & per-manuscript read-only toggles)
+# ---------------------------------------------------------------------------
+
+DEFAULT_STUDIO_CONFIG: dict[str, bool] = {
+    "allow_manuscript_edits": True,
+    "allow_plugin_edits": True,
+}
+
+
+def _default_global_config_path() -> Path:
+    return Path(__file__).resolve().parents[2] / "studio_config.json"
+
+
+def _load_config_file(path: Path | None) -> dict[str, bool]:
+    if path is None or not path.is_file():
+        return {}
+    raw = json.loads(read_text_utf8(path))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Config file must be a JSON object: {path}")
+    out: dict[str, bool] = {}
+    for k in DEFAULT_STUDIO_CONFIG:
+        if k in raw:
+            if not isinstance(raw[k], bool):
+                raise ValueError(f"Config key '{k}' in {path} must be a boolean (true/false).")
+            out[k] = raw[k]
+    return out
+
+
+def _effective_config(global_path: Path, reports_dir: Path | None) -> dict[str, Any]:
+    g_cfg = _load_config_file(global_path)
+    local_path = (reports_dir / "studio_config.json") if reports_dir is not None else None
+    l_cfg = _load_config_file(local_path)
+    # Fail-closed intersection: disabling in EITHER global or manuscript-local config locks the action
+    eff = {
+        k: DEFAULT_STUDIO_CONFIG[k] and g_cfg.get(k, True) and l_cfg.get(k, True)
+        for k in DEFAULT_STUDIO_CONFIG
+    }
+    return {
+        "effective": eff,
+        "global_config_path": str(global_path),
+        "global_overrides": g_cfg,
+        "local_config_path": str(local_path) if local_path is not None else None,
+        "local_overrides": l_cfg,
+    }
+
+
+def _parse_bool_flag(raw: str) -> bool:
+    low = raw.strip().lower()
+    if low in {"true", "1", "yes", "on"}:
+        return True
+    if low in {"false", "0", "no", "off"}:
+        return False
+    raise ValueError(f"Invalid boolean value '{raw}' (expected true|false).")
+
+
+def cmd_config(args: argparse.Namespace) -> int:
+    global_path = Path(args.global_config).resolve() if args.global_config else _default_global_config_path()
+    reports_dir = Path(args.reports_dir).resolve() if args.reports_dir else None
+
+    try:
+        if args.config_cmd == "set":
+            if args.scope == "local":
+                if reports_dir is None:
+                    print("ERROR: --scope local requires --reports-dir <manuscript_reports_dir>.", file=sys.stderr)
+                    return 1
+                target_path = reports_dir / "studio_config.json"
+            else:
+                target_path = global_path
+
+            current = dict(DEFAULT_STUDIO_CONFIG)
+            current.update(_load_config_file(target_path))
+
+            changed = False
+            if args.read_only:
+                current["allow_manuscript_edits"] = False
+                current["allow_plugin_edits"] = False
+                changed = True
+            if args.allow_all:
+                current["allow_manuscript_edits"] = True
+                current["allow_plugin_edits"] = True
+                changed = True
+            if args.allow_manuscript_edits is not None:
+                current["allow_manuscript_edits"] = _parse_bool_flag(args.allow_manuscript_edits)
+                changed = True
+            if args.allow_plugin_edits is not None:
+                current["allow_plugin_edits"] = _parse_bool_flag(args.allow_plugin_edits)
+                changed = True
+            if not changed:
+                print(
+                    "ERROR: Specify --read-only, --allow-all, --allow-manuscript-edits true|false, "
+                    "or --allow-plugin-edits true|false.",
+                    file=sys.stderr,
+                )
+                return 1
+
+            write_text_atomic(target_path, json.dumps(current, indent=2) + "\n")
+            state = _effective_config(global_path, reports_dir)
+            state["written_path"] = str(target_path)
+            lines = [
+                f"Updated {args.scope} config: {target_path}",
+                f"Effective allow_manuscript_edits = {state['effective']['allow_manuscript_edits']}",
+                f"Effective allow_plugin_edits     = {state['effective']['allow_plugin_edits']}",
+            ]
+            emit(state, args.json, lines)
+            return 0
+
+        state = _effective_config(global_path, reports_dir)
+        eff = state["effective"]
+        if args.config_cmd == "show":
+            lines = [
+                f"Effective allow_manuscript_edits = {eff['allow_manuscript_edits']}",
+                f"Effective allow_plugin_edits     = {eff['allow_plugin_edits']}",
+                f"Global config: {state['global_config_path']} ({state['global_overrides'] or 'defaults'})",
+            ]
+            if state["local_config_path"]:
+                lines.append(f"Local config:  {state['local_config_path']} ({state['local_overrides'] or 'defaults'})")
+            emit(state, args.json, lines)
+            return 0
+
+        # args.config_cmd == "check"
+        key = "allow_manuscript_edits" if args.action == "manuscript" else "allow_plugin_edits"
+        allowed = eff[key]
+        res = {"action": args.action, "key": key, "allowed": allowed, **state}
+        if allowed:
+            emit(res, args.json, [f"ALLOWED: {args.action} edits are enabled ({key}=true)."])
+            return 0
+        flag = "--allow-manuscript-edits true" if args.action == "manuscript" else "--allow-plugin-edits true"
+        cli_path = (Path(__file__).resolve().parent / "report_tools.py").resolve()
+        lines = [
+            f"LOCKED: {args.action} edits are disabled ({key}=false).",
+            f"  Global overrides: {state['global_overrides'] or '{}'} ({state['global_config_path']})",
+            f"  Local overrides:  {state['local_overrides'] or '{}'} ({state['local_config_path'] or 'none'})",
+            f'  To re-enable: python3 "{cli_path}" config set {flag} [--scope global|local]',
+        ]
+        emit(res, args.json, lines)
+        return 1
+    except Exception as exc:
+        print(f"ERROR: Config failure: {exc}", file=sys.stderr)
+        return 1

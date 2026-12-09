@@ -23,7 +23,7 @@ Read [report_contract.md](../../shared/references/report_contract.md), [writing_
 
 ## Non-Negotiable Guardrails
 
-1. **Pre-Edit Safety Snapshot & Tool-Repo Hygiene:** Never edit or create any manuscript, supplement, references, `SHELVED_RESULTS.md` (or legacy `CUT_FINDINGS.md`), `numbers.json`, companion doc, analysis script, or tool-repo file before checking `git status` / branch state (when patching a separate tool repo, verify it is on a clean writable branch or confirm with the user at Gate 1) and running `report_tools.py snapshot` across **every** file that may be modified OR newly created (e.g., `CITATION.cff`, new unit tests, tutorials) so `report_tools.py restore` rolls back cleanly.
+1. **Write-Lock & Pre-Edit Safety Snapshot:** Before doing ANY work or editing/creating any manuscript, supplement, references, `SHELVED_RESULTS.md` (or legacy `CUT_FINDINGS.md`), `numbers.json`, companion doc, analysis script, or tool-repo file, verify manuscript edits are enabled (`report_tools.py config check --action manuscript --reports-dir "<manuscript_dir>/manuscript_reports"`—if exit code != 0, **STOP IMMEDIATELY** without modifying any file!). Then check `git status` / branch state (when patching a separate tool repo, verify it is on a clean writable branch or confirm with the user at Gate 1) and run `report_tools.py snapshot` across **every** file that may be modified OR newly created (e.g., `CITATION.cff`, new unit tests, tutorials) so `report_tools.py restore` rolls back cleanly.
 2. **Causality Order & Human Gates:** Always run compute/experiments *before* structural/prose edits (Stage 1 -> Gate 2 -> Stages 2–5). Never run heavy compute or edit live manuscript files before **Gate 1** approval (unless the user explicitly requested an autonomous run).
 3. **Adversarial Diagnostics Before Prose:** Every new, verified, or rescued computation in Stage 1 MUST pass an independent read-only audit against the 9-point `/ms-scrutinize` checklist (including Axis 9 anti-false-falsification checks) before its numbers enter the manuscript.
 4. **Placeholder-First Figures:** Do **NOT** render figures by default. In Stage 3, incorporate approved `/ms-figures` designs as structured `<!-- FIGURE-PLACEHOLDER: Fig. N -->` text blocks. Render final figures **only** when the user explicitly requests `--render-figures` (executed in Stage 5 Step 3 after prose, analyses, and renumbering pass Steps 1–2, and before Step 4's diff audit).
@@ -33,9 +33,15 @@ Read [report_contract.md](../../shared/references/report_contract.md), [writing_
 
 ## Causality-Ordered Pipeline
 
-### Stage 0 — Discovery, Report Inventory & Mode Routing
+### Stage 0 — Write-Lock Check, Discovery, Report Inventory & Mode Routing
 1. Locate the manuscript bundle (`draft.md` or `*.template.md`, `SUPPLEMENTARY*.md`, `REFERENCES*.md`, `SHELVED_RESULTS.md` or legacy `CUT_FINDINGS.md`, `numbers.json`, `COVER_LETTER.md`, `FIGURE_SPEC.md`, `RESPONSE_TO_REVIEWERS.md`, `verify_*.py`) and `<manuscript_dir>/manuscript_reports/`.
-2. Run `report_tools.py inventory` and `report_tools.py preflight` (with active venue hard caps):
+2. **Enforce Manuscript Write Lock FIRST:**
+```bash
+python3 "<plugin_dir>/shared/scripts/report_tools.py" config check \
+  --action manuscript --reports-dir "<manuscript_dir>/manuscript_reports"
+```
+   - If this exits non-zero (`LOCKED`), **STOP IMMEDIATELY**—do not build `SYNTHESIS_PLAN.md`, run compute, or modify any file; show the lock output and re-enable command to the user.
+3. Run `report_tools.py inventory` and `report_tools.py preflight` (with active venue hard caps):
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" inventory \
   --reports-dir "<manuscript_dir>/manuscript_reports" \
@@ -56,9 +62,9 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
    - Build `manuscript_reports/SYNTHESIS_PLAN.md` containing:
      1. **Conflict Resolution Table:** Explicitly resolve every conflict detected by `inventory` or noticed across reports using scientific causality:
         - `SCR-*` / `TOOL-*` vs. `CUT-*` -> Run verification check or tool-bug check first (Stage 1), then decide cut vs. keep at Gate 2;
-        - `CUT-*` vs. `LIT-*` / `EXP-*` / `RES-*` / `FIG-*` / `REV-*` / `CON-*` / `TOOL-*` -> Recommend a clear winner with rationale and let the user override at Gate 1;
+        - `CUT-*` vs. `LIT-*` / `EXP-*` / `RES-*` / `FIG-*` / `REV-*` / `CON-*` / `TOOL-*` / `OPEN-*` -> Recommend a clear winner with rationale and let the user override at Gate 1;
         - `STR-*` Option A vs. Option B -> Recommend one clearly and ask the user to confirm.
-     2. **Ordered Execution Plan:** Map every proposed/approved `Rec-ID` across Stages 1–5 (including `REV-*`, `TOOL-*`, and any `adjacent_insight` cards routed by action type to Stage 1 compute, Stage 2 prune, Stage 3 structure/tool/figures, or Stage 4 prose; noting `render_figures: OFF` unless `--render-figures` was explicitly requested).
+     2. **Ordered Execution Plan:** Map every proposed/approved `Rec-ID` across Stages 1–5 (including `REV-*`, `TOOL-*`, `OPEN-*`, and any `adjacent_insight` cards routed by action type to Stage 1 compute, Stage 2 prune, Stage 3 structure/tool/figures, or Stage 4 prose; noting `render_figures: OFF` unless `--render-figures` was explicitly requested).
      3. **Compute, Snapshot & Cap Budget:** List all Stage 1 scripts/experiments and any tool source files to patch, every file to include in the Gate-1 snapshot (`draft`, supplements, refs, active shelved archive—`SHELVED_RESULTS.md` or legacy `CUT_FINDINGS.md`, `numbers.json`, companion docs, and modified scripts/tool files), active venue hard caps, locked spelling variety, and sequential renumbering policy (deterministic `--citations` renumbering via `report_tools.py renumber`, plus explicit `edit_file` updates verified read-only by `preflight` for any shifted figures, tables, or Supplementary Notes).
 
 ### Gate 1 — User Approval & Pre-Edit Safety Snapshot
@@ -169,4 +175,4 @@ Deliver a concise summary containing:
 2. **Science & Experiments Summary:** Headline outcomes from `EXPERIMENT_LOG.md` (if Stage 1 ran).
 3. **Key Manuscript & Tool Changes:** Cuts shelved to `SHELVED_RESULTS.md` (+ pure bloat deleted + orphaned refs removed), structural/literature/peer-review updates, tool patches/packaging/Methods alignment (noting any separate tool repo with uncommitted changes to review/commit), figure placeholders embedded (or final rendered figures if `--render-figures`), and density/prose highlights.
 4. **Verification Verdict:** `audit-diff` (`HARD_INVARIANTS`, numeric & `{{placeholder}}` diff accounting, word counts, `STYLE_DIAGNOSTICS`), local `verify_*.py`, tool unit/smoke test verdict (if `TOOL-*` ran), and fresh diff-auditor verdict.
-5. **Pending Figure Placeholders, Rollback & Optional Plugin Evolution:** List of `<!-- FIGURE-PLACEHOLDER -->` blocks ready for `/ms-figures render` when finalized, any `build.py` rebuild reminder on `*.template.md`, plus the persistent backup path and exact `report_tools.py restore` rollback command. If `/ms-synthesize` itself encountered real plugin/tooling friction, optionally log it to `manuscript_reports/skill_feedback/ms-synthesize.md` (per `report_contract.md` §5; never edit `<plugin_dir>` directly); if any files exist in `manuscript_reports/skill_feedback/`, list them briefly and suggest running **`/ms-evolve`** as an optional follow-up.
+5. **Pending Figure Placeholders, Rollback & Optional Plugin Evolution:** List of `<!-- FIGURE-PLACEHOLDER -->` blocks ready for `/ms-figures render` when finalized, any `build.py` rebuild reminder on `*.template.md`, plus the persistent backup path and exact `report_tools.py restore` rollback command. Check `report_tools.py config check --action plugin --reports-dir "<manuscript_dir>/manuscript_reports"`—only if plugin edits are enabled, optionally log real friction to `manuscript_reports/skill_feedback/ms-synthesize.md` (per `report_contract.md` §5; never edit `<plugin_dir>` directly), list any `skill_feedback/*.md` files, and suggest running **`/ms-evolve`** as an optional follow-up.

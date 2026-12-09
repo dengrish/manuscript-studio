@@ -2,13 +2,14 @@
 name: ms-review
 description: >-
   Opt-in 2-wave parallel review orchestrator for Markdown scientific
-  manuscripts. Runs blind ground-truth specialist audits in Wave 1
+  manuscripts. Runs blind ground-truth and open-ended specialist audits in Wave 1
   (/ms-novelty, /ms-scrutinize, /ms-rescue, /ms-consistency, /ms-peer-review,
-  /ms-tool) in parallel, then runs Wave-1-informed design and strategy skills
-  in Wave 2 (/ms-structure, /ms-prune, /ms-expand, /ms-figures) in parallel,
-  validates all outputs with report_tools.py inventory --strict, and presents
-  a unified triage dashboard ready for /ms-synthesize. Strictly read-only on
-  manuscript, codebase, and figure files.
+  /ms-tool, /ms-open) in parallel, then runs Wave-1-informed design and strategy
+  skills in Wave 2 (/ms-structure, /ms-prune, /ms-expand, /ms-figures) in
+  parallel, validates all outputs with report_tools.py inventory --strict, and
+  presents a unified triage dashboard ready for /ms-synthesize (or strictly
+  read-only review when edits are disabled). Strictly read-only on manuscript,
+  codebase, and figure files.
 ---
 
 # `/ms-review` — Two-Wave Parallel Manuscript Review Orchestrator
@@ -32,7 +33,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) before sta
 
 | Wave | Purpose | Skills (All Parallel Within Wave) | Output Reports |
 |---|---|---|---|
-| **Wave 1** | Blind Ground-Truth & Evidence Audits | `/ms-novelty`, `/ms-scrutinize`, `/ms-rescue`, `/ms-consistency`, `/ms-peer-review`, `/ms-tool` | `01`, `04`, `06`, `08`, `09`, `10` |
+| **Wave 1** | Blind Ground-Truth & Open-Ended Audits | `/ms-novelty`, `/ms-scrutinize`, `/ms-rescue`, `/ms-consistency`, `/ms-peer-review`, `/ms-tool`, `/ms-open` | `01`, `04`, `06`, `08`, `09`, `10`, `11` |
 | **Wave 2** | Wave-1-Informed Design, Pruning, Expansion & Figures | `/ms-structure`, `/ms-prune`, `/ms-expand`, `/ms-figures` (spec-and-review only) | `02`, `03`, `05`, `07` |
 
 *(If the user explicitly requests `--one-wave`, launch all selected skills concurrently in a single wave.)*
@@ -53,16 +54,18 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" archive-round \
   --keep-file DEFERRED_BACKLOG.md
 ```
    *(Overwriting in place without archiving is only safe when re-running ALL existing reports; never leave unselected stale reports on disk during a partial preset run.)*
-3. Compute the canonical SHA-256 frontmatter block ONCE so every subagent targets the exact same file snapshot:
+3. Compute the canonical SHA-256 frontmatter block and inspect active write-lock settings (`studio_config.json`) ONCE so every subagent targets the exact same file snapshot:
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" hash "<draft_path>" ["<supp_path>" ...] ["<refs_path>"]
+python3 "<plugin_dir>/shared/scripts/report_tools.py" config show --reports-dir "<manuscript_dir>/manuscript_reports"
 ```
+   *(If `allow_plugin_edits` is `false`, omit `skill_feedback/` logging instructions from subagent prompts.)*
 4. Confirm target venue (from user prompt or manuscript context) and resolve the active skill set:
-   - **Default (`all` applicable):** all 6 Wave-1 + all 4 Wave-2 skills, automatically omitting `/ms-tool` if no accompanying software tool/CLI/package exists and omitting `/ms-rescue` only if there is no `SHELVED_RESULTS.md`/`CUT_FINDINGS.md`, no prior `manuscript_reports/history/`, no unincluded analyses in `docs/`/`results/`, and no git history to inspect (unless explicitly requested).
+   - **Default (`all` applicable):** all 7 Wave-1 + all 4 Wave-2 skills, automatically omitting `/ms-tool` if no accompanying software tool/CLI/package exists and omitting `/ms-rescue` only if there is no `SHELVED_RESULTS.md`/`CUT_FINDINGS.md`, no prior `manuscript_reports/history/`, no unincluded analyses in `docs/`/`results/`, and no git history to inspect (unless explicitly requested).
    - **Optional presets:**
-     - `core`: Wave 1 (`ms-novelty`, `ms-scrutinize`, `ms-consistency`, `ms-peer-review`) → Wave 2 (`ms-structure`, `ms-prune`)
-     - `science`: Wave 1 (`ms-novelty`, `ms-scrutinize`, `ms-rescue`, `ms-tool`) → Wave 2 (`ms-expand`)
-     - `writing`: Wave 1 (`ms-consistency`, `ms-peer-review`) → Wave 2 (`ms-structure`, `ms-prune`, `ms-figures`)
+     - `core`: Wave 1 (`ms-novelty`, `ms-scrutinize`, `ms-consistency`, `ms-peer-review`, `ms-open`) → Wave 2 (`ms-structure`, `ms-prune`)
+     - `science`: Wave 1 (`ms-novelty`, `ms-scrutinize`, `ms-rescue`, `ms-tool`, `ms-open`) → Wave 2 (`ms-expand`)
+     - `writing`: Wave 1 (`ms-consistency`, `ms-peer-review`, `ms-open`) → Wave 2 (`ms-structure`, `ms-prune`, `ms-figures`)
      - Or any explicit subset named by the user.
 
 ### Step 1 — Launch Wave 1 in Parallel (Blind Evidence Audits)
@@ -75,6 +78,7 @@ In a **single turn**, invoke one `invoke_subagent` (`TypeName: self`) per select
 - `ms-consistency` → Role `Cross-Document Consistency Auditor`
 - `ms-peer-review` → Role `Simulated Peer Review Panel`
 - `ms-tool` → Role `Computational Tool Auditor`
+- `ms-open` → Role `Unconstrained Senior-Colleague Reviewer`
 
 Include in every Wave-1 subagent prompt:
 - Exact path to `<plugin_dir>/skills/<skill>/SKILL.md` ("Read and follow every step verbatim, including its mandatory independent self-review subagent and final `report_tools.py validate` command; if nested subagent spawning is blocked by host depth limits, save the draft report without fabricating `## Self-Review Audit Log` and return `NEEDS_TOP_LEVEL_SELF_REVIEW`");
@@ -115,4 +119,4 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" inventory \
    - **Reports Table:** Wave, skill, clickable report link, card count (`HIGH`/`MEDIUM`/`LOW`), self-review status, and any skipped/failed skills.
    - **Top Convergent & `HIGH`-Priority Findings:** Highlight issues flagged independently across waves (e.g., `/ms-scrutinize` + `/ms-peer-review`).
    - **Cross-Report Conflicts & Dependencies:** Summarize all conflicts detected by `inventory` and key Wave-2 → Wave-1 `Depends On` chains.
-   - **Next Step:** If `/ms-review` itself hit real orchestration friction (e.g., nesting-depth fallback, Wave-1/Wave-2 handoff, or preset/auto-skip quirks), optionally log it to `manuscript_reports/skill_feedback/ms-review.md` per `report_contract.md` §5. Invite the user to inspect/edit any card statuses (`approved`/`rejected`) in `<manuscript_dir>/manuscript_reports/` and run `/ms-synthesize` when ready to execute (and list any `manuscript_reports/skill_feedback/*.md` notes recorded for an optional `/ms-evolve` pass).
+   - **Next Step:** If `allow_plugin_edits` is enabled and `/ms-review` itself hit real orchestration friction, optionally log it to `manuscript_reports/skill_feedback/ms-review.md` per `report_contract.md` §5. Report active write-lock status from `config show`: if `allow_manuscript_edits` is `true`, invite the user to triage card statuses and run `/ms-synthesize` (and mention `/ms-evolve` only when `allow_plugin_edits` is `true` and feedback notes exist); if edits are disabled, state clearly that the studio is in read-only review mode and omit `/ms-synthesize` / `/ms-evolve` prompts.

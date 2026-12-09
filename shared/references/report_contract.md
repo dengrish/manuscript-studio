@@ -1,6 +1,6 @@
 # Shared Report Contract & Blackboard Protocol
 
-All 10 specialist skills in `manuscript-studio` are **read-only on manuscript and codebase files** during review and report generation (with `/ms-figures render` as the sole explicit, user-triggered end-of-pipeline rendering exception). They communicate exclusively by writing one standardized Markdown report into a shared blackboard directory, which `/ms-synthesize` ingests, reconciles, and executes.
+All 11 specialist skills in `manuscript-studio` are **read-only on manuscript and codebase files** during review and report generation (with `/ms-figures render` as the sole explicit, user-triggered end-of-pipeline rendering exception). They communicate exclusively by writing one standardized Markdown report into a shared blackboard directory, which `/ms-synthesize` ingests, reconciles, and executes (when manuscript edits are enabled via `report_tools.py config`).
 
 > **Resolving `<plugin_dir>`:** Throughout all `SKILL.md` commands, `<plugin_dir>` is the `manuscript-studio` root directory—two directory levels above any `skills/<name>/SKILL.md` file (default global install path: `~/.gemini/config/plugins/manuscript-studio`).
 
@@ -22,8 +22,9 @@ Default location: `<manuscript_dir>/manuscript_reports/` (overrideable if the us
 | `08_consistency_audit.md` | `/ms-consistency` | Wave 1 (blind) | `CON-NN` | Cross-doc numbers, claims, citations, placeholders, caps & reporting checks |
 | `09_peer_review.md` | `/ms-peer-review` | Wave 1 (blind) | `REV-NN` | Simulated multi-referee + editor panel (or external rebuttal plan) |
 | `10_tool_audit.md` | `/ms-tool` | Wave 1 (blind) | `TOOL-NN` | Released computational tool bugs, packaging, reproducibility & manuscript alignment |
+| `11_open_review.md` | `/ms-open` | Wave 1 (blind) | `OPEN-NN` | Unconstrained first-principles senior-colleague review (3–7 big-picture leaps) |
 
-**Two-Wave Parallel Execution (`/ms-review`):** `/ms-review` orchestrates any subset of specialists in two parallel waves—running **Wave 1** (`01`, `04`, `06`, `08`, `09`, `10`) blind to each other in parallel so ground-truth findings stay independent, then running **Wave 2** (`02`, `03`, `05`, `07`) in parallel with read-only access to completed Wave-1 reports (linking exact Wave-1 IDs in `Depends On` / `Potential Conflicts`). Every Wave-2 skill remains 100% standalone-safe when invoked directly without Wave 1.
+**Two-Wave Parallel Execution (`/ms-review`):** `/ms-review` orchestrates any subset of specialists in two parallel waves—running **Wave 1** (`01`, `04`, `06`, `08`, `09`, `10`, `11`) blind to each other in parallel so ground-truth and fresh-eyes findings stay independent, then running **Wave 2** (`02`, `03`, `05`, `07`) in parallel with read-only access to completed Wave-1 reports (linking exact Wave-1 IDs in `Depends On` / `Potential Conflicts`). Every Wave-2 skill remains 100% standalone-safe when invoked directly without Wave 1.
 
 Files written ONLY by `/ms-synthesize`:
 - `SYNTHESIS_PLAN.md` — Conflict Resolution Table + causality-ordered execution plan (presented at Gate 1).
@@ -33,8 +34,9 @@ Files written ONLY by `/ms-synthesize`:
 - `backups/<timestamp>/` — Pre-edit SHA-256-verified snapshot created via `report_tools.py snapshot`.
 - `history/round_<YYYYMMDD_HHMMSS>/` — Processed reports archived by `report_tools.py archive-round` at the end of a completed synthesis round so the next iteration starts clean.
 
-Optional friction-only feedback file (written by any skill ONLY when genuine plugin/tooling friction occurs; see §5):
-- `skill_feedback/<skill>.md` — Ignored by `inventory` and preserved by `archive-round`; reviewed and applied later only via `/ms-evolve`.
+Optional configuration & friction-only feedback files (ignored by `inventory` and preserved by `archive-round`):
+- `studio_config.json` *(optional local override alongside global `<plugin_dir>/studio_config.json`)* — Boolean write-lock toggles (`allow_manuscript_edits`, `allow_plugin_edits`) managed via `report_tools.py config show|check|set`. Disabling in *either* global or local config fails closed.
+- `skill_feedback/<skill>.md` — Written by any skill ONLY when genuine plugin/tooling friction occurs (skipped when `allow_plugin_edits` is disabled; see §5); reviewed and applied later only via `/ms-evolve`.
 
 ---
 
@@ -153,7 +155,7 @@ Every archived entry in `SHELVED_RESULTS.md` uses this structured header so `/ms
 
 ## 5. Optional Skill-Feedback Protocol (`skill_feedback/<skill>.md`)
 
-Every skill in `manuscript-studio` (all 13: the 10 specialists, `/ms-review`, `/ms-synthesize`, and `/ms-evolve`) may **optionally** write `<manuscript_dir>/manuscript_reports/skill_feedback/<skill>.md` **ONLY when it hits genuine, concrete friction during execution** (e.g., a `report_tools.py` false positive/bug, a recurring computational-biology pitfall missing from a checklist, a missing venue rule, or a cross-skill contract ambiguity):
+Every skill in `manuscript-studio` (all 14: the 11 specialists, `/ms-review`, `/ms-synthesize`, and `/ms-evolve`) may **optionally** write `<manuscript_dir>/manuscript_reports/skill_feedback/<skill>.md` **ONLY when it hits genuine, concrete friction during execution** (skip if `allow_plugin_edits` is disabled via `report_tools.py config`, or when the run was smooth):
 
 - **Default is write nothing:** If the skill ran smoothly, create **zero** feedback files—never invent busywork suggestions.
 - **Parallel-safe, append-safe & `inventory`-safe:** Each skill owns its own filename inside `skill_feedback/`, avoiding parallel write collisions and staying invisible to `report_tools.py inventory` and `archive-round`. If `skill_feedback/<skill>.md` already exists from an earlier un-evolved round, **append** new dated entries rather than overwriting prior notes.

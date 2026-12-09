@@ -1,0 +1,62 @@
+---
+name: ms-open
+description: >-
+  Read-only unconstrained, first-principles open-ended manuscript review for
+  Markdown scientific papers. Steps back from rigid checklists like a sharp
+  senior colleague reading the draft over coffee to surface the 3–7 highest-
+  leverage ideas that transform the paper's impact—hidden headlines, unstated
+  assumptions, elephants in the room, conceptual reframings, or non-obvious
+  connections. Writes manuscript_reports/11_open_review.md after lightweight
+  grounding self-review. Never edits manuscript or code files.
+---
+
+# `/ms-open` — Unconstrained First-Principles Open-Ended Review
+
+Read the manuscript with **fresh, unprimed eyes**—like a sharp senior colleague reading a draft over coffee and asking *"how do we turn this from a solid paper into an unforgettable one?"* Deliberately avoids narrow rubrics so it catches forest-for-the-trees opportunities, unstated assumptions, buried headlines, and cross-disciplinary leaps that checklist-driven specialists miss. **Strictly read-only on manuscript and code files.**
+
+Read [report_contract.md](../../shared/references/report_contract.md) before starting.
+
+## Guardrails
+
+1. **Read-Only on Manuscript & Codebase:** Write ONLY `<manuscript_dir>/manuscript_reports/11_open_review.md` (plus optional `skill_feedback/ms-open.md` per `report_contract.md` §5). Never edit manuscript files, Supplements, or code.
+2. **Anti-Checklist / Anti-Filler Discipline:** Do **NOT** repeat routine copyediting, formatting, typo/spelling checks, or generic boilerplate (*"tighten the Abstract, clarify figure labels, discuss limitations"*) unless tied directly to a major leap in scientific impact.
+3. **Selectivity Over Volume (3–7 Ideas Max):** Emit at most **3–7** genuinely high-leverage recommendations. If the paper only has 3 big opportunities, stop at 3—never pad to fill a quota.
+4. **Epistemic Independence (Wave 1 Blind):** When invoked inside `/ms-review` Wave 1, do **NOT** read sibling specialist reports in `manuscript_reports/`. Preserve an uncontaminated first-principles read.
+
+---
+
+## Procedure
+
+### Step 1 — Unprimed Read of the Manuscript
+1. Locate and read `draft.md` (or `*.template.md`) and skim `SUPPLEMENTARY*.md` (plus `README.md` or high-level project context if helpful for understanding what data/results exist). Generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
+2. Read the draft end-to-end as a curious, skeptical scientist—not as a copyeditor—noting where your intuition perks up, where a deeper insight seems buried, or where an implicit assumption goes unchallenged.
+
+### Step 2 — High-Altitude Open Provocations (Not a Mandatory Checklist)
+Use these open lenses purely as starting sparks—follow whatever genuinely matters most for *this* manuscript:
+- **Is the strongest paper actually the one being told?** Is the true breakthrough buried in a later section or Supplement, or are two different papers squeezed into one?
+- **What is the elephant in the room?** What fundamental biological, conceptual, or methodological question would a sharp colleague ask first that no standard checklist covers?
+- **Are core framing or archetype choices mismatched?** (e.g., pitching an incremental accuracy method when the real contribution is a biological principle, scaling law, or failure-mode discovery—or vice versa.)
+- **What unstated assumption could be inverted, stress-tested, or turned into a sharper claim?**
+- **What unexpected synthesis, cross-field connection, or crisp unifying mental model would make a reader outside the narrow subfield remember this paper a year from now?**
+
+### Step 3 — Emit Concise Open-Ended Report & Cards (`[OPEN-01]` … `[OPEN-07]`)
+1. Write a candid **First-Principles Executive Impression** (1–2 short paragraphs: what makes this work genuinely compelling right now, what holds it back from maximum impact, and the single biggest lever available).
+2. Emit **3–7** structured Recommendation Cards (`[OPEN-01]`, `[OPEN-02]`, ...) per [report_contract.md](../../shared/references/report_contract.md) using flexible categories:
+   - `big_picture_reframe` — Major story-level or positioning shift that unlocks much higher impact.
+   - `hidden_gem` — Under-emphasized finding, signal, or insight already in the work that deserves center stage.
+   - `elephant_in_room` — Fundamental conceptual/biological question or unstated assumption left unaddressed.
+   - `conceptual_leap` — Non-obvious unifying principle, cross-field bridge, or thought experiment that elevates significance.
+   - `strategic_elevation` — High-leverage scientific, experimental, or presentation leap outside narrow checklists.
+   - `adjacent_insight` *(optional, 0–3 cap per `report_contract.md` §2C)* — Specific cross-cutting link to another workflow dimension.
+3. Keep each card concrete and grounded: cite exact manuscript sections/lines in **Evidence & Rationale**, and state a clear, actionable direction in **Action** (including a falsification criterion if proposing a conceptual/empirical test).
+
+### Step 4 — Lightweight Grounding Self-Review (Preserve Ambition)
+Invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, Role `Open-Review Grounding Verifier`) with the draft report and manuscript paths to verify every `[OPEN-*]` card on three narrow checks only:
+1. **Factual Grounding:** Confirm every quoted claim, number, or section reference matches the manuscript accurately (fix or drop hallucinated details).
+2. **Already-Addressed Check:** Flag any suggestion the draft or Supplement already accomplishes (reframe as a visibility/prominence issue or drop if genuinely redundant).
+3. **Preserve Creative Ambition:** Do **NOT** kill or water down bold, high-leverage ideas merely because they are ambitious or require rethinking the draft—only trim generic checklist filler.
+
+Apply verifier edits, append `## Self-Review Audit Log`, write `<manuscript_dir>/manuscript_reports/11_open_review.md`, and validate:
+```bash
+python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<manuscript_dir>/manuscript_reports/11_open_review.md"
+```

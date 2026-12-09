@@ -32,10 +32,16 @@ Read [report_contract.md](../../shared/references/report_contract.md) §5 before
 
 ## Procedure
 
-### Step 1 — Collect Friction Notes & Inspect Plugin Git State
-1. Scan `<manuscript_dir>/manuscript_reports/skill_feedback/*.md` (and any direct feedback from the user prompt).
+### Step 1 — Write-Lock Check, Collect Friction Notes & Inspect Plugin Git State
+1. **Enforce Plugin Write Lock FIRST:**
+```bash
+python3 "<plugin_dir>/shared/scripts/report_tools.py" config check \
+  --action plugin [--reports-dir "<manuscript_dir>/manuscript_reports"]
+```
+   - If this exits non-zero (`LOCKED`), **STOP IMMEDIATELY**—do not propose or apply edits to `<plugin_dir>`; show the lock output and re-enable command to the user.
+2. Scan `<manuscript_dir>/manuscript_reports/skill_feedback/*.md` (and any direct feedback from the user prompt).
    - If zero feedback files exist and the user gave no direct improvement request, report *"No skill friction notes recorded in this round—plugin needs no changes"* and stop cleanly.
-2. Check `<plugin_dir>` git state (`git -C "<plugin_dir>" status --short`). If `<plugin_dir>` has unrelated uncommitted edits, flag them to the user before proceeding.
+3. Check `<plugin_dir>` git state (`git -C "<plugin_dir>" status --short`). If `<plugin_dir>` has unrelated uncommitted edits, flag them to the user before proceeding.
 
 ### Step 2 — Generalizability Triage & Minimal Proposal
 Read only the specific plugin files implicated by the friction notes (`skills/*/SKILL.md`, `shared/references/*.md`, `shared/scripts/*.py`). Filter every suggestion through the 3 hard gates:

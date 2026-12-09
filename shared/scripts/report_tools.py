@@ -21,6 +21,7 @@ if _SCRIPT_DIR not in sys.path:
 from ms_manuscript import cmd_audit_diff, cmd_preflight, cmd_renumber  # noqa: E402
 from ms_reports import (  # noqa: E402
     cmd_archive_round,
+    cmd_config,
     cmd_hash,
     cmd_inventory,
     cmd_restore,
@@ -113,6 +114,33 @@ def build_parser() -> argparse.ArgumentParser:
     p_arc.add_argument("--keep-file", action="append", default=[], help="Filename(s) to keep active (e.g., DEFERRED_BACKLOG.md).")
     p_arc.add_argument("--json", action="store_true")
     p_arc.set_defaults(func=cmd_archive_round)
+
+    p_cfg = sub.add_parser("config", help="View, check, or toggle manuscript/plugin write locks (read-only mode).")
+    cfg_sub = p_cfg.add_subparsers(dest="config_cmd", required=True)
+
+    p_cfg_show = cfg_sub.add_parser("show", help="Show effective manuscript/plugin write-lock settings.")
+    p_cfg_show.add_argument("--reports-dir", help="Optional manuscript_reports dir for local overrides.")
+    p_cfg_show.add_argument("--global-config", help="Optional override path for global studio_config.json.")
+    p_cfg_show.add_argument("--json", action="store_true")
+    p_cfg_show.set_defaults(func=cmd_config)
+
+    p_cfg_chk = cfg_sub.add_parser("check", help="Exit 0 if edits are allowed, 1 if locked.")
+    p_cfg_chk.add_argument("--action", choices=["manuscript", "plugin"], required=True)
+    p_cfg_chk.add_argument("--reports-dir", help="Optional manuscript_reports dir for local overrides.")
+    p_cfg_chk.add_argument("--global-config", help="Optional override path for global studio_config.json.")
+    p_cfg_chk.add_argument("--json", action="store_true")
+    p_cfg_chk.set_defaults(func=cmd_config)
+
+    p_cfg_set = cfg_sub.add_parser("set", help="Enable or disable manuscript and/or plugin edits.")
+    p_cfg_set.add_argument("--scope", choices=["global", "local"], default="global")
+    p_cfg_set.add_argument("--reports-dir", help="Required for --scope local.")
+    p_cfg_set.add_argument("--global-config", help="Optional override path for global studio_config.json.")
+    p_cfg_set.add_argument("--allow-manuscript-edits", help="true|false")
+    p_cfg_set.add_argument("--allow-plugin-edits", help="true|false")
+    p_cfg_set.add_argument("--read-only", action="store_true", help="Disable both manuscript and plugin edits.")
+    p_cfg_set.add_argument("--allow-all", action="store_true", help="Enable both manuscript and plugin edits.")
+    p_cfg_set.add_argument("--json", action="store_true")
+    p_cfg_set.set_defaults(func=cmd_config)
 
     return p
 

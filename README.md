@@ -8,10 +8,9 @@
 
 `manuscript-studio` replaces heavy, monolithic manuscript orchestrators with a simple **Report-Blackboard + Single-Synthesizer** architecture:
 
-- **10 focused, read-only specialist skills** (with explicit `/ms-figures render` as the sole end-of-pipeline rendering exception) that each inspect one clear dimension of your manuscript/codebase, verify their own findings through an independent self-review subagent, and write one structured Markdown report into `<manuscript_dir>/manuscript_reports/`. Because every skill writes its own file and never touches your manuscript during review, you can invoke any individual skill directly or run them concurrently in **2 parallel waves via `/ms-review`** before triaging recommendations.
-- **1 opt-in 2-wave parallel review orchestrator (`/ms-review`)** that runs blind ground-truth audits in Wave 1 (`01`, `04`, `06`, `08`, `09`, `10`) in parallel, then runs Wave-1-informed strategy, pruning, expansion, and figure-design skills in Wave 2 (`02`, `03`, `05`, `07`) in parallel, and presents a single `report_tools.py inventory --strict` triage dashboard.
-- **1 single executing skill (`/ms-synthesize`)** that ingests whatever reports are present, resolves inter-report conflicts, runs approved experiments under adversarial rigor gates, archives cut results to `SHELVED_RESULTS.md`, embeds structured figure text placeholders, edits prose using **lossless statistical density (`scidedense`) + `/sciwrite` + `/humanizer`**, and verifies its own diff (falling back to a pure density-aware `/sciwrite` + `/humanizer` polish pass when zero reports exist).
-- **1 opt-in self-improvement skill (`/ms-evolve`)** that optionally runs after `/ms-review` or `/ms-synthesize` to triage friction-only notes in `manuscript_reports/skill_feedback/*.md`, filter out paper-specific overfitting, and apply user-approved, unit-tested improvements to `manuscript-studio` itself.
+- **11 focused, read-only specialist skills** (10 domain/analytical lenses plus `/ms-open` for unconstrained first-principles critique, with explicit `/ms-figures render` as the sole end-of-pipeline rendering exception) that each inspect one clear dimension of your manuscript/codebase, verify their own findings through an independent self-review subagent, and write one structured Markdown report into `<manuscript_dir>/manuscript_reports/`. Because every skill writes its own file and never touches your manuscript during review, you can invoke any individual skill directly or run them concurrently in **2 parallel waves via `/ms-review`** before triaging recommendations.
+- **1 opt-in 2-wave parallel review orchestrator (`/ms-review`)** that runs blind ground-truth and open-ended audits in Wave 1 (`01`, `04`, `06`, `08`, `09`, `10`, `11`) in parallel, then runs Wave-1-informed strategy, pruning, expansion, and figure-design skills in Wave 2 (`02`, `03`, `05`, `07`) in parallel, and presents a single `report_tools.py inventory --strict` triage dashboard.
+- **1 single executing skill (`/ms-synthesize`)** and **1 opt-in plugin-evolution skill (`/ms-evolve`)** — both independently disableable globally or per-manuscript via `report_tools.py config set` (strict read-only review mode).
 - **100% opt-in (zero always-on rules):** Skills load on demand only, adding zero token overhead to unrelated conversations.
 
 ---
@@ -28,6 +27,7 @@
 | **`/ms-consistency`** | Wave 1 (blind) | `08_consistency_audit.md` | Cross-document audit of numbers, units, claim calibration, broken cross-refs, sequential numbering order, pending figure placeholders, Banana-Rule terminology, citations, `{{placeholder}}` tokens, spelling, venue caps, and reporting checklists. |
 | **`/ms-peer-review`** | Wave 1 (blind) | `09_peer_review.md` | Simulates a target-journal Handling Editor + 3 distinct referees (Domain, Statistical Skeptic, Broad Audience) to surface desk-reject risks, Major Revision blockers, and R1 reserve matches (also supports external rebuttal planning). |
 | **`/ms-tool`** | Wave 1 (blind) | `10_tool_audit.md` | Audits the computational tool, package, CLI, pipeline, or model repository released alongside the manuscript for bugs, default-parameter drift, Methods/Code Availability alignment, hardcoded paths, installability, minimal tutorials, and test coverage. |
+| **`/ms-open`** | Wave 1 (blind) | `11_open_review.md` | Unconstrained first-principles "senior colleague over coffee" read surfacing the 3–7 highest-leverage ideas checklists miss (hidden headlines, elephants in the room, unstated assumptions, conceptual reframings). |
 | **`/ms-structure`** | Wave 2 (informed) | `02_structure_cohesion.md` | Audits titles, headings, figure titles, Abstract, Intro, Results, Discussion, Legends, Methods, and Supplements against best-practice guidelines; proposes targeted moves or bold re-architectures (reads Wave 1 reports if present). |
 | **`/ms-prune`** | Wave 2 (informed) | `03_prune_cut.md` | Recommends cuts for length limits, general prose bloat, off-story tangents, density overload, R1 reviewer reserve, or questionable/unreliable analyses (`SHELVED_RESULTS.md`), plus confirmed orphaned references under a strict no-cherry-picking guardrail (reads Wave 1 reports if present). |
 | **`/ms-expand`** | Wave 2 (informed) | `05_analysis_expand.md` | Evaluates existing analyses, Wave 1 gaps/blockers, and workspace data to propose high-leverage new analyses, external validations, mechanistic ablations, or baselines ranked by Impact × Feasibility. |
@@ -77,6 +77,20 @@ Pure Python 3.10+ standard library (zero external dependencies), split into a th
 - `preflight` / `audit-diff` — Read-only verification separating blocking **`HARD_INVARIANTS`** (broken cross-refs incl. plural/range/Science/PLOS/Extended Data & placeholder panels, missing references, code/math-safe `{{placeholder}}` lock, escaped-pipe/backtick GFM tables, active hard word/legend caps, locked `--spelling uk|us`, prose leaks) from advisory warnings (**sequential first-appearance order checks** with suggested remaps for figures, tables, Supplementary Notes, and citations; orphaned refs; `--spelling auto` mix notices), informational **`PLACEHOLDER_STATUS`**, and human-only **`STYLE_DIAGNOSTICS`**—plus numeric & template conservation across `draft.md`, new `--supp` files, and `SHELVED_RESULTS.md` (or legacy `CUT_FINDINGS.md`).
 - `renumber --citations` — Transactional, bijection-verified sequential renumbering of numbered citations and bibliography entries (plus `--dry-run` preview and shared-bib Supplement syncing while skipping independent-bib Supplements). Figures, tables, and Supplementary Notes are verified read-only by `preflight` rather than regex-rewritten in place.
 - `archive-round` — Collision-safe archiving of completed round reports into `manuscript_reports/history/round_<timestamp>/` (with `--keep-file` support for `DEFERRED_BACKLOG.md`).
+- `config show|check|set` — Global (`<plugin_dir>/studio_config.json`, gitignored) and per-manuscript (`manuscript_reports/studio_config.json`) write-lock controls to disable manuscript edits (`--allow-manuscript-edits false`, blocking `/ms-synthesize` and `/ms-figures render`), disable plugin edits (`--allow-plugin-edits false`, blocking `/ms-evolve`), or lock both (`--read-only` / `--allow-all`).
+
+### Read-Only Mode (Disable Manuscript and/or Plugin Edits)
+```bash
+# Disable BOTH manuscript edits (/ms-synthesize, /ms-figures render) and plugin edits (/ms-evolve) globally:
+python3 ~/.gemini/config/plugins/manuscript-studio/shared/scripts/report_tools.py config set --read-only
+
+# Or lock only one manuscript (local override; fail-closed if either global or local is false):
+python3 ~/.gemini/config/plugins/manuscript-studio/shared/scripts/report_tools.py config set \
+  --scope local --reports-dir docs/manuscript_reports --allow-manuscript-edits false
+
+# Re-enable all edits later:
+python3 ~/.gemini/config/plugins/manuscript-studio/shared/scripts/report_tools.py config set --allow-all
+```
 
 ---
 

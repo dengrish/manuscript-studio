@@ -32,7 +32,7 @@ Read [report_contract.md](../../shared/references/report_contract.md), [section_
 
 ### Step 1 — Inventory Manuscript Figures, Placeholders, Scripts & Data
 1. Read `draft.md`, `SUPPLEMENTARY*.md`, `FIGURE_SPEC.md` (if present), and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
-2. **Optional Wave-1 Context (Standalone-Safe):** If Wave-1 reports already exist in `<manuscript_dir>/manuscript_reports/` (`01_lit_novelty.md`, `04_analysis_audit.md`, `06_archive_rescue.md`, `08_consistency_audit.md`, `09_peer_review.md`, `10_tool_audit.md`), read them as factual context so you avoid designing figure placeholders around buggy/fragile analyses (`04`), account for numeric/legend-cap/placeholder-panel defects (`08`), address blind-referee figure-clarity complaints (`09`), and cover tool-workflow/benchmark visuals (`10`). If none exist, proceed normally on the manuscript alone. Verify all manuscript captions, data paths, and PNGs directly, link exact Wave-1 IDs in `Depends On` / `Potential Conflicts` where relevant, and never treat unexecuted Wave-1 proposals as settled facts.
+2. **Optional Wave-1 Context (Standalone-Safe):** If Wave-1 reports already exist in `<manuscript_dir>/manuscript_reports/` (`01_lit_novelty.md`, `04_analysis_audit.md`, `06_archive_rescue.md`, `08_consistency_audit.md`, `09_peer_review.md`, `10_tool_audit.md`, `11_open_review.md`), read them as factual context so you avoid designing figure placeholders around buggy/fragile analyses (`04`), account for numeric/legend-cap/placeholder-panel defects (`08`), address blind-referee figure-clarity complaints (`09`), cover tool-workflow/benchmark visuals (`10`), and consider big-picture visual reframings (`11`). If none exist, proceed normally on the manuscript alone. Verify all manuscript captions, data paths, and PNGs directly, link exact Wave-1 IDs in `Depends On` / `Potential Conflicts` where relevant, and never treat unexecuted Wave-1 proposals as settled facts.
 3. Inventory every display item:
    - Existing rendered figures (`figures/*.png`, `*.pdf`, `*.svg`, inline `![Fig. N](...)`);
    - Existing `<!-- FIGURE-PLACEHOLDER: Fig. N -->` blocks;
@@ -70,6 +70,8 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<manuscript_dir>
 ## Mode 2: Explicit Final Render Procedure (`/ms-figures render`)
 
 Run **ONLY** when the user explicitly requests rendering (e.g., `/ms-figures render Fig. 2` or `/ms-synthesize --render-figures`) after manuscript text and analyses are finalized:
+
+0. **Enforce Manuscript Write Lock FIRST:** Run `python3 "<plugin_dir>/shared/scripts/report_tools.py" config check --action manuscript --reports-dir "<manuscript_dir>/manuscript_reports"`. If exit code != 0 (`LOCKED`), **STOP IMMEDIATELY**—do not render figures or modify manuscript files; report that manuscript edits/rendering are disabled.
 
 1. **Data vs. Schematic Split:**
    - **Quantitative Data Plots:** Render strictly via reproducible code (Matplotlib / Seaborn / R, using `layout="constrained"`, Okabe–Ito / Viridis colorblind-safe palettes, `>=5.5 pt` print typography, `PDF`/`SVG` vector + `300+ DPI PNG`). Never generate quantitative charts with AI image generators.
