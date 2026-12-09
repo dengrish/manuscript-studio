@@ -14,10 +14,12 @@ from pathlib import Path
 from typing import Any
 
 from ms_core import (
+    CAPTION_SEP,
     CAPTION_START_RE,
     MdLine,
     PANEL_CONT_RE,
     REF_HEADING_RE,
+    check_unclosed_blocks,
     collect_link_ref_labels,
     emit,
     expand_panel_letters,
@@ -186,16 +188,19 @@ CITE_DISPLAY_PATTERNS: list[tuple[str, str]] = [
     (rf"\b{_SUPP_PFX} Fig(?:ure)?\.?\s+({_SUPP_FIG_ATOM})", "supp_fig"),
     (rf"\bFig(?:ure)?s\.?\s+{_plural_list(_fig_nonrange('[sS]'), _fig_range('[sS]'), _SUPP_FIG_ATOM)}", "supp_fig"),
     (rf"\bFig(?:ure)?\.?\s+({_REQ_S_FIG_ATOM})", "supp_fig"),
+    (r"\b(S\d+(?:\s*[–-]\s*S?\d+|(?:\s*,\s*S?\d+)*(?:\s*,\s*and\s+|\s+and\s+|\s*&\s*)S?\d+))\s+Figs\.?\b", "supp_fig"),
     (r"\bS(\d+)\s+Fig\b", "supp_fig"),
     (rf"\b{_SUPP_PFX} Tables\s+{_plural_list(_num_nonrange('[sS]?'), _num_range('[sS]?'), _SUPP_NUM_ATOM)}", "supp_table"),
     (rf"\b{_SUPP_PFX} Table\s+({_SUPP_NUM_ATOM})", "supp_table"),
     (rf"\bTables\s+{_plural_list(_num_nonrange('[sS]'), _num_range('[sS]'), _SUPP_NUM_ATOM)}", "supp_table"),
     (rf"\bTable\s+({_REQ_S_NUM_ATOM})", "supp_table"),
+    (r"\b(S\d+(?:\s*[–-]\s*S?\d+|(?:\s*,\s*S?\d+)*(?:\s*,\s*and\s+|\s+and\s+|\s*&\s*)S?\d+))\s+Tables\b", "supp_table"),
     (r"\bS(\d+)\s+Table\b", "supp_table"),
     (rf"\b{_SUPP_PFX} Notes\s+{_plural_list(_num_nonrange('[sS]?'), _num_range('[sS]?'), _SUPP_NUM_ATOM)}", "supp_note"),
     (rf"\b{_SUPP_PFX} Note\s+({_SUPP_NUM_ATOM})", "supp_note"),
     (rf"\bNotes\s+{_plural_list(_num_nonrange('[sS]'), _num_range('[sS]'), _SUPP_NUM_ATOM)}", "supp_note"),
     (rf"\bNote\s+({_REQ_S_NUM_ATOM})", "supp_note"),
+    (r"\b(S\d+(?:\s*[–-]\s*S?\d+|(?:\s*,\s*S?\d+)*(?:\s*,\s*and\s+|\s+and\s+|\s*&\s*)S?\d+))\s+Texts\b", "supp_note"),
     (r"\bS(\d+)\s+Text\b", "supp_note"),
     (rf"\bFig(?:ure)?s\.?\s+{_plural_list(_fig_nonrange(''), _fig_range(''), _MAIN_FIG_ATOM)}", "fig"),
     (rf"\bFig(?:ure)?\.?\s+({_MAIN_FIG_ATOM})", "fig"),
@@ -361,33 +366,33 @@ def _classify_section(heading: str) -> str:
     if re.match(
         r"^(?:reporting summary|acknowledge?ments?|author contributions?|competing interests?|"
         r"data availability|code availability|data and code availability|ethics(?: statement)?|"
-        r"funding|inclusion and ethics|peer review information|additional information)(?:\s*[:—-].*)?$",
+        r"funding|inclusion and ethics|peer review information|additional information)(?:\s*[:—–-].*)?$",
         h_clean,
     ):
         return "backmatter"
     if re.match(
-        r"^(?:author summary|one-sentence summary|significance statement|highlights|etoc(?:\s+blurb)?)(?:\s*[:—-].*)?$",
+        r"^(?:author summary|one-sentence summary|significance statement|highlights|etoc(?:\s+blurb)?)(?:\s*[:—–-].*)?$",
         h_clean,
     ):
         return "companion_summary"
-    if re.match(r"^(?:abstract|summary|structured abstract)(?:\s*[:—-].*)?$", h_clean):
+    if re.match(r"^(?:abstract|summary|structured abstract)(?:\s*[:—–-].*)?$", h_clean):
         return "abstract"
-    if re.match(r"^(?:introduction|background)(?:\s*[:—-].*)?$", h_clean):
+    if re.match(r"^(?:introduction|background)(?:\s*[:—–-].*)?$", h_clean):
         return "intro"
-    if re.match(r"^(?:main|results?\s+and\s+discussion|results?)(?:\s*[:—-].*)?$", h_clean):
+    if re.match(r"^(?:main|results?\s+and\s+discussion|results?)(?:\s*[:—–-].*)?$", h_clean):
         return "results"
-    if re.match(r"^(?:discussion|conclusions?|limitations of the study)(?:\s*[:—-].*)?$", h_clean):
+    if re.match(r"^(?:discussion|conclusions?|limitations of the study)(?:\s*[:—–-].*)?$", h_clean):
         return "discussion"
-    if re.match(r"^(?:online\s+|star\s+|materials\s+and\s+|experimental\s+)?methods(?:\s*[:—-].*)?$", h_clean):
+    if re.match(r"^(?:online\s+|star\s+|materials\s+and\s+|experimental\s+)?methods(?:\s*[:—–-].*)?$", h_clean):
         return "methods"
     if re.match(
-        r"^(?:(?:main|extended data|supplementary|supplemental|supporting)\s+)?(?:figure\s+)?legends?(?:\s*[:—-].*)?$|"
-        r"^(?:extended data(?:\s+(?:figures?|tables?))?|(?:supplementary|supplemental|supporting)\s+(?:information|materials?|figures?|tables?|notes?|data)|(?:main\s+)?(?:figures?|tables?))(?:\s*[:—-].*)?$",
+        r"^(?:(?:main|extended data|supplementary|supplemental|supporting)\s+)?(?:figure\s+)?legends?(?:\s*[:—–-].*)?$|"
+        r"^(?:extended data(?:\s+(?:figures?|tables?))?|(?:supplementary|supplemental|supporting)\s+(?:information|materials?|figures?|tables?|notes?|data)|(?:main\s+)?(?:figures?|tables?))(?:\s*[:—–-].*)?$",
         h_clean,
     ):
         return "legends"
     if re.match(
-        r"^(?:(?:supplementary|supplemental|supporting|extended data|online\s+methods|methods)\s+)?(?:references(?:\s+and\s+notes)?|bibliography)(?:\s*[:—-].*)?$",
+        r"^(?:(?:(?:supplementary|supplemental|supporting)(?:\s+(?:information|materials?))?|extended data|(?:online|star)\s+methods|methods)\s+)?(?:references(?:\s+and\s+notes)?|bibliography)(?:\s*[:—–-].*)?$",
         h_clean,
     ):
         return "references"
@@ -442,8 +447,8 @@ def _extract_legends(
             i += 1
             continue
         s = ln.clean_text.strip()
-        m_main = re.match(r"^\*\*(Fig\.?\s*\d+|Figure\s*\d+)(?:\*\*)?\s*(?:\||\.|:|—|–|-\s+(?!\d))", s, re.IGNORECASE)
-        m_ed = re.match(r"^\*\*(Extended Data Fig(?:ure)?\.?\s*\d+)(?:\*\*)?\s*(?:\||\.|:|—|–|-\s+(?!\d))", s, re.IGNORECASE)
+        m_main = re.match(rf"^\*\*(Fig\.?\s*\d+|Figure\s*\d+){CAPTION_SEP}", s, re.IGNORECASE)
+        m_ed = re.match(rf"^\*\*(Extended Data Fig(?:ure)?\.?\s*\d+){CAPTION_SEP}", s, re.IGNORECASE)
         if m_main or m_ed:
             is_ed = bool(m_ed)
             label = (m_ed or m_main).group(1)  # type: ignore[union-attr]
@@ -986,30 +991,24 @@ def run_preflight_analysis(
             stxt = read_text_utf8(sp)
             sc, unc, unc_m = scan_markdown(stxt)
             supp_items.append((sp.name, stxt, sc, unc, unc_m))
-    refs_scan = scan_markdown(read_text_utf8(refs_path))[0] if (refs_path and refs_path.is_file()) else None
+    refs_scan: list[MdLine] | None = None
+    refs_unc_f = False
+    refs_unc_m = False
+    if refs_path and refs_path.is_file():
+        refs_scan, refs_unc_f, refs_unc_m = scan_markdown(read_text_utf8(refs_path))
 
     blockers: list[str] = []
     warnings: list[str] = []
     order_issues: list[dict[str, Any]] = []
 
     # 1. Code fences, unclosed display math, unclosed HTML comments & GFM tables
-    if unclosed_draft:
-        blockers.append(f"{draft_path.name}: Unclosed Markdown code fence.")
-    if unclosed_draft_math:
-        blockers.append(f"{draft_path.name}: Unclosed '$$' display math block.")
-    if draft_scan and draft_scan[-1].ends_in_comment:
-        blockers.append(f"{draft_path.name}: Unclosed HTML comment ('<!--').")
+    blockers.extend(check_unclosed_blocks(draft_scan, unclosed_draft, unclosed_draft_math, draft_path.name))
     blockers.extend(f"{draft_path.name}: {iss}" for iss in _check_gfm_tables(draft_scan))
     for sname, _, sscan, sunc, sunc_m in supp_items:
-        if sunc:
-            blockers.append(f"{sname}: Unclosed Markdown code fence.")
-        if sunc_m:
-            blockers.append(f"{sname}: Unclosed '$$' display math block.")
-        if sscan and sscan[-1].ends_in_comment:
-            blockers.append(f"{sname}: Unclosed HTML comment ('<!--').")
+        blockers.extend(check_unclosed_blocks(sscan, sunc, sunc_m, sname))
         blockers.extend(f"{sname}: {iss}" for iss in _check_gfm_tables(sscan))
-    if refs_path and refs_scan is not None and refs_scan and refs_scan[-1].ends_in_comment:
-        blockers.append(f"{refs_path.name}: Unclosed HTML comment ('<!--').")
+    if refs_path and refs_scan is not None:
+        blockers.extend(check_unclosed_blocks(refs_scan, refs_unc_f, refs_unc_m, refs_path.name))
 
     # 2. Figure placeholders
     draft_phs, draft_ph_lines, draft_leg_lines = extract_figure_placeholders(draft_scan, draft_path.name)
@@ -1201,6 +1200,10 @@ def run_preflight_analysis(
                     f"{sn}: Citation first-appearance order is {si_order} (expected {list(range(1, len(si_order) + 1))}); "
                     f"run 'report_tools.py renumber --draft \"{sn}\" --citations' to align."
                 )
+        elif si_cited and not si_defined:
+            warnings.append(
+                f"{sn}: Numbered citations found in {sn} prose but no References entries were parsed under its References heading."
+            )
 
     # 7. Section word counts & active hard caps
     sections = _split_sections(draft_scan)
@@ -1701,63 +1704,72 @@ def _parse_ref_entries(refs_text: str) -> tuple[str, dict[int, tuple[str, str]],
         re.IGNORECASE,
     )
     all_lines = refs_text.splitlines()
-    scanned_refs, _, _ = scan_markdown(refs_text)
+    scanned_refs, r_unc_f, r_unc_m = scan_markdown(refs_text)
+    errors.extend(check_unclosed_blocks(scanned_refs, r_unc_f, r_unc_m, "References"))
     seen_first_entry = False
     last_entry_idx = -1
     for i, l in enumerate(all_lines):
         if i < len(scanned_refs) and scanned_refs[i].in_comment:
             continue
-        if seen_first_entry and hr_re.match(l):
+        clean_i = scanned_refs[i].clean_text if i < len(scanned_refs) else l
+        if seen_first_entry and hr_re.match(clean_i):
             break
-        if ref_entry_re.match(l):
+        if ref_entry_re.match(clean_i):
             seen_first_entry = True
             last_entry_idx = i
 
     for idx, ln in enumerate(all_lines):
-        has_cmt_here = idx < len(scanned_refs) and (
-            scanned_refs[idx].in_comment or scanned_refs[idx].clean_text != scanned_refs[idx].text
-        )
-        if re.match(r"^\s*\[[^\]]+\]:\s+\S", ln):
-            link_defs.append(ln)
-            continue
+        clean_ln = scanned_refs[idx].clean_text if idx < len(scanned_refs) else ln
+        is_full_cmt = idx < len(scanned_refs) and scanned_refs[idx].in_comment
+        has_cmt_here = is_full_cmt or (clean_ln != ln)
         if in_trailing:
             trailing_lines.append(ln)
             continue
-        if cur_id is not None and has_cmt_here:
+        if (
+            cur_id is not None
+            and saw_blank_after_entry
+            and ln.strip()
+            and not ln.startswith((" ", "\t"))
+            and idx > last_entry_idx
+            and not ref_cont_id_re.match(clean_ln.strip())
+        ):
+            if not has_cmt_here and re.match(r"^\s*\[[^\]]+\]:\s+\S", ln):
+                link_defs.append(ln)
+                continue
+            in_trailing = True
+            trailing_lines.append(ln)
+            continue
+        if not has_cmt_here and re.match(r"^\s*\[[^\]]+\]:\s+\S", ln):
+            link_defs.append(ln)
+            continue
+        if cur_id is not None and not is_full_cmt and hr_re.match(clean_ln):
+            in_trailing = True
+            trailing_lines.append(ln)
+            continue
+        m_raw = ref_entry_re.match(ln)
+        m_clean = ref_entry_re.match(clean_ln) if not is_full_cmt else None
+        if has_cmt_here and (cur_id is not None or m_raw is not None or m_clean is not None):
             errors.append(
                 f"HTML comment found inside References entries (line {idx + 1} of References block); "
                 "remove or uncomment it before running renumber --citations."
             )
             continue
-        if cur_id is not None and re.match(r"^#{1,6}\s+", ln):
+        if cur_id is not None and re.match(r"^#{1,6}\s+", clean_ln):
             errors.append(f"Subheading '{ln.strip()}' found inside References block; renumber subsections separately.")
             continue
-        if cur_id is not None and hr_re.match(ln):
-            in_trailing = True
-            trailing_lines.append(ln)
-            continue
-        m = ref_entry_re.match(ln)
-        if m:
-            num = int(m.group(2) or m.group(3) or m.group(4))
+        if m_raw:
+            num = int(m_raw.group(2) or m_raw.group(3) or m_raw.group(4))
             if num in entries:
                 errors.append(f"Duplicate reference number '{num}' in bibliography.")
                 continue
-            style = "bracket" if m.group(2) else ("bold_dot" if m.group(3) else "dot")
-            entries[num] = (style, [m.group(5)])
+            style = "bracket" if m_raw.group(2) else ("bold_dot" if m_raw.group(3) else "dot")
+            entries[num] = (style, [m_raw.group(5)])
             cur_id = num
             saw_blank_after_entry = False
         elif cur_id is None:
             header_lines.append(ln)
         elif not ln.strip():
             saw_blank_after_entry = True
-        elif (
-            saw_blank_after_entry
-            and not ln.startswith((" ", "\t"))
-            and idx > last_entry_idx
-            and not ref_cont_id_re.match(ln.strip())
-        ):
-            in_trailing = True
-            trailing_lines.append(ln)
         else:
             entries[cur_id][1].append(ln)
             saw_blank_after_entry = False
@@ -1853,7 +1865,12 @@ def cmd_renumber(args: argparse.Namespace) -> int:
         file_crlf[refs_path] = b"\r\n" in refs_path.read_bytes()
     original_buffers = dict(buffers)
 
-    draft_scan, _, _ = scan_markdown(buffers[draft_path])
+    draft_scan, d_unc_f, d_unc_m = scan_markdown(buffers[draft_path])
+    unclosed_errs = check_unclosed_blocks(draft_scan, d_unc_f, d_unc_m, draft_path.name)
+    if unclosed_errs:
+        for ue in unclosed_errs:
+            print(f"ERROR: {ue} Aborting.", file=sys.stderr)
+        return 1
     draft_link_refs = collect_link_ref_labels(draft_scan)
     before_refs, inline_refs, after_refs = _split_inline_refs(draft_scan)
     _, d_ph_lines, d_leg_lines = extract_figure_placeholders(draft_scan, draft_path.name)
@@ -1868,13 +1885,19 @@ def cmd_renumber(args: argparse.Namespace) -> int:
             cited_order.append(n)
 
     if refs_path is not None:
+        r_scan, r_unc_f, r_unc_m = scan_markdown(buffers[refs_path])
+        r_unclosed = check_unclosed_blocks(r_scan, r_unc_f, r_unc_m, refs_path.name)
+        if r_unclosed:
+            for ue in r_unclosed:
+                print(f"ERROR: {ue} Aborting.", file=sys.stderr)
+            return 1
         refs_header, ref_entries, link_defs, trailing_lines, parse_errs = _parse_ref_entries(buffers[refs_path])
         refs_in_draft = False
     elif inline_refs:
         if any(ln.in_refs for ln in scan_markdown(after_refs)[0]):
             print(
                 f"ERROR: Multiple References sections found in {draft_path.name}; "
-                "split independent Appendix bibliography into a separate file before renumbering.",
+                "split independent Appendix or Methods References bibliography into a separate file before renumbering.",
                 file=sys.stderr,
             )
             return 1
@@ -1925,11 +1948,16 @@ def cmd_renumber(args: argparse.Namespace) -> int:
     skipped_indep_supps: list[str] = []
     updated_supps: list[str] = []
     for sp in supp_paths:
-        sscan, _, _ = scan_markdown(buffers[sp])
+        sscan, s_unc_f, s_unc_m = scan_markdown(buffers[sp])
         if any(ln.in_refs for ln in sscan):
             skipped_indep_supps.append(sp.name)
             buffers.pop(sp, None)
             continue
+        s_unclosed = check_unclosed_blocks(sscan, s_unc_f, s_unc_m, sp.name)
+        if s_unclosed:
+            for ue in s_unclosed:
+                print(f"ERROR: {ue} Aborting.", file=sys.stderr)
+            return 1
         _, sph, sleg = extract_figure_placeholders(sscan, sp.name)
         scited_raw, smal = _extract_numbered_citations(sscan, sph, sleg)
         if smal:

@@ -151,7 +151,7 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" renumber \
 2. **Deterministic Diff Audit (`report_tools.py audit-diff`) + Local Verifiers:**
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" audit-diff \
-  --before "<backup_dir>" --draft "<draft_path>" --shelved "<shelved_path>" \
+  --before "<backup_dir>" --draft "<draft_path>" [--shelved "<shelved_path>"] \
   [--supp "<supp_path>" ...] [--refs "<refs_path>"] [--numbers "<numbers_json>"] \
   [--max-main-words <N>] [--max-abstract-words <N>] [--max-legend-words <N>] \
   [--max-ed-legend-words <N>] [--spelling <auto|uk|us>] [--strict-no-numeric-change]

@@ -164,7 +164,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.home is not None and not args.home.strip():
         print("ERROR: --home cannot be empty.", file=sys.stderr)
         return 1
-    home = Path(args.home).resolve() if args.home is not None else Path.home()
+    try:
+        home = Path(args.home).resolve() if args.home is not None else Path.home()
+    except (OSError, RuntimeError) as exc:
+        print(f"ERROR: Invalid --home path '{args.home}': {exc}", file=sys.stderr)
+        return 1
     skills = _discover_skills()
     if not skills:
         print(f"ERROR: No skills found in {SKILLS_DIR}", file=sys.stderr)
@@ -182,6 +186,11 @@ def main(argv: list[str] | None = None) -> int:
         unhealthy = 0
         print(f"manuscript-studio link status ({len(skills)} skills from {PLUGIN_ROOT}):")
         for name, src, dst in plan:
+            p_err = _check_parent_chain(dst)
+            if p_err is not None:
+                unhealthy += 1
+                print(f"  [{name}] unhealthy ({p_err}): {dst}")
+                continue
             state, detail = _inspect_link(src, dst)
             if state != "ok":
                 unhealthy += 1

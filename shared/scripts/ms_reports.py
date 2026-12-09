@@ -204,6 +204,9 @@ def parse_report(path: Path) -> dict[str, Any]:
                 ).strip()
             continue
 
+        if ln.in_comment:
+            continue
+
         code_masked, _ = mask_spans(line, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)
 
         if in_placeholder and current_card is not None and current_field is not None:
@@ -730,7 +733,14 @@ def cmd_inventory(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 def cmd_snapshot(args: argparse.Namespace) -> int:
-    out_dir = Path(args.out).resolve()
+    raw_out = Path(args.out)
+    if raw_out.is_symlink() and not raw_out.exists():
+        print(f"ERROR: Snapshot --out is a broken symlink: {raw_out}", file=sys.stderr)
+        return 1
+    out_dir = raw_out.resolve()
+    if out_dir.exists() and not out_dir.is_dir():
+        print(f"ERROR: Snapshot --out path exists and is not a directory: {out_dir}", file=sys.stderr)
+        return 1
     if (out_dir / "manifest.json").is_file() and not args.overwrite:
         print(f"ERROR: Snapshot already exists at {out_dir}. Pass a fresh --out path or --overwrite.", file=sys.stderr)
         return 1
@@ -738,7 +748,11 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
     seen_paths: set[Path] = set()
     unique_paths: list[Path] = []
     for fstr in args.files:
-        src = Path(fstr).resolve()
+        raw_p = Path(fstr)
+        if raw_p.is_symlink() and not raw_p.exists():
+            print(f"ERROR: Snapshot --files path is a broken symlink: {raw_p}", file=sys.stderr)
+            return 1
+        src = raw_p.resolve()
         if src.is_dir():
             print(f"ERROR: Snapshot --files expects file paths, got directory: {src}", file=sys.stderr)
             return 1
@@ -1421,29 +1435,28 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
         # Merge latest report per filename across archived rounds (oldest->newest) and active reports
         # so staged Wave-1 + Wave-2 /ms-studio runs compare all specialist reports without double-counting.
         active_mds = sorted(p for p in rdir.glob("*.md") if p.is_file() and p.name not in skip_names)
-        by_name: dict[str, Path] = {}
-        archived_rounds_used: list[str] = []
+        by_name: dict[str, tuple[Path, str]] = {}
         if not active_only and (rdir / "history").is_dir():
             rounds = sorted(p for p in (rdir / "history").iterdir() if p.is_dir() and p.name.startswith("round_"))
             for cand_round in rounds:
                 cand_mds = sorted(p for p in cand_round.glob("*.md") if p.is_file() and p.name not in skip_names)
-                if cand_mds:
-                    archived_rounds_used.append(cand_round.name)
-                    for cp in cand_mds:
-                        by_name[cp.name] = cp
+                for cp in cand_mds:
+                    by_name[cp.name] = (cp, cand_round.name)
         for ap in active_mds:
-            by_name[ap.name] = ap
-        report_paths = [by_name[k] for k in sorted(by_name)]
+            by_name[ap.name] = (ap, "__active__")
+        report_paths = [by_name[k][0] for k in sorted(by_name)]
+        used_active = any(src_tag == "__active__" for _, src_tag in by_name.values())
+        used_archived_rounds = sorted({src_tag for _, src_tag in by_name.values() if src_tag != "__active__"})
         if not report_paths:
             source = "empty"
-        elif active_mds and archived_rounds_used:
+        elif used_active and used_archived_rounds:
             source = "active+archived"
-        elif active_mds:
+        elif used_active:
             source = "active"
-        elif len(archived_rounds_used) == 1:
-            source = f"archived:{archived_rounds_used[0]}"
+        elif len(used_archived_rounds) == 1:
+            source = f"archived:{used_archived_rounds[0]}"
         else:
-            source = f"archived:{len(archived_rounds_used)}_rounds"
+            source = f"archived:{len(used_archived_rounds)}_rounds"
 
         prio_counts = {"HIGH": 0, "MEDIUM": 0, "LOW": 0}
         active_cards = 0
@@ -1474,7 +1487,7 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
                     "title": c["title"],
                 }
                 if tkey not in generic_targets:
-                    target_hits[tkey][run_id].append(card_rec)
+                    target_hits[tkey][str(rdir)].append(card_rec)
                 if pr == "HIGH":
                     all_high_cards.append(card_rec)
 
@@ -1504,14 +1517,15 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
                 "high_count": high_cnt,
                 "runs": [
                     {
-                        "run_id": rid,
+                        "run_id": cards[0]["run_id"],
+                        "run_dir": rkey,
                         "agent": cards[0]["agent"],
                         "model": cards[0]["model"],
                         "ids": [c["id"] for c in cards],
                         "priorities": [c["priority"] for c in cards],
                         "titles": [c["title"] for c in cards],
                     }
-                    for rid, cards in sorted(by_run.items())
+                    for rkey, cards in sorted(by_run.items(), key=lambda kv: (kv[1][0]["run_id"], kv[0]))
                 ],
             })
     consensus_targets.sort(key=lambda x: (-x["run_count"], -x["high_count"], x["target_key"]))
@@ -1565,4 +1579,4 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
         for r in invalid_runs:
             lines.append(f"- `{r['run_id']}`: {', '.join(f'`{f}`' for f in r['invalid_reports'])}")
     emit(data, args.json, lines)
-    return 0
+    return 1 if (getattr(args, "strict", False) and invalid_runs) else 0

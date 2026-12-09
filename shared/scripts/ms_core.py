@@ -61,7 +61,9 @@ def heading_level(line: str) -> int:
 # ---------------------------------------------------------------------------
 
 REF_HEADING_RE = re.compile(
-    r"^(#{1,3})\s+(?:\d+[.)]\s+)?(?:(?:Supplementary|Supplemental|Supporting|Extended Data|Online\s+Methods|Methods)\s+)?(?:References(?:\s+and\s+Notes)?|Bibliography)(?:\s*[:—-].*)?$",
+    r"^(#{1,3})\s+(?:\d+[.)]\s+)?"
+    r"(?:(?:(?:Supplementary|Supplemental|Supporting)(?:\s+(?:Information|Materials?))?|Extended Data|(?:Online|STAR)\s+Methods|Methods)\s+)?"
+    r"(?:References(?:\s+and\s+Notes)?|Bibliography)(?:\s*[:—–-].*)?$",
     re.IGNORECASE,
 )
 PLACEHOLDER_OPEN_RE = re.compile(
@@ -69,8 +71,9 @@ PLACEHOLDER_OPEN_RE = re.compile(
     re.IGNORECASE,
 )
 PLACEHOLDER_CLOSE_RE = re.compile(r"<!--\s*/FIGURE-PLACEHOLDER\s*-->", re.IGNORECASE)
+CAPTION_SEP = r"(?:\*\*\s*(?:\||\.|:|—|[–-]\s+)|\s*(?:\||\.|:|—|[–-]\s+(?![sS]?\d+(?:(?-i:[a-z]))?\b)))"
 CAPTION_START_RE = re.compile(
-    r"^\*\*(?:(?:Extended Data\s+|(?:Supplementary|Supplemental|Supporting)\s+)?(?:Fig(?:ure)?\.?|Table)\s*S?\d+|S\d+\s+(?:Fig|Table|Text))(?:\*\*)?\s*(?:\||\.|:|—|–|-\s+(?!\d))",
+    rf"^\*\*(?:(?:Extended Data\s+|(?:Supplementary|Supplemental|Supporting)\s+)?(?:Fig(?:ure)?\.?|Table)\s*S?\d+|S\d+\s+(?:Fig|Table|Text)){CAPTION_SEP}",
     re.IGNORECASE,
 )
 PANEL_CONT_RE = re.compile(r"^\*\*[a-zA-Z][.,:]?\*\*")
@@ -183,6 +186,13 @@ def _scan_code_and_comments_line(
                 i += m_ph.end()
                 continue
             saw_comment = True
+            if line.startswith("<!-->", i) or line.startswith("<!--->", i):
+                end_empty = i + (5 if line.startswith("<!-->", i) else 6)
+                seg = line[i:end_empty]
+                if mask_comments and not strip_comments and saved is not None:
+                    _emit_masked(seg)
+                i = end_empty
+                continue
             close_idx = line.find("-->", i + 4)
             if close_idx == -1:
                 seg = line[i:]
@@ -311,7 +321,12 @@ def scan_markdown(text: str) -> tuple[list[MdLine], bool, bool]:
         code_masked, _ = mask_spans(clean_line, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)
         dd_count = len(re.findall(r"(?<!\\)(?:\\\\)*\$\$", code_masked))
         if dd_count % 2 == 1:
+            was_in_math = in_math
             in_math = not in_math
+            if was_in_math and not in_math:
+                dd_matches = list(re.finditer(r"(?<!\\)(?:\\\\)*\$\$", clean_line))
+                tail = clean_line[dd_matches[-1].end() :] if dd_matches else ""
+                _, next_in_comment, _ = _strip_html_comments_line(tail, False)
             in_comment = next_in_comment
             out.append(MdLine(lineno, line, raw, False, True, in_refs, 0, False, False, clean_line, line_starts_in_comment, in_comment))
             continue
@@ -333,6 +348,20 @@ def scan_markdown(text: str) -> tuple[list[MdLine], bool, bool]:
         out.append(MdLine(lineno, line, raw, False, False, in_refs, hl, False, False, clean_line, line_starts_in_comment, in_comment))
 
     return out, in_fence, in_math
+
+
+def check_unclosed_blocks(
+    scanned: list[MdLine], unclosed_fence: bool, unclosed_math: bool, filename: str
+) -> list[str]:
+    """Return blocking issue strings for any unclosed code fence, $$ math block, or HTML comment."""
+    issues: list[str] = []
+    if unclosed_fence:
+        issues.append(f"{filename}: Unclosed Markdown code fence.")
+    if unclosed_math:
+        issues.append(f"{filename}: Unclosed '$$' display math block.")
+    if scanned and scanned[-1].ends_in_comment:
+        issues.append(f"{filename}: Unclosed HTML comment ('<!--').")
+    return issues
 
 
 def collect_link_ref_labels(scanned: list[MdLine]) -> set[str]:
@@ -455,7 +484,7 @@ def extract_figure_placeholders(
 
     panel_re = re.compile(
         r"^\s*-\s+\*\*Panels?\s+([a-zA-Z](?:\s*(?:,\s*and\s*|,\s*|\band\b|&|–|-)\s*[a-zA-Z])*)"
-        r"(?:\s*\([^)]*\))?(?:\s*[:—-][^*]*)?\*\*",
+        r"(?:\s*\([^)]*\))?(?:\s*[:—–-][^*]*)?\*\*",
         re.IGNORECASE,
     )
 

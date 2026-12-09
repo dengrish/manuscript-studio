@@ -73,6 +73,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cmp.add_argument("--reports-root", help="Root manuscript_reports directory to auto-discover run subfolders.")
     p_cmp.add_argument("--run", action="append", default=[], help="Explicit run directory to compare (repeatable).")
     p_cmp.add_argument("--active-only", action="store_true", help="Inspect only active (unarchived) reports in each run.")
+    p_cmp.add_argument("--strict", action="store_true", help="Exit 1 if any compared run contains schema-invalid reports.")
     p_cmp.add_argument("--json", action="store_true")
     p_cmp.set_defaults(func=cmd_compare_runs)
 
