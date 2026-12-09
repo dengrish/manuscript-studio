@@ -227,18 +227,24 @@ def _count_words(text: str) -> int:
 
 
 def _split_sections(scanned: list[MdLine]) -> list[dict[str, Any]]:
+    non_fm = [ln for ln in scanned if not ln.in_fence and not ln.in_frontmatter]
+    h1_recognized = sum(
+        1 for ln in non_fm if ln.heading_level == 1 and _classify_section(ln.text[1:].strip()) != "other"
+    )
+    has_h2 = any(ln.heading_level == 2 for ln in non_fm)
+    split_level = 1 if (h1_recognized >= 2 or (h1_recognized == 1 and not has_h2)) else 2
+
     sections: list[dict[str, Any]] = []
     cur_heading = "__PREAMBLE__"
     cur_lines: list[MdLine] = []
-    for ln in scanned:
-        if ln.in_fence or ln.in_frontmatter:
-            continue
-        m_h2 = re.match(r"^##\s+(.+?)\s*$", ln.text)
-        m_h1 = re.match(r"^#\s+(.+?)\s*$", ln.text) if not ln.text.startswith("##") else None
-        is_h1_sec = bool(m_h1 and _classify_section(m_h1.group(1).strip()) != "other")
-        if (m_h2 and not ln.text.startswith("###")) or is_h1_sec:
+    for ln in non_fm:
+        if ln.heading_level == split_level:
             sections.append({"heading": cur_heading, "lines": cur_lines})
-            cur_heading = (m_h2.group(1) if m_h2 else m_h1.group(1)).strip()  # type: ignore[union-attr]
+            cur_heading = ln.text[split_level:].strip()
+            cur_lines = []
+        elif split_level == 2 and ln.heading_level == 1 and _classify_section(ln.text[1:].strip()) == "references":
+            sections.append({"heading": cur_heading, "lines": cur_lines})
+            cur_heading = ln.text[1:].strip()
             cur_lines = []
         else:
             cur_lines.append(ln)
@@ -274,8 +280,8 @@ def _classify_section(heading: str) -> str:
     if re.match(r"^(?:online\s+|star\s+|materials\s+and\s+|experimental\s+)?methods(?:\s*[:—-].*)?$", h_clean):
         return "methods"
     if re.match(
-        r"^(?:(?:main|extended data|supplementary)\s+)?(?:figure\s+)?legends?(?:\s*[:—-].*)?$|"
-        r"^(?:extended data(?:\s+(?:figures?|tables?))?|supplementary\s+(?:information|materials?|figures?|tables?|notes?|data)|(?:main\s+)?(?:figures?|tables?))(?:\s*[:—-].*)?$",
+        r"^(?:(?:main|extended data|supplementary|supplemental|supporting)\s+)?(?:figure\s+)?legends?(?:\s*[:—-].*)?$|"
+        r"^(?:extended data(?:\s+(?:figures?|tables?))?|(?:supplementary|supplemental|supporting)\s+(?:information|materials?|figures?|tables?|notes?|data)|(?:main\s+)?(?:figures?|tables?))(?:\s*[:—-].*)?$",
         h_clean,
     ):
         return "legends"
@@ -385,10 +391,15 @@ def _split_gfm_cells(row: str) -> list[str]:
     i = 0
     while i < len(s):
         ch = s[i]
-        if ch == "\\" and i + 1 < len(s) and s[i + 1] == "|" and code_delim_len == 0:
-            cur.append("|")
-            i += 2
-            continue
+        if ch == "\\" and i + 1 < len(s) and code_delim_len == 0:
+            if s[i + 1] == "|":
+                cur.append("|")
+                i += 2
+                continue
+            if s[i + 1] == "\\":
+                cur.append("\\\\")
+                i += 2
+                continue
         if ch == "`":
             j = i
             while j < len(s) and s[j] == "`":
@@ -618,15 +629,27 @@ def _extract_numbered_citations(scanned: list[MdLine], ph_lines: set[int], legen
 
 def _extract_reference_ids(scanned_sources: list[tuple[list[MdLine], bool]]) -> set[int]:
     ids: set[int] = set()
+    hr_re = re.compile(r"^\s*[-*_]{3,}\s*$")
     for scanned, is_ext_refs in scanned_sources:
         has_refs_heading = any(ln.in_refs for ln in scanned)
+        seen_entry = False
+        in_trailing = False
         for ln in scanned:
             if ln.in_fence or ln.in_frontmatter:
                 continue
             if ln.in_refs or (is_ext_refs and not has_refs_heading):
+                if seen_entry and hr_re.match(ln.text):
+                    in_trailing = True
+                    continue
+                if in_trailing:
+                    continue
                 m = re.match(r"^\s*(?:\[(\d+)\]|\*\*(\d+)\.\*\*|(\d+)\.)\s+\S", ln.text)
                 if m:
+                    seen_entry = True
                     ids.add(int(m.group(1) or m.group(2) or m.group(3)))
+            else:
+                seen_entry = False
+                in_trailing = False
     return ids
 
 
@@ -704,6 +727,9 @@ def _strip_true_citations(line: str) -> str:
     return unmask_spans(cleaned, saved)
 
 
+TEMPLATE_TOKEN_RE = re.compile(r"\{\{[A-Za-z0-9_.:-]+(?::[A-Za-z0-9_.,+%<>^=-]+)?\}\}")
+
+
 def _extract_numeric_tokens(text: str, *, shelved_content_only: bool = False) -> collections.Counter[str]:
     scanned, _, _ = scan_markdown(text)
     _, ph_lines, legend_lines = extract_figure_placeholders(scanned, "")
@@ -740,7 +766,7 @@ def _extract_numeric_tokens(text: str, *, shelved_content_only: bool = False) ->
         cleaned = re.sub(r"(!?\[[^\]]*\])\([^)]+\)", r"\1", cleaned)
         cleaned = re.sub(r"https?://\S+", " ", cleaned)
         cleaned = _strip_true_citations(cleaned)
-        cleaned = re.sub(r"\{\{[A-Za-z0-9_.:-]+\}\}", " ", cleaned)
+        cleaned = TEMPLATE_TOKEN_RE.sub(" ", cleaned)
         for pat, _ in CITE_DISPLAY_PATTERNS:
             cleaned = re.sub(pat, " ", cleaned, flags=re.IGNORECASE)
         for m in re.finditer(r"(?<![A-Za-z0-9_.])(-?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?%?)", cleaned):
@@ -755,7 +781,7 @@ def _extract_template_placeholders(text: str) -> collections.Counter[str]:
         if ln.in_fence or ln.in_math or ln.in_frontmatter:
             continue
         masked, _ = mask_spans(ln.text, mask_links=False, mask_urls=False, mask_code=True, mask_math=True)
-        counts.update(re.findall(r"\{\{[A-Za-z0-9_.:-]+\}\}", masked))
+        counts.update(TEMPLATE_TOKEN_RE.findall(masked))
     return counts
 
 
@@ -764,7 +790,7 @@ def _has_malformed_template_tokens(scanned: list[MdLine]) -> bool:
         if ln.in_fence or ln.in_math or ln.in_frontmatter:
             continue
         masked, _ = mask_spans(ln.text, mask_links=False, mask_urls=False, mask_code=True, mask_math=True)
-        stripped = re.sub(r"\{\{[A-Za-z0-9_.:-]+\}\}", "", masked)
+        stripped = TEMPLATE_TOKEN_RE.sub("", masked)
         if "{{" in stripped or "}}" in stripped:
             return True
     return False
@@ -901,7 +927,7 @@ def run_preflight_analysis(
             null_refs: list[str] = []
             for raw_k in sorted(referenced_keys):
                 base_k = (
-                    raw_k.split(":", 1)[0]
+                    raw_k.rsplit(":", 1)[0]
                     if (raw_k not in scalar_keys and raw_k not in null_keys and ":" in raw_k)
                     else raw_k
                 )
@@ -1020,7 +1046,7 @@ def run_preflight_analysis(
             if sec["heading"] != "__PREAMBLE__":
                 spelling_chunks.append(sec["heading"])
             raw_non_ref = "\n".join(
-                ln.text for ln in sec["lines"] if not ln.in_math and ln.lineno not in draft_ph_lines and not ln.text.strip().startswith("![")
+                ln.text for ln in sec["lines"] if not ln.in_math and not ln.in_refs and ln.lineno not in draft_ph_lines and not ln.text.strip().startswith("![")
             )
             if raw_non_ref.strip():
                 spelling_chunks.append(raw_non_ref)
@@ -1085,7 +1111,7 @@ def run_preflight_analysis(
                 if sec["heading"] != "__PREAMBLE__":
                     spelling_chunks.append(sec["heading"])
                 sp_raw = "\n".join(
-                    ln.text for ln in sec["lines"] if not ln.in_math and ln.lineno not in supp_ph_map[sn][0] and not ln.text.strip().startswith("![")
+                    ln.text for ln in sec["lines"] if not ln.in_math and not ln.in_refs and ln.lineno not in supp_ph_map[sn][0] and not ln.text.strip().startswith("![")
                 )
                 if sp_raw.strip():
                     spelling_chunks.append(sp_raw)
@@ -1156,7 +1182,8 @@ def _format_preflight_lines(res: dict[str, Any], header: str) -> list[str]:
         nb = ps["numbers_binding"]
         lines.append(
             f"  - Numbers binding ({Path(nb['numbers_file']).name}): "
-            f"{len(nb['referenced_keys'])} referenced, {len(nb['missing_keys'])} missing, {len(nb['unused_keys'])} unused"
+            f"{len(nb['referenced_keys'])} referenced, {len(nb['missing_keys'])} missing, "
+            f"{len(nb.get('null_keys', []))} null, {len(nb['unused_keys'])} unused"
         )
     lines.append(
         "STYLE_DIAGNOSTICS (Human-Only, Non-Blocking): "
@@ -1581,6 +1608,8 @@ def cmd_renumber(args: argparse.Namespace) -> int:
         return 1
     supp_paths = [Path(p).resolve() for p in (args.supp or [])]
     refs_path = Path(args.refs).resolve() if args.refs else None
+    if refs_path is not None and refs_path == draft_path:
+        refs_path = None
 
     buffers: dict[Path, str] = {draft_path: read_text_utf8(draft_path)}
     for sp in supp_paths:
@@ -1593,6 +1622,7 @@ def cmd_renumber(args: argparse.Namespace) -> int:
             print(f"ERROR: References file not found: {refs_path}", file=sys.stderr)
             return 1
         buffers[refs_path] = read_text_utf8(refs_path)
+    original_buffers = dict(buffers)
 
     draft_scan, _, _ = scan_markdown(buffers[draft_path])
     before_refs, inline_refs, after_refs = _split_inline_refs(draft_scan)
@@ -1656,6 +1686,7 @@ def cmd_renumber(args: argparse.Namespace) -> int:
         sscan, _, _ = scan_markdown(buffers[sp])
         if any(ln.in_refs for ln in sscan):
             skipped_indep_supps.append(sp.name)
+            buffers.pop(sp, None)
             continue
         _, sph, sleg = extract_figure_placeholders(sscan, sp.name)
         scited = set(_extract_numbered_citations(sscan, sph, sleg))
@@ -1668,7 +1699,8 @@ def cmd_renumber(args: argparse.Namespace) -> int:
 
     if not args.dry_run:
         for path, content in buffers.items():
-            write_text_atomic(path, content)
+            if content != original_buffers.get(path):
+                write_text_atomic(path, content)
 
     result = {
         "dry_run": bool(args.dry_run),

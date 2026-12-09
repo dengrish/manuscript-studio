@@ -2523,5 +2523,297 @@ No changes recommended.
             self.assertIn("C:\\Users\\dev\\draft.md", vdata["frontmatter"]["manuscript_sha256"])
 
 
+class TestV082HardeningAndLifecycle(unittest.TestCase):
+    def test_v082_c1_m3_m4_m5_m2_m4_pandoc_h1_subsections_formats_cell_plos_yaml_indent_gfm_and_ref_hr(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            nums = root / "numbers.json"
+            nums.write_text(json.dumps({"n_genomes": 14200, "acc": 0.942, "delta": 0.125}), encoding="utf-8")
+
+            # C1 + M3 + M5 + m2 + m4: Pandoc H1 with ## subsections inside Abstract/Methods/References,
+            # indented `---`/`...` inside YAML block scalar, Python format specs (:, :.1%, :+.2f),
+            # escaped backslash before GFM pipe (`\\|`), and numbered footnote below `---` in References.
+            pandoc = root / "pandoc.template.md"
+            pandoc.write_text(
+                """---
+title: "UK Study"
+abstract: |
+  First paragraph in YAML.
+  ---
+  Second paragraph with color and TODO: yaml-only.
+  ...
+---
+
+# Abstract
+## Background
+We analysed {{n_genomes:,}} genomes.
+## Results
+Accuracy reached {{acc:.1%}} ({{delta:+.2f}} gain) [1].
+
+# Introduction
+Short intro sentence.
+
+# Methods
+## Data collection
+""" + ("methoddata " * 40) + """
+## Background
+""" + ("methodbg " * 40) + """
+## Summary
+""" + ("methodsum " * 40) + """
+
+# Results
+Main results prose here [1].
+
+| Metric | Value |
+|---|---|
+| Path \\\\| 0.94 |
+
+# Discussion
+Short discussion takeaway.
+
+# References
+## Primary literature
+1. Author A. Tumor characterization study. Nature (2024).
+
+---
+
+3. Footnote below horizontal rule.
+""",
+                encoding="utf-8",
+            )
+            cp = run_cli(
+                "preflight", "--draft", str(pandoc), "--numbers", str(nums),
+                "--spelling", "uk", "--max-abstract-words", "15", "--max-main-words", "20", "--json",
+            )
+            self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+            res = json.loads(cp.stdout)
+            self.assertTrue(res["HARD_INVARIANTS"]["passed"], res["HARD_INVARIANTS"]["blockers"])
+            self.assertGreater(res["word_counts"]["abstract_words"], 0)
+            self.assertLessEqual(res["word_counts"]["abstract_words"], 15)
+            self.assertLessEqual(res["word_counts"]["main_body_words"], 20)
+            self.assertEqual(res["PLACEHOLDER_STATUS"]["numbers_binding"]["missing_keys"], [])
+            # m4: footnote `3.` below `---` must NOT trigger an orphaned-ref warning
+            self.assertNotIn("Orphaned", " ".join(res["HARD_INVARIANTS"]["warnings"]))
+
+            # C1 (H1 title starting with "Methods:") + M4 (Cell Supplemental Information & PLOS Supporting Information)
+            h2_draft = root / "h2.md"
+            h2_draft.write_text(
+                """# Methods: a fast neural predictor
+
+Unheaded abstract paragraph of ten simple words right here.
+
+## Results
+Ten words in main results section of the manuscript draft.
+
+## Discussion
+Five words in the discussion.
+
+## Supplemental Information
+""" + ("cellsupp " * 40) + """
+
+## Supporting Information
+""" + ("plossupp " * 40) + """
+""",
+                encoding="utf-8",
+            )
+            cp_h2 = run_cli("preflight", "--draft", str(h2_draft), "--max-main-words", "25", "--json")
+            self.assertEqual(cp_h2.returncode, 0, cp_h2.stdout + cp_h2.stderr)
+            res_h2 = json.loads(cp_h2.stdout)
+            self.assertGreaterEqual(res_h2["word_counts"]["abstract_words"], 8)
+            self.assertLessEqual(res_h2["word_counts"]["main_body_words"], 25)
+
+            # M5: parse_frontmatter must also ignore indented `---`/`...` inside YAML block scalars
+            rep = root / "08_consistency_audit.md"
+            rep.write_text(
+                f"""---
+skill: ms-consistency
+generated_at: "2026-12-09T02:35:00Z"
+notes: |
+  indented marker:
+  ---
+  ...
+manuscript_files:
+  - h2.md
+manuscript_sha256:
+  h2.md: "{hashlib.sha256(h2_draft.read_bytes()).hexdigest()}"
+target_venue: "Cell"
+self_review_status: PASSED
+recommendation_count: 0
+---
+
+## Recommendations
+No changes recommended.
+
+## Self-Review Audit Log
+- Checked 0.
+""",
+                encoding="utf-8",
+            )
+            self.assertEqual(run_cli("validate", str(rep)).returncode, 0)
+
+    def test_v082_c2_m1_m2_m6_m1_m5_renumber_same_refs_skip_indep_archive_only_inventory_and_pipes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            draft.write_text(
+                "# Title\n\n## Results\nFirst cite [2], then [1].\n\n## References\n\n1. First Ref.\n2. Second Ref.\n",
+                encoding="utf-8",
+            )
+            # M1: independent-bib Supplement with CRLF must NOT be rewritten on disk when skipped!
+            indep_si = root / "SUPPLEMENTARY.md"
+            si_bytes = b"# Supplement\r\n\r\nSee [1].\r\n\r\n## References\r\n\r\n1. SI Ref.\r\n"
+            indep_si.write_bytes(si_bytes)
+            old_mtime = indep_si.stat().st_mtime_ns - 10_000_000_000
+            os.utime(indep_si, ns=(old_mtime, old_mtime))
+
+            # C2: --refs pointing to --draft must renumber inline cleanly (both prose AND bibliography!)
+            cp_ren = run_cli("renumber", "--draft", str(draft), "--refs", str(draft), "--supp", str(indep_si), "--citations")
+            self.assertEqual(cp_ren.returncode, 0, cp_ren.stderr)
+            updated = draft.read_text(encoding="utf-8")
+            self.assertIn("First cite [1], then [2].", updated)
+            self.assertLess(updated.index("1. Second Ref."), updated.index("2. First Ref."))
+            self.assertEqual(indep_si.read_bytes(), si_bytes)
+            self.assertEqual(indep_si.stat().st_mtime_ns, old_mtime)
+
+            # m5: empty --reports-dir "" fails closed & non-default --global-config appears in re-enable hint
+            gcfg = root / "custom_global.json"
+            self.assertEqual(run_cli("renumber", "--draft", str(draft), "--reports-dir", "", "--citations").returncode, 1)
+            self.assertEqual(run_cli("config", "set", "--read-only", "--global-config", str(gcfg)).returncode, 0)
+            cp_chk = run_cli("config", "check", "--action", "manuscript", "--global-config", str(gcfg))
+            self.assertEqual(cp_chk.returncode, 1)
+            self.assertIn(f'--global-config "{gcfg}"', cp_chk.stdout)
+
+            # M6: inventory fails closed when --reports-dir is a regular file or broken symlink
+            self.assertEqual(run_cli("inventory", "--reports-dir", str(draft), "--strict").returncode, 1)
+            if os.name != "nt":
+                bad_link = root / "broken_rdir"
+                bad_link.symlink_to(root / "no_such_dir")
+                self.assertEqual(run_cli("inventory", "--reports-dir", str(bad_link), "--strict").returncode, 1)
+
+            # M2 + m1 + m6: archive-round --only strict checks & inventory --triage-md pre-escaped pipe + stale file names
+            rdir = root / "manuscript_reports"
+            rdir.mkdir()
+            stale_sha = "0" * 64
+            (rdir / "01_lit_novelty.md").write_text(
+                f"""---
+skill: ms-novelty
+generated_at: "2026-12-09T02:35:00Z"
+manuscript_files:
+  - draft.md
+manuscript_sha256:
+  draft.md: "{stale_sha}"
+target_venue: "Nature"
+self_review_status: PASSED
+recommendation_count: 1
+---
+
+### [LIT-01] Fix \\|r\\| >= 0.85 threshold
+- **Priority:** HIGH | URGENT
+- **Category:** `add_citation`
+- **Target:** `draft.md :: Results`
+- **Status:** `proposed`
+- **Depends On:** `none`
+- **Potential Conflicts:** `none`
+- **Evidence & Rationale:** Escaped pipe test.
+- **Action:** Check threshold.
+- **Self-Review Check:** `VERIFIED` — ok.
+
+## Self-Review Audit Log
+- Checked 1.
+""",
+                encoding="utf-8",
+            )
+            cp_tri = run_cli("inventory", "--reports-dir", str(rdir), "--manuscript", str(draft), "--triage-md")
+            self.assertEqual(cp_tri.returncode, 0, cp_tri.stderr)
+            self.assertIn("Fix \\|r\\| >= 0.85", cp_tri.stdout)
+            self.assertNotIn("\\\\|r", cp_tri.stdout)
+            self.assertIn("HIGH \\| URGENT", cp_tri.stdout)
+            self.assertIn("01_lit_novelty.md (draft.md)", cp_tri.stdout)
+
+            # M2: typo filename, non-.md file, and outside-rdir path all fail closed on --only
+            (rdir / "studio_config.json").write_text("{}\n", encoding="utf-8")
+            self.assertEqual(run_cli("archive-round", "--reports-dir", str(rdir), "--only", "typo.md").returncode, 1)
+            self.assertEqual(run_cli("archive-round", "--reports-dir", str(rdir), "--only", "studio_config.json").returncode, 1)
+            self.assertEqual(run_cli("archive-round", "--reports-dir", str(rdir), "--only", "../01_lit_novelty.md").returncode, 1)
+            self.assertTrue((rdir / "01_lit_novelty.md").is_file())
+
+    def test_v082_i2_end_to_end_studio_cli_lifecycle_and_skill_flag_parity(self) -> None:
+        # 1. Programmatic SKILL.md CLI-flag parity check against report_tools.build_parser()
+        scripts_dir = str(PLUGIN_ROOT / "shared" / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import report_tools  # type: ignore[import-not-found]
+
+        parser = report_tools.build_parser()
+        sub_flags: dict[str, set[str]] = {}
+        for act in parser._actions:
+            if hasattr(act, "choices") and isinstance(act.choices, dict):
+                for sub_name, sub_p in act.choices.items():
+                    flags = {opt for a in sub_p._actions for opt in a.option_strings if opt.startswith("--")}
+                    sub_flags[sub_name] = flags
+                    for nested in sub_p._actions:
+                        if hasattr(nested, "choices") and isinstance(nested.choices, dict):
+                            for n_name, n_p in nested.choices.items():
+                                sub_flags[f"{sub_name} {n_name}"] = {
+                                    opt for a in n_p._actions for opt in a.option_strings if opt.startswith("--")
+                                }
+
+        cmd_re = re.compile(r'report_tools\.py["\']?\s+([a-z-]+(?:\s+(?:show|check|set))?)((?:[^\n`]|\\\n)*)')
+        for sname in EXPECTED_SKILLS:
+            text = (PLUGIN_ROOT / "skills" / sname / "SKILL.md").read_text(encoding="utf-8")
+            for m in cmd_re.finditer(text):
+                cmd_key = m.group(1).strip()
+                rest = m.group(2)
+                self.assertIn(cmd_key, sub_flags, f"{sname}: unknown report_tools.py subcommand '{cmd_key}'")
+                for flag in re.findall(r"--[a-z][a-z0-9-]*", rest):
+                    self.assertIn(flag, sub_flags[cmd_key], f"{sname}: unknown flag '{flag}' for '{cmd_key}'")
+
+        # 2. Compact end-to-end /ms-studio CLI lifecycle chain (hash -> validate -> inventory -> snapshot -> edit -> audit-diff -> renumber -> archive-round)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.template.md"
+            draft.write_text("# Title\n\n## Results\nMetric {{auc:.2f}} beats baseline [2] and [1].\n\n## References\n\n1. Ref A.\n2. Ref B.\n", encoding="utf-8")
+            nums = root / "numbers.json"
+            nums.write_text(json.dumps({"auc": 0.941}), encoding="utf-8")
+            rdir = root / "manuscript_reports"
+            rdir.mkdir()
+
+            cp_hash = run_cli("hash", str(draft), "--json")
+            self.assertEqual(cp_hash.returncode, 0)
+            sha = json.loads(cp_hash.stdout)["manuscript_sha256"]["draft.template.md"]
+
+            w1 = rdir / "04_analysis_audit.md"
+            w1.write_text(
+                f"---\nskill: ms-scrutinize\ngenerated_at: \"2026-12-09T02:36:00Z\"\nmanuscript_files:\n  - draft.template.md\n"
+                f"manuscript_sha256:\n  draft.template.md: \"{sha}\"\ntarget_venue: \"Nature\"\nself_review_status: PASSED\n"
+                f"recommendation_count: 1\n---\n\n### [SCR-01] Verify baseline\n- **Priority:** HIGH\n- **Category:** `verification_experiment`\n"
+                f"- **Target:** `draft.template.md :: Results`\n- **Status:** `proposed`\n- **Depends On:** `none`\n- **Potential Conflicts:** `none`\n"
+                f"- **Evidence & Rationale:** Check.\n- **Action:** Run check.\n- **Self-Review Check:** `VERIFIED` — ok.\n\n## Self-Review Audit Log\n- Checked 1.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(run_cli("validate", str(w1)).returncode, 0)
+            self.assertEqual(run_cli("inventory", "--reports-dir", str(rdir), "--manuscript", str(draft), "--strict", "--triage-md").returncode, 0)
+
+            bk = rdir / "backups" / "wave1_bk"
+            self.assertEqual(run_cli("snapshot", "--files", str(draft), "--out", str(bk)).returncode, 0)
+            self.assertEqual(run_cli("renumber", "--draft", str(draft), "--reports-dir", str(rdir), "--citations").returncode, 0)
+            self.assertEqual(
+                run_cli("audit-diff", "--before", str(bk), "--draft", str(draft), "--numbers", str(nums), "--strict-no-numeric-change").returncode,
+                0,
+            )
+            cp_arc1 = run_cli("archive-round", "--reports-dir", str(rdir), "--label", "wave1", "--json")
+            self.assertEqual(cp_arc1.returncode, 0)
+            self.assertIn("_wave1", json.loads(cp_arc1.stdout)["archive_dir"])
+
+            # Wave 2 selective --only cleanup
+            w2a = rdir / "02_structure_cohesion.md"
+            w2b = rdir / "03_prune_cut.md"
+            w2a.write_text("# stale w2\n", encoding="utf-8")
+            w2b.write_text("# active w2\n", encoding="utf-8")
+            self.assertEqual(run_cli("archive-round", "--reports-dir", str(rdir), "--only", "02_structure_cohesion.md").returncode, 0)
+            self.assertFalse(w2a.exists())
+            self.assertTrue(w2b.is_file())
+
+
 if __name__ == "__main__":
     unittest.main()

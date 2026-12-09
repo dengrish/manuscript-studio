@@ -90,7 +90,7 @@ def scan_markdown(text: str) -> tuple[list[MdLine], bool, bool]:
         valid_fm = True
         for i in range(1, len(raw_lines)):
             st = raw_lines[i].strip()
-            if st in {"---", "..."}:
+            if not raw_lines[i].startswith((" ", "\t")) and st in {"---", "..."}:
                 if has_yaml_key and valid_fm:
                     fm_end = i
                 break
@@ -384,7 +384,10 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any] | None, str, int]:
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
         return None, text, 1
-    end_idx = next((i for i in range(1, len(lines)) if lines[i].strip() in {"---", "..."}), None)
+    end_idx = next(
+        (i for i in range(1, len(lines)) if not lines[i].startswith((" ", "\t")) and lines[i].strip() in {"---", "..."}),
+        None,
+    )
     if end_idx is None:
         return None, text, 1
 

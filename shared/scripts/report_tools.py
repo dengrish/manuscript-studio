@@ -3,7 +3,7 @@
 
 Thin CLI dispatcher backed by three focused modules in this directory:
   - ms_core.py       : I/O, single-pass Markdown scanner, span masking, YAML frontmatter
-  - ms_reports.py    : hash, validate, inventory, snapshot, restore, archive-round
+  - ms_reports.py    : hash, validate, inventory, snapshot, restore, archive-round, config
   - ms_manuscript.py : read-only preflight & audit-diff (incl. sequential order checks),
                        plus transactional citations-only renumber
 """

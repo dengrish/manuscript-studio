@@ -46,6 +46,7 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" config show \
   --reports-dir "<manuscript_dir>/manuscript_reports"
 ```
 3. Route cleanly:
+   - **If `config show` exits non-zero (invalid JSON, unknown key, or broken symlink):** **STOP IMMEDIATELY** and report the config error without running review subagents or edits.
    - **`allow_manuscript_edits == false` OR `--review-only`:** Follow [ms-review](../ms-review/SKILL.md) (full read-only `Wave 1 → Wave 2`), note that edits are disabled / review-only was requested, and stop cleanly.
    - **`--single-synth`:** Follow [ms-review](../ms-review/SKILL.md) (`Wave 1 → Wave 2`), then [ms-synthesize](../ms-synthesize/SKILL.md) (full pass, forwarding `--render-figures` if requested), then Step 5 closeout.
    - **Single-wave explicit subset:** If the user's explicit skill subset has `0` Wave-1 skills, skip Phases 1–2 and run `Wave 2 → full /ms-synthesize`; if it has `0` Wave-2 skills, skip `--skip-polish` and Phases 3–4 and run `Wave 1 → full /ms-synthesize` (never triggering zero-report `polish-only` mode mid-loop).

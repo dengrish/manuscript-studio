@@ -68,7 +68,7 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" archive-round \
 python3 "<plugin_dir>/shared/scripts/report_tools.py" hash "<draft_path>" ["<supp_path>" ...] ["<refs_path>"]
 python3 "<plugin_dir>/shared/scripts/report_tools.py" config show --reports-dir "<manuscript_dir>/manuscript_reports"
 ```
-   *(If `allow_plugin_edits` is `false`, omit `skill_feedback/` logging instructions from subagent prompts.)*
+   *(If `config show` exits non-zero, warn the user about the invalid config and treat `allow_plugin_edits` as `false`; whenever `allow_plugin_edits` is `false`, omit `skill_feedback/` logging instructions from subagent prompts.)*
 4. Confirm target venue (from user prompt or manuscript context) and resolve the active skill set:
    - **Default (`all` applicable):** all 7 Wave-1 + all 4 Wave-2 skills, automatically omitting `/ms-tool` if no accompanying software tool/CLI/package exists and omitting `/ms-rescue` only if there is no `SHELVED_RESULTS.md`/`CUT_FINDINGS.md`, no prior `manuscript_reports/history/`, no unincluded analyses in `docs/`/`results/`, and no git history to inspect (unless explicitly requested).
    - **Wave filters:** `--wave 1` runs only the selected Wave-1 skills (skipping Step 2); `--wave 2` runs only the selected Wave-2 skills (skipping Step 1); omitting `--wave` runs both waves sequentially.

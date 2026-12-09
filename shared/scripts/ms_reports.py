@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ms_reports.py — Deterministic plumbing for hashing, report validation, inventory, snapshots, and archiving."""
+"""ms_reports.py — Deterministic plumbing for hashing, report validation, inventory, snapshots, archiving, and write-lock config."""
 
 from __future__ import annotations
 
@@ -358,8 +358,12 @@ def cmd_validate(args: argparse.Namespace) -> int:
     return 0 if res["valid"] else 1
 
 
+def _escape_gfm_pipes(val: str) -> str:
+    return re.sub(r"(?<!\\)((?:\\\\)*)\|", r"\1\\|", val).replace("\n", " ")
+
+
 def _md_code_cell(val: str) -> str:
-    s = val.strip().replace("|", "\\|").replace("\n", " ")
+    s = _escape_gfm_pipes(val.strip())
     if not s:
         return "—"
     ticks = max((len(m.group(0)) for m in re.finditer(r"`+", s)), default=0) + 1
@@ -369,7 +373,13 @@ def _md_code_cell(val: str) -> str:
 
 
 def cmd_inventory(args: argparse.Namespace) -> int:
-    rdir = Path(args.reports_dir).resolve()
+    raw_rdir = Path(os.path.abspath(args.reports_dir))
+    try:
+        _validate_reports_dir(raw_rdir)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    rdir = raw_rdir.resolve()
     ms_resolved: list[Path] = []
     for mp in (args.manuscript or []):
         p = Path(mp).resolve()
@@ -402,11 +412,14 @@ def cmd_inventory(args: argparse.Namespace) -> int:
     live_hashes_exact: dict[str, str] = {}
     live_hashes_basename: dict[str, str] = {}
     ms_basename_counts = collections.Counter(p.name for p in ms_resolved)
+    ms_parent_counts = collections.Counter(f"{p.parent.name}/{p.name}" for p in ms_resolved)
     for p in ms_resolved:
         h = sha256_file(p).lower()
         live_hashes_exact[str(p)] = h
         live_hashes_exact[str(p).replace("\\", "/")] = h
-        live_hashes_exact[f"{p.parent.name}/{p.name}"] = h
+        p_key = f"{p.parent.name}/{p.name}"
+        if ms_parent_counts[p_key] == 1:
+            live_hashes_exact[p_key] = h
         if ms_basename_counts[p.name] == 1:
             live_hashes_basename[p.name] = h
 
@@ -435,7 +448,7 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                 current_sha = live_hashes_basename.get(Path(norm_fn).name)
             if current_sha is None:
                 for base_cand in (rdir.parent, rdir.parent.parent, Path.cwd()):
-                    cand = (base_cand / fname).resolve()
+                    cand = (base_cand / norm_fn).resolve()
                     if cand.is_file():
                         current_sha = sha256_file(cand).lower()
                         break
@@ -563,8 +576,9 @@ def cmd_inventory(args: argparse.Namespace) -> int:
     ]
     if len(reports_summary) == 0:
         lines.append("Mode hint: 0 reports found -> eligible for zero-report /sciwrite + /humanizer polish mode.")
+    stale_map = {s["report"]: s["changed_files"] for s in stale_reports}
     for r in reports_summary:
-        flag = " [STALE]" if r["stale"] else ""
+        flag = f" [STALE: {', '.join(stale_map[r['file']])}]" if r["stale"] else ""
         vflag = "" if r["valid"] else f" [INVALID: {len(r['errors'])} errors]"
         lines.append(f"  - {r['file']} ({r['skill']}): {r['card_count']} cards, self-review={r['self_review_status']}{flag}{vflag}")
         if not r["valid"]:
@@ -605,12 +619,13 @@ def cmd_inventory(args: argparse.Namespace) -> int:
             key=lambda x: (prio_rank.get(x["priority"], 9), x["report"], x["id"]),
         )
         for item in sorted_cards:
-            c_str = (", ".join(conflict_map.get(item["id"], [])) or "none").replace("|", "\\|")
-            d_str = (", ".join(dep_map.get(item["id"], [])) or "none").replace("|", "\\|")
-            safe_title = item["title"].replace("|", "\\|").replace("\n", " ")
+            c_str = _escape_gfm_pipes(", ".join(conflict_map.get(item["id"], [])) or "none")
+            d_str = _escape_gfm_pipes(", ".join(dep_map.get(item["id"], [])) or "none")
+            safe_prio = _escape_gfm_pipes(item["priority"])
+            safe_title = _escape_gfm_pipes(item["title"])
             src_ref = f"{item['report']}:{item['line']}"
             md_lines.append(
-                f"| {_md_code_cell(item['id'])} | {item['priority']} | {_md_code_cell(item['status'])} | "
+                f"| {_md_code_cell(item['id'])} | {safe_prio} | {_md_code_cell(item['status'])} | "
                 f"{_md_code_cell(src_ref)} | {_md_code_cell(item['category'])} | "
                 f"{_md_code_cell(item['target_key'] or item['target'])} | {c_str} | {d_str} | {safe_title} |"
             )
@@ -619,7 +634,8 @@ def cmd_inventory(args: argparse.Namespace) -> int:
             md_lines.append(f"**Rejected cards (excluded from active table):** {totals['rejected']}")
         if stale_reports:
             md_lines.append("")
-            md_lines.append(f"**Stale reports:** {', '.join(s['report'] for s in stale_reports)}")
+            stale_entries = [f"{s['report']} ({', '.join(s['changed_files'])})" for s in stale_reports]
+            md_lines.append(f"**Stale reports:** {', '.join(stale_entries)}")
         if invalid_reports:
             md_lines.append("")
             md_lines.append(f"**Invalid reports ({len(invalid_reports)}):**")
@@ -714,14 +730,18 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
 
 
 def cmd_restore(args: argparse.Namespace) -> int:
-    bk_dir = Path(args.backup).resolve()
+    raw_bk = Path(os.path.abspath(args.backup))
+    bk_dir = raw_bk.resolve()
     manifest_path = bk_dir / "manifest.json"
     if not manifest_path.is_file():
         print(f"ERROR: Snapshot manifest not found: {manifest_path}", file=sys.stderr)
         return 1
     manifest = json.loads(read_text_utf8(manifest_path))
 
-    extra_rdirs = [bk_dir.parent.parent] if bk_dir.parent.name == "backups" else []
+    extra_rdirs: list[Path] = []
+    for bk_cand in (raw_bk, bk_dir):
+        if bk_cand.parent.name == "backups":
+            extra_rdirs.append(bk_cand.parent.parent)
     try:
         allowed, lock_lines = enforce_manuscript_write_lock(
             target_paths=[Path(e["original_path"]) for e in manifest["files"]],
@@ -796,9 +816,21 @@ def cmd_archive_round(args: argparse.Namespace) -> int:
         print("ERROR: Cannot combine --only and --keep-file.", file=sys.stderr)
         return 1
     if only_raw:
-        only_set = {Path(o).name for o in only_raw}
-        to_move = sorted(p for p in rdir.glob("*.md") if p.is_file() and p.name in only_set)
-        keep_set = {p.name for p in rdir.glob("*.md") if p.is_file() and p.name not in only_set}
+        available_md = {p.name: p for p in rdir.glob("*.md") if p.is_file()}
+        only_names: list[str] = []
+        for raw_item in only_raw:
+            op = Path(raw_item)
+            if op.parent != Path(".") and op.resolve().parent != rdir:
+                print(f"ERROR: --only path '{raw_item}' is outside --reports-dir '{rdir}'.", file=sys.stderr)
+                return 1
+            if op.name not in available_md:
+                print(f"ERROR: --only file '{raw_item}' not found among active *.md files in {rdir}.", file=sys.stderr)
+                return 1
+            if op.name not in only_names:
+                only_names.append(op.name)
+        only_set = set(only_names)
+        to_move = sorted(available_md[n] for n in only_set)
+        keep_set = set(available_md) - only_set
     else:
         keep_set = {Path(k).name for k in keep_raw}
         to_move = sorted(p for p in rdir.glob("*.md") if p.is_file() and p.name not in keep_set)
@@ -926,9 +958,11 @@ def check_write_allowed(
 
     flag = "--allow-manuscript-edits true" if action == "manuscript" else "--allow-plugin-edits true"
     cli_path = (Path(__file__).resolve().parent / "report_tools.py").resolve()
+    default_global = Path(__file__).resolve().parents[2] / "studio_config.json"
     re_cmds: list[str] = []
     if state["global_overrides"].get(key) is False:
-        re_cmds.append(f'python3 "{cli_path}" config set {flag} --scope global')
+        g_extra = f' --global-config "{gpath}"' if gpath != default_global else ""
+        re_cmds.append(f'python3 "{cli_path}" config set {flag} --scope global{g_extra}')
     if state["local_overrides"].get(key) is False and reports_dir is not None:
         re_cmds.append(f'python3 "{cli_path}" config set {flag} --scope local --reports-dir "{reports_dir}"')
     lines = [
@@ -961,6 +995,8 @@ def enforce_manuscript_write_lock(
             candidate_rdirs.append(Path(key))
 
     if reports_dir is not None:
+        if str(reports_dir).strip() == "":
+            raise ValueError("--reports-dir cannot be empty.")
         _add(Path(reports_dir))
     for extra in (extra_reports_dirs or []):
         if extra.exists() or extra.is_symlink():
