@@ -450,7 +450,7 @@ def cmd_inventory(args: argparse.Namespace) -> int:
             if current_sha is None and "/" not in norm_fn:
                 current_sha = live_hashes_basename.get(Path(norm_fn).name)
             if current_sha is None:
-                for base_cand in (rdir.parent, rdir.parent.parent, Path.cwd()):
+                for base_cand in (rdir.parent, rdir.parent.parent, rdir.parent.parent.parent, Path.cwd()):
                     cand = (base_cand / norm_fn).resolve()
                     if cand.is_file():
                         current_sha = sha256_file(cand).lower()
@@ -558,8 +558,19 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                             "summary": f"{item['id']} declares conflict with {ref_id}",
                         })
 
+    run_meta: dict[str, Any] | None = None
+    meta_path = rdir / "run_meta.json"
+    if meta_path.is_file():
+        try:
+            loaded_meta = json.loads(read_text_utf8(meta_path))
+            if isinstance(loaded_meta, dict):
+                run_meta = loaded_meta
+        except Exception:
+            run_meta = None
+
     data = {
         "reports_dir": str(rdir),
+        "run_meta": run_meta,
         "report_count": len(reports_summary),
         "invalid_report_count": len(invalid_reports),
         "invalid_reports": invalid_reports,
@@ -573,8 +584,12 @@ def cmd_inventory(args: argparse.Namespace) -> int:
         "reports": reports_summary,
     }
 
+    run_label = ""
+    if run_meta and run_meta.get("run_id"):
+        run_label = f" [{run_meta['run_id']}]"
+
     lines = [
-        f"Reports dir: {rdir}",
+        f"Reports dir: {rdir}{run_label}",
         f"Reports found: {len(reports_summary)} (active cards: {totals['proposed']} proposed, {totals['approved']} approved, {totals['rejected']} rejected)",
     ]
     if len(reports_summary) == 0:
@@ -612,7 +627,7 @@ def cmd_inventory(args: argparse.Namespace) -> int:
             dep_map[d["from"]].append(f"{d['missing_id']}?")
 
         md_lines = [
-            f"# Manuscript Review Triage Table ({len(all_active_cards)} active card(s) across {len(reports_summary)} report(s))",
+            f"# Manuscript Review Triage Table{run_label} ({len(all_active_cards)} active card(s) across {len(reports_summary)} report(s))",
             "",
             "| Rec-ID | Priority | Status | Source | Category | Target | Conflicts | Depends On | Title |",
             "|---|---|---|---|---|---|---|---|---|",
@@ -923,18 +938,112 @@ def _validate_reports_dir(reports_dir: Path | None, *, require_parent: bool = Fa
         raise ValueError(f"Parent directory of --reports-dir does not exist: {reports_dir.parent}")
 
 
+def _slugify_run_part(raw: str, fallback: str, max_len: int = 40) -> str:
+    s = re.sub(r"[^a-z0-9._-]+", "-", raw.strip().lower())
+    s = re.sub(r"-{2,}", "-", s).strip(".-_")
+    return s[:max_len].strip(".-_") or fallback
+
+
+def _detect_agent_and_model(agent_arg: str | None, model_arg: str | None) -> tuple[str, str]:
+    agent = (agent_arg or os.environ.get("MS_STUDIO_AGENT") or "").strip()
+    if not agent:
+        if any(os.environ.get(k) for k in ("CLAUDECODE", "CLAUDE_CODE", "CLAUDE_CODE_ENTRYPOINT")):
+            agent = "claude"
+        elif any(os.environ.get(k) for k in ("CODEX_CI", "CODEX_SANDBOX", "CODEX_THREAD_ID", "OPENAI_CODEX")):
+            agent = "codex"
+        elif any(os.environ.get(k) for k in ("ANTIGRAVITY_AGENT", "GEMINI_CLI")):
+            agent = "antigravity"
+        else:
+            agent = "agent"
+    model = (
+        model_arg
+        or os.environ.get("MS_STUDIO_MODEL")
+        or os.environ.get("ANTHROPIC_MODEL")
+        or os.environ.get("CLAUDE_MODEL")
+        or os.environ.get("CODEX_MODEL")
+        or os.environ.get("OPENAI_MODEL")
+        or os.environ.get("GEMINI_MODEL")
+        or "unknown"
+    ).strip()
+    return _slugify_run_part(agent, "agent", 24), _slugify_run_part(model, "unknown", 40)
+
+
+def cmd_init_run(args: argparse.Namespace) -> int:
+    if str(args.reports_root).strip() == "":
+        print("ERROR: --reports-root cannot be empty.", file=sys.stderr)
+        return 1
+    raw_root = Path(os.path.abspath(args.reports_root))
+    try:
+        _validate_reports_dir(raw_root, require_parent=True)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    agent, model = _detect_agent_and_model(args.agent, args.model)
+    ts_utc = datetime.datetime.now(datetime.timezone.utc)
+    stamp = ts_utc.strftime("%Y-%m-%d_%H%M%S")
+    label_slug = _slugify_run_part(args.label, "", 24) if args.label else ""
+
+    parts = [stamp, agent]
+    if model and model != agent:
+        parts.append(model)
+    if label_slug:
+        parts.append(label_slug)
+    base_id = "_".join(parts)
+
+    raw_root.mkdir(parents=True, exist_ok=True)
+    run_id = base_id
+    run_dir = raw_root / run_id
+    counter = 2
+    while run_dir.exists():
+        run_id = f"{base_id}_{counter}"
+        run_dir = raw_root / run_id
+        counter += 1
+    run_dir.mkdir(parents=False, exist_ok=False)
+
+    meta = {
+        "run_id": run_id,
+        "started_at": ts_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "agent": agent,
+        "model": model,
+        "label": label_slug or None,
+        "reports_root": str(raw_root.resolve()),
+        "run_dir": str(run_dir.resolve()),
+    }
+    write_text_atomic(run_dir / "run_meta.json", json.dumps(meta, indent=2) + "\n")
+
+    lines = [
+        f"Run initialized: {run_dir.resolve()}",
+        f"Run ID: {run_id}",
+        "Frontmatter provenance block:",
+        f"agent: {json.dumps(agent)}",
+        f"model: {json.dumps(model)}",
+        f"run_id: {json.dumps(run_id)}",
+    ]
+    emit(meta, args.json, lines)
+    return 0
+
+
 def _effective_config(global_path: Path, reports_dir: Path | None) -> dict[str, Any]:
     g_ov = _load_config_file(global_path)
     local_path = (reports_dir / "studio_config.json") if reports_dir is not None else None
     l_ov = _load_config_file(local_path) if local_path is not None else {}
+    is_run_subdir = bool(
+        reports_dir is not None
+        and (reports_dir.parent.name == "manuscript_reports" or (reports_dir / "run_meta.json").is_file())
+    )
+    parent_local_path = (reports_dir.parent / "studio_config.json") if (reports_dir is not None and is_run_subdir) else None
+    p_ov = _load_config_file(parent_local_path) if parent_local_path is not None else {}
     effective: dict[str, bool] = {}
     for k, default in DEFAULT_STUDIO_CONFIG.items():
-        effective[k] = bool(g_ov.get(k, default) and l_ov.get(k, default))
+        effective[k] = bool(g_ov.get(k, default) and p_ov.get(k, default) and l_ov.get(k, default))
     return {
         "effective": effective,
         "global_config_path": str(global_path),
+        "parent_local_config_path": str(parent_local_path) if parent_local_path is not None else None,
         "local_config_path": str(local_path) if local_path is not None else None,
         "global_overrides": g_ov,
+        "parent_local_overrides": p_ov,
         "local_overrides": l_ov,
     }
 
@@ -969,13 +1078,20 @@ def check_write_allowed(
     if state["global_overrides"].get(key) is False:
         g_extra = f' --global-config "{gpath}"' if gpath != default_global else ""
         re_cmds.append(f'python3 "{cli_path}" config set {flag} --scope global{g_extra}')
+    if state.get("parent_local_overrides", {}).get(key) is False and reports_dir is not None:
+        re_cmds.append(f'python3 "{cli_path}" config set {flag} --scope local --reports-dir "{reports_dir.parent}"')
     if state["local_overrides"].get(key) is False and reports_dir is not None:
         re_cmds.append(f'python3 "{cli_path}" config set {flag} --scope local --reports-dir "{reports_dir}"')
     lines = [
         f"LOCKED: {action} edits are disabled ({key}=false).",
         f"  Global overrides: {state['global_overrides'] or '{}'} ({state['global_config_path']})",
         f"  Local overrides:  {state['local_overrides'] or '{}'} ({state['local_config_path'] or 'none'})",
-    ] + [f"  To re-enable: {c}" for c in re_cmds]
+    ]
+    if state.get("parent_local_overrides"):
+        lines.append(
+            f"  Parent overrides: {state['parent_local_overrides']} ({state['parent_local_config_path']})"
+        )
+    lines.extend(f"  To re-enable: {c}" for c in re_cmds)
     return False, res, lines
 
 
@@ -990,6 +1106,8 @@ def enforce_manuscript_write_lock(
     """Unified fail-closed write-lock gate shared by all manuscript-mutating CLI commands."""
     if dry_run:
         return True, []
+    if global_config is not None and str(global_config).strip() == "":
+        raise ValueError("--global-config cannot be empty.")
     gpath = Path(os.path.abspath(global_config)) if global_config else None
     candidate_rdirs: list[Path] = []
     seen: set[str] = set()
@@ -1029,6 +1147,9 @@ def enforce_manuscript_write_lock(
 def cmd_config(args: argparse.Namespace) -> int:
     if args.reports_dir is not None and str(args.reports_dir).strip() == "":
         print("ERROR: --reports-dir cannot be empty.", file=sys.stderr)
+        return 1
+    if args.global_config is not None and str(args.global_config).strip() == "":
+        print("ERROR: --global-config cannot be empty.", file=sys.stderr)
         return 1
     global_path = Path(os.path.abspath(args.global_config)) if args.global_config else _default_global_config_path()
     reports_dir = Path(os.path.abspath(args.reports_dir)) if args.reports_dir else None
@@ -1100,6 +1221,10 @@ def cmd_config(args: argparse.Namespace) -> int:
                 f"Effective allow_plugin_edits     = {eff['allow_plugin_edits']}",
                 f"Global config: {state['global_config_path']} ({state['global_overrides'] or 'defaults'})",
             ]
+            if state.get("parent_local_overrides"):
+                lines.append(
+                    f"Parent config: {state['parent_local_config_path']} ({state['parent_local_overrides']})"
+                )
             if state["local_config_path"]:
                 lines.append(f"Local config:  {state['local_config_path']} ({state['local_overrides'] or 'defaults'})")
             emit(state, args.json, lines)

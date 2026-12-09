@@ -16,7 +16,7 @@ Review real-world friction captured during manuscript reviews or synthesis runs 
 
 Read [report_contract.md](../../shared/references/report_contract.md) §5 before starting.
 
-*(Throughout commands below, `<plugin_dir>` is the plugin root two levels above this `SKILL.md`, default `~/.gemini/config/plugins/manuscript-studio`.)*
+*(Throughout commands below, `<plugin_dir>` is the resolved real path two levels above this `SKILL.md`; see `report_contract.md` §0 for Antigravity, Claude Code, and OpenAI Codex tool mappings.)*
 
 ## Guardrails
 
@@ -40,7 +40,7 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" config check \
   --action plugin [--reports-dir "<manuscript_dir>/manuscript_reports"]
 ```
    - If this exits non-zero (`LOCKED`), **STOP IMMEDIATELY**—do not propose or apply edits to `<plugin_dir>`; show the lock output and re-enable command to the user.
-2. Scan `<manuscript_dir>/manuscript_reports/skill_feedback/*.md` (and any direct feedback from the user prompt).
+2. Scan both `<manuscript_dir>/manuscript_reports/skill_feedback/*.md` (legacy flat) and `<manuscript_dir>/manuscript_reports/*/skill_feedback/*.md` (all timestamped agent/model run folders, noting which agent/model logged each friction note), plus any direct feedback from the user prompt.
    - If zero feedback files exist and the user gave no direct improvement request, report *"No skill friction notes recorded in this round—plugin needs no changes"* and stop cleanly.
 3. Check `<plugin_dir>` git state (`git -C "<plugin_dir>" status --short`). If `<plugin_dir>` has unrelated uncommitted edits, flag them to the user before proceeding.
 

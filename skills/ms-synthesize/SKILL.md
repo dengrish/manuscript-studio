@@ -21,7 +21,7 @@ The primary executing skill in `manuscript-studio`: runs approved tool fixes and
 
 Read [report_contract.md](../../shared/references/report_contract.md), [writing_contract.md](../../shared/references/writing_contract.md), [section_guidelines.md](../../shared/references/section_guidelines.md), and [venue_guides.md](../../shared/references/venue_guides.md) before editing.
 
-*(Throughout commands below, `<plugin_dir>` is the plugin root two levels above this `SKILL.md`, default `~/.gemini/config/plugins/manuscript-studio`.)*
+*(Throughout commands below, `<plugin_dir>` is the resolved real path two levels above this `SKILL.md`; see `report_contract.md` §0 for Antigravity, Claude Code, and OpenAI Codex tool mappings.)*
 
 ## Non-Negotiable Guardrails
 
@@ -36,17 +36,19 @@ Read [report_contract.md](../../shared/references/report_contract.md), [writing_
 ## Causality-Ordered Pipeline
 
 ### Stage 0 — Write-Lock Check, Discovery, Report Inventory & Mode Routing
-1. Locate the manuscript bundle (`draft.md` or `*.template.md`, `SUPPLEMENTARY*.md`, `REFERENCES*.md`, `SHELVED_RESULTS.md` or legacy `CUT_FINDINGS.md`, `numbers.json`, `COVER_LETTER.md`, `FIGURE_SPEC.md`, `RESPONSE_TO_REVIEWERS.md`, `verify_*.py`) and `<manuscript_dir>/manuscript_reports/`.
-2. **Enforce Manuscript Write Lock FIRST:**
+1. Locate the manuscript bundle (`draft.md` or `*.template.md`, `SUPPLEMENTARY*.md`, `REFERENCES*.md`, `SHELVED_RESULTS.md` or legacy `CUT_FINDINGS.md`, `numbers.json`, `COVER_LETTER.md`, `FIGURE_SPEC.md`, `RESPONSE_TO_REVIEWERS.md`, `verify_*.py`) and resolve the active `<run_dir>`:
+   - Use `<run_dir>` passed by `/ms-studio` or explicitly specified by the user (`--reports-dir <run_dir>`);
+   - Otherwise inspect `<manuscript_dir>/manuscript_reports/`: if timestamped `<YYYY-MM-DD_HHMMSS>_<agent>_<model>` run folders contain active reports, target the latest one (if multiple active run folders from different agents/models exist, list them and ask the user which run folder(s) to synthesize); if reports sit directly in legacy flat `<manuscript_dir>/manuscript_reports/`, use that directory; if zero reports exist (polish-only mode), initialize a labeled `<run_dir>` via `init-run` for backups.
+2. **Enforce Manuscript Write Lock FIRST** (automatically inherits root `<manuscript_dir>/manuscript_reports/studio_config.json`):
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" config check \
-  --action manuscript --reports-dir "<manuscript_dir>/manuscript_reports"
+  --action manuscript --reports-dir "<run_dir>"
 ```
    - If this exits non-zero (`LOCKED`), **STOP IMMEDIATELY**—do not build `SYNTHESIS_PLAN.md`, run compute, or modify any file; show the lock output and re-enable command to the user.
 3. Run `report_tools.py inventory` and `report_tools.py preflight` (with active venue hard caps):
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" inventory \
-  --reports-dir "<manuscript_dir>/manuscript_reports" \
+  --reports-dir "<run_dir>" \
   --manuscript "<draft_path>" [--manuscript "<supp_path>" ...] [--manuscript "<refs_path>"]
 python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
   --draft "<draft_path>" [--supp "<supp_path>" ...] [--refs "<refs_path>"] \
@@ -80,7 +82,7 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" snapshot \
   --files "<draft_path>" ["<supp_path>" ...] ["<refs_path>"] "<shelved_path>" \
   ["<numbers_json>"] ["<cover_letter>"] ["<figure_spec>"] ["<response_to_reviewers>"] \
   ["<scripts_or_tool_files_to_edit_or_create>" ...] \
-  --out "<manuscript_dir>/manuscript_reports/backups/<YYYYMMDD_HHMMSS>"
+  --out "<run_dir>/backups/<YYYYMMDD_HHMMSS>"
 ```
 Record the printed rollback command for the final closeout report.
 
@@ -96,7 +98,7 @@ Record the printed rollback command for the final closeout report.
    4. **`/ms-expand` (`EXP-*`), `/ms-novelty` (`LIT-*` `novelty_analysis`), `/ms-peer-review` (`REV-*` `rebuttal_experiment` / `major_revision_blocker`), and any compute-bearing `/ms-open` (`OPEN-*`) cards:** Run approved new analyses and reviewer-requested experiments.
 2. Enforce strict compute hygiene on every script: one focused question per script, falsificationist framing (never tune to "confirm"), explicit in-code assertions (optimizer bounds, physical validity, `None` lookups), log raw inputs, exact denominators, all tested subgroups, and negative controls.
 3. **Mandatory Adversarial Diagnostics Gate:** Before updating `numbers.json` or writing any new result into the draft, invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, Role `Adversarial Compute Auditor`) to audit every newly produced script and output against the 9-point `/ms-scrutinize` checklist (including Axis 9 anti-false-falsification checks). Downgrade or flag any failing claim.
-4. Write `manuscript_reports/EXPERIMENT_LOG.md` documenting each executed `Rec-ID`, script path, exact raw/rounded metrics, units/denominators, statistical test, falsification outcome (`CONFIRMED` / `PARTIAL_OR_NARROWED` / `FALSIFIED` / `NULL`), and adversarial audit verdict.
+4. Write `<run_dir>/EXPERIMENT_LOG.md` documenting each executed `Rec-ID`, script path, exact raw/rounded metrics, units/denominators, statistical test, falsification outcome (`CONFIRMED` / `PARTIAL_OR_NARROWED` / `FALSIFIED` / `NULL`), and adversarial audit verdict.
 5. **Gate 2 (Mandatory whenever Stage 1 ran experiments, unless `--autonomous`):** Summarize `EXPERIMENT_LOG.md` to the user and confirm how verified, narrowed, falsified, or new findings should be placed (Main Results vs. Supplement vs. `SHELVED_RESULTS.md`) before touching manuscript prose (under `--autonomous`, apply the Guardrail #2 policy—strictly narrowing/shelving `FALSIFIED` claims—and log the decision). Record Gate-2 placement decisions explicitly in `EXPERIMENT_LOG.md` (they supersede `SYNTHESIS_PLAN.md` wherever outcomes differed).
 
 ---
@@ -140,10 +142,10 @@ Load [writing_contract.md](../../shared/references/writing_contract.md) (plus in
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" renumber \
   --draft "<draft_path>" [--supp "<supp_path>" ...] [--refs "<refs_path>"] \
-  --reports-dir "<manuscript_dir>/manuscript_reports" --citations --dry-run
+  --reports-dir "<run_dir>" --citations --dry-run
 python3 "<plugin_dir>/shared/scripts/report_tools.py" renumber \
   --draft "<draft_path>" [--supp "<supp_path>" ...] [--refs "<refs_path>"] \
-  --reports-dir "<manuscript_dir>/manuscript_reports" --citations
+  --reports-dir "<run_dir>" --citations
 ```
    - **Figures, Tables & Supplementary Notes:** Inspect `HARD_INVARIANTS.sequential_order_issues` from `preflight` / `audit-diff` (which reports exact first-appearance order and suggested remaps read-only), apply label/caption/section-order/image-path updates cleanly via explicit `edit_file` calls, and re-verify zero missing anchors and zero out-of-order warnings in Step 2.
 2. **Deterministic Diff Audit (`report_tools.py audit-diff`) + Local Verifiers:**
@@ -164,12 +166,12 @@ Also run any project-local `verify_*.py` (on `*.template.md`, remind the user to
    - In both modes: verify all 8 Semantic, Calibration & Provenance Locks (`writing_contract.md` §5), zero prose em/spaced-en dashes, zero AI staging/puffery, zero stylistic humanizer regressions on archival Supplements, and clean finalized figure legends (if rendered).
 5. Fix any `BLOCKER` or `MAJOR` audit finding and re-verify (max **2 rounds**).
 6. **Log & Archive Completed Round (Report Synthesis Mode only):**
-   - Write `manuscript_reports/IMPLEMENTATION_LOG.md` mapping every `Rec-ID` across all ingested reports to `IMPLEMENTED`, `REJECTED`, `DEFERRED`, or `BLOCKED` with 1-line proof.
-   - If any `DEFERRED` or `BLOCKED` items remain, write a compact `manuscript_reports/DEFERRED_BACKLOG.md` carrying them forward so they are not lost when archiving.
-   - Move the completed round's reports and logs into `manuscript_reports/history/` (never deleting `backups/`, and keeping `DEFERRED_BACKLOG.md` active if created):
+   - Write `<run_dir>/IMPLEMENTATION_LOG.md` mapping every `Rec-ID` across all ingested reports to `IMPLEMENTED`, `REJECTED`, `DEFERRED`, or `BLOCKED` with 1-line proof.
+   - If any `DEFERRED` or `BLOCKED` items remain, write a compact `<run_dir>/DEFERRED_BACKLOG.md` carrying them forward so they are not lost when archiving.
+   - Move the completed round's reports and logs into `<run_dir>/history/` (never deleting `backups/` or `run_meta.json`, and keeping `DEFERRED_BACKLOG.md` active if created):
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" archive-round \
-  --reports-dir "<manuscript_dir>/manuscript_reports" \
+  --reports-dir "<run_dir>" \
   [--label wave1] [--keep-file DEFERRED_BACKLOG.md]
 ```
    *(Pass `--label wave1` when archiving an intermediate `--skip-polish` Wave-1 pass so `/ms-review --wave 2` can easily identify its archived `IMPLEMENTATION_LOG.md` and `EXPERIMENT_LOG.md`.)*
@@ -182,4 +184,4 @@ Deliver a concise summary containing:
 2. **Science & Experiments Summary:** Headline outcomes from `EXPERIMENT_LOG.md` (if Stage 1 ran).
 3. **Key Manuscript & Tool Changes:** Cuts shelved to `SHELVED_RESULTS.md` (+ pure bloat deleted + orphaned refs removed), structural/literature/peer-review updates, tool patches/packaging/Methods alignment (noting any separate tool repo with uncommitted changes to review/commit), figure placeholders embedded (or final rendered figures if `--render-figures`), and density/prose highlights.
 4. **Verification Verdict:** `audit-diff` (`HARD_INVARIANTS`, numeric & `{{placeholder}}` diff accounting, word counts, `STYLE_DIAGNOSTICS`), local `verify_*.py`, tool unit/smoke test verdict (if `TOOL-*` ran), and fresh diff-auditor verdict.
-5. **Next Step, Pending Figure Placeholders, Rollback & Optional Plugin Evolution:** If `--skip-polish` ran after Wave 1, explicitly recommend running **`/ms-review --wave 2`** on the updated manuscript next (followed by a final full `/ms-synthesize`). Otherwise list any `<!-- FIGURE-PLACEHOLDER -->` blocks ready for `/ms-figures render` when finalized, any `build.py` rebuild reminder on `*.template.md`, plus the persistent backup path and exact `report_tools.py restore` rollback command. Check `report_tools.py config check --action plugin --reports-dir "<manuscript_dir>/manuscript_reports"`—only if plugin edits are enabled, optionally log real friction to `manuscript_reports/skill_feedback/ms-synthesize.md` (per `report_contract.md` §5; never edit `<plugin_dir>` directly), list any `skill_feedback/*.md` files, and suggest running **`/ms-evolve`** as an optional follow-up.
+5. **Next Step, Pending Figure Placeholders, Rollback & Optional Plugin Evolution:** If `--skip-polish` ran after Wave 1, explicitly recommend running **`/ms-review --wave 2`** on the updated manuscript next (inside `<run_dir>`, followed by a final full `/ms-synthesize`). Otherwise list any `<!-- FIGURE-PLACEHOLDER -->` blocks ready for `/ms-figures render` when finalized, any `build.py` rebuild reminder on `*.template.md`, plus the persistent backup path and exact `report_tools.py restore` rollback command. Check `report_tools.py config check --action plugin --reports-dir "<run_dir>"`—only if plugin edits are enabled, optionally log real friction to `<run_dir>/skill_feedback/ms-synthesize.md` (per `report_contract.md` §5; never edit `<plugin_dir>` directly), list any `skill_feedback/*.md` files, and suggest running **`/ms-evolve`** as an optional follow-up.

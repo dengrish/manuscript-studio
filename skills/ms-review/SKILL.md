@@ -18,7 +18,7 @@ Run a full or targeted multi-specialist review in **two parallel waves**—keepi
 
 Read [report_contract.md](../../shared/references/report_contract.md) before starting.
 
-*(Throughout commands below, `<plugin_dir>` is the plugin root two levels above this `SKILL.md`, default `~/.gemini/config/plugins/manuscript-studio`.)*
+*(Throughout commands below, `<plugin_dir>` is the resolved real path two levels above this `SKILL.md`; see `report_contract.md` §0 for Antigravity, Claude Code, and OpenAI Codex tool mappings.)*
 
 ## Guardrails
 
@@ -54,19 +54,20 @@ Read [report_contract.md](../../shared/references/report_contract.md) before sta
    - Main draft (`draft.md`, or sibling `*.template.md` source when a build-compiled `.md` exists);
    - Companion files (`SUPPLEMENTARY*.md`, `REFERENCES*.md`, `numbers.json`, `SHELVED_RESULTS.md` or legacy `CUT_FINDINGS.md`, `FIGURE_SPEC.md`, `COVER_LETTER.md`);
    - Accompanying computational tool repository/package directory (if any).
-2. Check `<manuscript_dir>/manuscript_reports/`:
-   - **Fresh full review or `--wave 1`:** if reports from a prior round already exist, archive them cleanly before launching subagents so stale reports never contaminate Wave 2 or Step 3 `inventory --strict`:
+2. Resolve or initialize the run folder `<run_dir>` under `<manuscript_dir>/manuscript_reports/`:
+   - **If invoked by `/ms-studio` or given an explicit `--reports-dir <run_dir>`:** use that `<run_dir>` directly.
+   - **Fresh standalone review or `--wave 1`:** create a fresh timestamped, agent/model-labeled run folder so multiple same-day/multi-agent runs stay cleanly separated:
 ```bash
-python3 "<plugin_dir>/shared/scripts/report_tools.py" archive-round \
-  --reports-dir "<manuscript_dir>/manuscript_reports" \
-  --keep-file DEFERRED_BACKLOG.md
+python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run \
+  --reports-root "<manuscript_dir>/manuscript_reports" \
+  --agent "<antigravity|claude|codex>" --model "<active_model_id>"
 ```
-     *(Overwriting in place without archiving is only safe when re-running ALL existing reports; never leave unselected stale reports on disk during a partial preset run.)*
-   - **`--wave 2` only:** keep any fresh, current-round Wave-1 reports already in `manuscript_reports/` (do **not** archive them away before Wave 2 reads them), and if Wave 1 was already synthesized and archived (staged loop), locate the latest `manuscript_reports/history/round_*/IMPLEMENTATION_LOG.md` and `EXPERIMENT_LOG.md` (plus active `DEFERRED_BACKLOG.md` if present) to pass to Wave 2 as read-only context. If stale prior Wave-2 reports coexist with active Wave-1 reports, archive only those stale Wave-2 files via `report_tools.py archive-round --reports-dir "<manuscript_dir>/manuscript_reports" --only <stale_file.md>` (never bare `archive-round`, which moves all `*.md` files).
-3. Compute the canonical SHA-256 frontmatter block and inspect active write-lock settings (`studio_config.json`) ONCE so every subagent targets the exact same file snapshot:
+     *(If intentionally re-running inside an existing folder that already has prior-round reports, archive them first via `report_tools.py archive-round --reports-dir "<run_dir>" --keep-file DEFERRED_BACKLOG.md` so stale reports never contaminate Wave 2 or Step 3 `inventory --strict`.)*
+   - **`--wave 2` only:** target the active `<run_dir>` from Wave 1 (or the latest timestamped run folder under `<manuscript_dir>/manuscript_reports/`). Keep any fresh, current-round Wave-1 reports in `<run_dir>` intact, and if Wave 1 was already synthesized and archived (staged loop), locate the latest `<run_dir>/history/round_*/IMPLEMENTATION_LOG.md` and `EXPERIMENT_LOG.md` (plus active `DEFERRED_BACKLOG.md` if present) to pass to Wave 2 as read-only context. If stale prior Wave-2 reports coexist with active Wave-1 reports, archive only those stale Wave-2 files via `report_tools.py archive-round --reports-dir "<run_dir>" --only <stale_file.md>` (never bare `archive-round`, which moves all `*.md` files).
+3. Compute the canonical SHA-256 frontmatter block and inspect active write-lock settings (`studio_config.json`, automatically inheriting root `manuscript_reports/studio_config.json`) ONCE so every subagent targets the exact same file snapshot:
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" hash "<draft_path>" ["<supp_path>" ...] ["<refs_path>"]
-python3 "<plugin_dir>/shared/scripts/report_tools.py" config show --reports-dir "<manuscript_dir>/manuscript_reports"
+python3 "<plugin_dir>/shared/scripts/report_tools.py" config show --reports-dir "<run_dir>"
 ```
    *(If `config show` exits non-zero, warn the user about the invalid config and treat `allow_plugin_edits` as `false`; whenever `allow_plugin_edits` is `false`, omit `skill_feedback/` logging instructions from subagent prompts.)*
 4. Confirm target venue (from user prompt or manuscript context) and resolve the active skill set:
@@ -92,7 +93,7 @@ In a **single turn**, invoke one `invoke_subagent` (`TypeName: self`) per select
 
 Include in every Wave-1 subagent prompt:
 - Exact path to `<plugin_dir>/skills/<skill>/SKILL.md` ("Read and follow every step verbatim, including its mandatory independent self-review subagent and final `report_tools.py validate` command; if nested subagent spawning is blocked by host depth limits, save the draft report without fabricating `## Self-Review Audit Log` and return `NEEDS_TOP_LEVEL_SELF_REVIEW`");
-- Exact manuscript file paths, target venue, `<manuscript_dir>/manuscript_reports/` output path, and the precomputed `manuscript_files` / `manuscript_sha256` YAML block (plus the tool repo path for `ms-tool`);
+- Exact manuscript file paths, target venue, `<run_dir>` output path, and the precomputed `manuscript_files` / `manuscript_sha256` + `agent`/`model`/`run_id` YAML provenance block (plus the tool repo path for `ms-tool`);
 - Explicit guardrails: **"Strictly read-only on all manuscript, Supplement, codebase, and tool files—write ONLY your assigned report file (plus an optional `manuscript_reports/skill_feedback/<skill>.md` ONLY if you hit genuine plugin/tooling friction, per `report_contract.md` §5). Include 0–3 `adjacent_insight` cards if your vantage point surfaces a genuine cross-cutting blind spot outside your checklist (`report_contract.md` §2C). Do NOT read other specialist reports in `manuscript_reports/`."**
 - Return summary required: report path, validation status, recommendation count (`HIGH`/`MEDIUM`/`LOW`), and top 3 findings.
 
@@ -109,9 +110,9 @@ In a **single turn**, invoke one `invoke_subagent` (`TypeName: self`) per select
 
 Include in every Wave-2 subagent prompt:
 - Exact path to `<plugin_dir>/skills/<skill>/SKILL.md` ("Read and follow every step verbatim, including its mandatory independent self-review subagent and final `report_tools.py validate` command; if nested subagent spawning is blocked by host depth limits, save the draft report without fabricating `## Self-Review Audit Log` and return `NEEDS_TOP_LEVEL_SELF_REVIEW`"; for `ms-figures`, specify **Mode 1 `spec-and-review` ONLY — NEVER render images**);
-- Exact manuscript file paths, target venue, `<manuscript_dir>/manuscript_reports/` output path, and the precomputed `manuscript_files` / `manuscript_sha256` YAML block;
-- Exact list of Wave-1 context paths: either the completed active Wave-1 reports in `<manuscript_dir>/manuscript_reports/`, OR—when running `--wave 2` after a Wave-1 `/ms-synthesize --skip-polish` pass—the latest archived `IMPLEMENTATION_LOG.md` and `EXPERIMENT_LOG.md` in `<manuscript_dir>/manuscript_reports/history/` (plus active `DEFERRED_BACKLOG.md` if present);
-- Explicit guardrails: **"Strictly read-only on all manuscript, Supplement, codebase, and figure files—write ONLY your assigned report file (plus an optional `manuscript_reports/skill_feedback/<skill>.md` ONLY if you hit genuine plugin/tooling friction, per `report_contract.md` §5). Include 0–3 `adjacent_insight` cards if your vantage point surfaces a genuine cross-cutting blind spot outside your checklist (`report_contract.md` §2C). Read the listed Wave-1 reports or Wave-1 synthesis logs to avoid duplicating proposals, respect already-rejected items and falsification outcomes, ground your recommendations in verified facts, link exact active Wave-1 IDs in `Depends On` / `Potential Conflicts` where relevant, verify every manuscript quote directly, and never treat unexecuted Wave-1 proposals as settled facts."**
+- Exact manuscript file paths, target venue, `<run_dir>` output path, and the precomputed `manuscript_files` / `manuscript_sha256` + `agent`/`model`/`run_id` YAML provenance block;
+- Exact list of Wave-1 context paths: either the completed active Wave-1 reports in `<run_dir>`, OR—when running `--wave 2` after a Wave-1 `/ms-synthesize --skip-polish` pass—the latest archived `IMPLEMENTATION_LOG.md` and `EXPERIMENT_LOG.md` in `<run_dir>/history/` (plus active `DEFERRED_BACKLOG.md` if present);
+- Explicit guardrails: **"Strictly read-only on all manuscript, Supplement, codebase, and figure files—write ONLY your assigned report file inside `<run_dir>` (plus an optional `<run_dir>/skill_feedback/<skill>.md` ONLY if you hit genuine plugin/tooling friction, per `report_contract.md` §5). Include 0–3 `adjacent_insight` cards if your vantage point surfaces a genuine cross-cutting blind spot outside your checklist (`report_contract.md` §2C). Read the listed Wave-1 reports or Wave-1 synthesis logs to avoid duplicating proposals, respect already-rejected items and falsification outcomes, ground your recommendations in verified facts, link exact active Wave-1 IDs in `Depends On` / `Potential Conflicts` where relevant, verify every manuscript quote directly, and never treat unexecuted Wave-1 proposals as settled facts."**
 - Return summary required: report path, validation status, recommendation count (`HIGH`/`MEDIUM`/`LOW`), and top 3 findings.
 
 Wait for all Wave-2 subagents to complete (completing any `NEEDS_TOP_LEVEL_SELF_REVIEW` verification + specialist revision before Step 3).
@@ -120,7 +121,7 @@ Wait for all Wave-2 subagents to complete (completing any `NEEDS_TOP_LEVEL_SELF_
 1. Run strict inventory across the blackboard directory:
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" inventory \
-  --reports-dir "<manuscript_dir>/manuscript_reports" \
+  --reports-dir "<run_dir>" \
   --manuscript "<draft_path>" [--manuscript "<supp_path>" ...] [--manuscript "<refs_path>"] \
   --strict [--triage-md]
 ```
@@ -129,7 +130,7 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" inventory \
    - **Reports Table:** Wave, skill, clickable report link, card count (`HIGH`/`MEDIUM`/`LOW`), self-review status, and any skipped/failed skills.
    - **Top Convergent & `HIGH`-Priority Findings:** Highlight issues flagged independently across waves (e.g., `/ms-scrutinize` + `/ms-peer-review`).
    - **Cross-Report Conflicts & Dependencies:** Summarize all conflicts detected by `inventory` and key Wave-2 → Wave-1 `Depends On` chains.
-   - **Next Step:** If `allow_plugin_edits` is enabled and `/ms-review` itself hit real orchestration friction, optionally log it to `manuscript_reports/skill_feedback/ms-review.md` per `report_contract.md` §5. Report active write-lock status from `config show`:
+   - **Next Step:** If `allow_plugin_edits` is enabled and `/ms-review` itself hit real orchestration friction, optionally log it to `<run_dir>/skill_feedback/ms-review.md` per `report_contract.md` §5. Report active write-lock status from `config show`:
      - If `allow_manuscript_edits` is `true` and `--wave 1` ran alone: invite the user to triage Wave-1 cards and either run `/ms-synthesize --skip-polish` followed by `/ms-review --wave 2` (staged science-first loop) or run `/ms-review --wave 2` directly before a single synthesis pass.
      - If `allow_manuscript_edits` is `true` after a full or `--wave 2` run: invite the user to triage card statuses and run `/ms-synthesize` (mentioning `/ms-evolve` only when `allow_plugin_edits` is `true` and feedback notes exist).
      - If edits are disabled: state clearly that the studio is in read-only review mode and omit `/ms-synthesize` / `/ms-evolve` prompts.

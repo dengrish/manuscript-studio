@@ -3,7 +3,7 @@
 
 Thin CLI dispatcher backed by three focused modules in this directory:
   - ms_core.py       : I/O, single-pass Markdown scanner, span masking, YAML frontmatter
-  - ms_reports.py    : hash, validate, inventory, snapshot, restore, archive-round, config
+  - ms_reports.py    : init-run, hash, validate, inventory, snapshot, restore, archive-round, config
   - ms_manuscript.py : read-only preflight & audit-diff (incl. sequential order checks),
                        plus transactional citations-only renumber
 """
@@ -23,6 +23,7 @@ from ms_reports import (  # noqa: E402
     cmd_archive_round,
     cmd_config,
     cmd_hash,
+    cmd_init_run,
     cmd_inventory,
     cmd_restore,
     cmd_snapshot,
@@ -33,6 +34,17 @@ from ms_reports import (  # noqa: E402
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Deterministic tooling for manuscript-studio.")
     sub = p.add_subparsers(dest="command", required=True)
+
+    p_init = sub.add_parser(
+        "init-run",
+        help="Create a timestamped, agent/model-labeled run folder under manuscript_reports/.",
+    )
+    p_init.add_argument("--reports-root", required=True, help="Root manuscript_reports directory.")
+    p_init.add_argument("--agent", help="Agent runtime name (e.g., antigravity, claude, codex).")
+    p_init.add_argument("--model", help="Active model identifier (e.g., gemini-3.1-pro, claude-opus-4-6, gpt-5.4).")
+    p_init.add_argument("--label", help="Optional short tag (e.g., skill name or preset).")
+    p_init.add_argument("--json", action="store_true")
+    p_init.set_defaults(func=cmd_init_run)
 
     p_hash = sub.add_parser("hash", help="Compute SHA-256 frontmatter block for manuscript files.")
     p_hash.add_argument("files", nargs="+")

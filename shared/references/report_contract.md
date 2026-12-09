@@ -2,13 +2,44 @@
 
 All 11 specialist skills in `manuscript-studio` are **read-only on manuscript and codebase files** during review and report generation (with `/ms-figures render` as the sole explicit, user-triggered end-of-pipeline rendering exception). They communicate exclusively by writing one standardized Markdown report into a shared blackboard directory, which `/ms-synthesize` ingests, reconciles, and executes (when manuscript edits are enabled via `report_tools.py config`).
 
-> **Resolving `<plugin_dir>`:** Throughout all `SKILL.md` commands, `<plugin_dir>` is the `manuscript-studio` root directory—two directory levels above any `skills/<name>/SKILL.md` file (default global install path: `~/.gemini/config/plugins/manuscript-studio`).
+> **Resolving `<plugin_dir>` (Cross-Agent Safe):** Throughout all `SKILL.md` commands, `<plugin_dir>` is the resolved real path (`realpath`) two directory levels above any `skills/<name>/SKILL.md` file (automatically following symlinks whether installed in Antigravity `~/.gemini/config/plugins/manuscript-studio`, Claude Code `~/.claude/skills/ms-*` or `--plugin-dir`, or OpenAI Codex `~/.codex/skills/ms-*` / `~/.agents/skills/ms-*`).
+
+## 0. Cross-Agent Runtime Mapping (Antigravity, Claude Code & OpenAI Codex)
+
+`manuscript-studio` uses abstract tool verbs in its `SKILL.md` files—map them cleanly to your active host runtime:
+
+| Operation in `SKILL.md` | Google Antigravity | Claude Code | OpenAI Codex CLI |
+|---|---|---|---|
+| **Spawn fresh subagent** | `invoke_subagent` (`TypeName: research` offline; `TypeName: self` for web/vision/report writing) | `Agent` / `Task` (`Explore` or read-only prompt offline; general-purpose with explicit read-only guardrail for web/vision/report writing) | `spawn_agent` (read-only/restricted prompt; if multi-agent is unavailable in the session, run waves/self-reviews sequentially in clean verification passes) |
+| **Message / resume subagent** | `send_message` | Resume agent by ID / `SendMessage` | `send_input` (or follow-up turn) |
+| **Read / inspect PNG / edit** | `read_file` / `edit_file` | `Read` / `Edit` | File read / `view_image` / `apply_patch` |
+| **Run CLI scripts** | `run_command` (`python3 ...`) | `Bash` (`python3 ...`) | `shell` (`python3 ...`) |
 
 ---
 
-## 1. Blackboard Directory & Fixed Filenames
+## 1. Blackboard Directory, Timestamped Agent/Model Run Folders & Fixed Filenames
 
-Default location: `<manuscript_dir>/manuscript_reports/` (overrideable if the user specifies another directory). Because every specialist owns a distinct filename, any subset of skills can run in any order—or in parallel—without file-write collisions.
+Root blackboard directory: `<manuscript_dir>/manuscript_reports/`.
+
+**Timestamped, Agent/Model-Labeled Run Folders (`<run_dir>`):** To allow multiple runs per day across different agents and models (Antigravity/Gemini, Claude Code/Claude, Codex/GPT) without overwriting or confusing outputs, every run initializes a dedicated, chronologically sortable subfolder via `report_tools.py init-run`:
+
+```bash
+python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run \
+  --reports-root "<manuscript_dir>/manuscript_reports" \
+  --agent "<antigravity|claude|codex>" --model "<active_model_id>" [--label "<tag>"]
+```
+
+This creates:
+`<manuscript_dir>/manuscript_reports/<YYYY-MM-DD_HHMMSS>_<agent>_<model>/` (plus `run_meta.json`, ignored by `inventory` and preserved by `archive-round`), e.g.:
+- `manuscript_reports/2026-12-09_091522_antigravity_gemini-3.1-pro/`
+- `manuscript_reports/2026-12-09_113045_claude_claude-opus-4-6/`
+- `manuscript_reports/2026-12-09_144510_codex_gpt-5.4/`
+
+- **Orchestrated runs (`/ms-studio`, `/ms-review`):** Initialize `<run_dir>` once in Step 0 and pass `<run_dir>` to every specialist subagent, `/ms-synthesize`, `backups/`, `history/`, and `skill_feedback/`.
+- **Standalone specialist runs:** Initialize `<run_dir>` with `--label <skill>` (or write into an existing `<run_dir>` explicitly named by the user). Legacy flat `<manuscript_dir>/manuscript_reports/` directories remain 100% supported when explicitly targeted.
+- **Per-manuscript write locks:** `<manuscript_dir>/manuscript_reports/studio_config.json` stays at the root `manuscript_reports/` level and is **automatically inherited** (fail-closed) by every timestamped `<run_dir>` underneath it.
+
+Because every specialist owns a distinct filename inside `<run_dir>`, any subset of skills can run in any order—or in parallel—without file-write collisions:
 
 | Filename | Skill | Wave | Rec-ID Prefix | Role |
 |---|---|---|---|---|
@@ -49,6 +80,9 @@ Every specialist report MUST contain:
 ---
 skill: ms-novelty
 generated_at: "2026-12-08T22:45:00Z"
+agent: "claude"                                       # optional provenance from init-run
+model: "claude-opus-4-6"                              # optional provenance from init-run
+run_id: "2026-12-08_224500_claude_claude-opus-4-6"    # optional provenance from init-run
 manuscript_files:
   - draft.md
   - SUPPLEMENTARY.md
@@ -60,7 +94,7 @@ self_review_status: PASSED # PASSED | PASSED_WITH_CAVEATS
 recommendation_count: 4
 ---
 ```
-*(Generate exact `manuscript_files` and 64-char hex `manuscript_sha256` entries via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <draft_path> [<supp_path> ...]`—never fabricate placeholder hashes. If a sibling `*.template.md` exists alongside a rendered `.md`, target the `*.template.md` source and note the companion rendered file.)*
+*(Generate exact `manuscript_files` and 64-char hex `manuscript_sha256` entries via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <draft_path> [<supp_path> ...]`, and `agent`/`model`/`run_id` via `report_tools.py init-run`—never fabricate placeholder hashes. If a sibling `*.template.md` exists alongside a rendered `.md`, target the `*.template.md` source and note the companion rendered file.)*
 
 ### B. Executive Summary & Skill-Specific Tables
 A concise 3–6 sentence executive summary followed by any structured diagnostic tables required by that skill (e.g., Prior-Art Overlap Matrix, Reverse Outline, Word-Budget Savings Table, Statistical Audit Matrix).
@@ -155,7 +189,7 @@ Every archived entry in `SHELVED_RESULTS.md` uses this structured header so `/ms
 
 ## 5. Optional Skill-Feedback Protocol (`skill_feedback/<skill>.md`)
 
-Every skill in `manuscript-studio` (all 15: the 11 specialists, `/ms-studio`, `/ms-review`, `/ms-synthesize`, and `/ms-evolve`) may **optionally** write `<manuscript_dir>/manuscript_reports/skill_feedback/<skill>.md` **ONLY when it hits genuine, concrete friction during execution** (skip if `allow_plugin_edits` is disabled via `report_tools.py config`, or when the run was smooth; when invoked standalone outside `/ms-review`, run `report_tools.py config check --action plugin --reports-dir "<manuscript_dir>/manuscript_reports"` before writing a feedback file):
+Every skill in `manuscript-studio` (all 15: the 11 specialists, `/ms-studio`, `/ms-review`, `/ms-synthesize`, and `/ms-evolve`) may **optionally** write `<run_dir>/skill_feedback/<skill>.md` (or `<manuscript_dir>/manuscript_reports/skill_feedback/<skill>.md` in legacy flat layouts) **ONLY when it hits genuine, concrete friction during execution** (skip if `allow_plugin_edits` is disabled via `report_tools.py config`, or when the run was smooth; when invoked standalone outside `/ms-review`, run `report_tools.py config check --action plugin --reports-dir "<run_dir>"` before writing a feedback file):
 
 - **Default is write nothing:** If the skill ran smoothly, create **zero** feedback files—never invent busywork suggestions.
 - **Parallel-safe, append-safe & `inventory`-safe:** Each skill owns its own filename inside `skill_feedback/`, avoiding parallel write collisions and staying invisible to `report_tools.py inventory` and `archive-round`. If `skill_feedback/<skill>.md` already exists from an earlier un-evolved round, **append** new dated entries rather than overwriting prior notes.

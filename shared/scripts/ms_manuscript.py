@@ -227,13 +227,18 @@ def _count_words(text: str) -> int:
 
 
 def _looks_like_doc_title_h1(heading: str, role: str) -> bool:
+    if re.match(r"^\d+[.)]\s+", heading):
+        return False
     return role == "other" or (bool(re.search(r"[:—-]", heading)) and len(heading.split()) >= 4)
 
 
 def _split_sections(scanned: list[MdLine]) -> list[dict[str, Any]]:
     has_fm = any(ln.in_frontmatter for ln in scanned)
     non_fm = [ln for ln in scanned if not ln.in_fence and not ln.in_frontmatter]
-    first_nonempty_idx = next((i for i, ln in enumerate(non_fm) if ln.text.strip()), None)
+    first_nonempty_idx = next(
+        (i for i, ln in enumerate(non_fm) if ln.text.strip() and not re.fullmatch(r"<!--.*?-->", ln.text.strip())),
+        None,
+    )
 
     core_roles = {"abstract", "intro", "results", "discussion"}
     hybrid_h1_roles = {"methods", "legends", "references", "backmatter"}
@@ -263,17 +268,14 @@ def _split_sections(scanned: list[MdLine]) -> list[dict[str, Any]]:
             h2_roles.append(_classify_section(ln.text[2:].strip()))
 
     h2_core = sum(1 for r in h2_roles if r in core_roles)
-    split_level = (
-        1
-        if ((h1_rec_eff >= 2 and (h2_core == 0 or h1_core_eff >= 1)) or (h1_rec_eff == 1 and not h2_roles))
-        else 2
-    )
+    h1_wins_over_h2 = h2_core == 0 or h1_core_eff >= 2 or (h1_core_eff == 1 and h2_core <= 1)
+    split_level = 1 if ((h1_rec_eff >= 2 and h1_wins_over_h2) or (h1_rec_eff == 1 and not h2_roles)) else 2
     keep_first_h1_in_preamble = (
         split_level == 1
         and first_is_title_h1
         and (
-            not has_fm
-            or bool(later_h1_roles & {"abstract", "intro", "results"})
+            (not has_fm and first_h1_role not in {"intro", "results"})
+            or (first_h1_role == "other" and bool(later_h1_roles & {"abstract", "intro", "results"}))
             or (first_h1_role != "other" and first_h1_role in later_h1_roles)
         )
     )
@@ -281,22 +283,22 @@ def _split_sections(scanned: list[MdLine]) -> list[dict[str, Any]]:
     sections: list[dict[str, Any]] = []
     cur_heading = "__PREAMBLE__"
     cur_lines: list[MdLine] = []
+    in_hybrid_h1 = False
     for i, ln in enumerate(non_fm):
-        if ln.heading_level == split_level:
+        if split_level == 2 and ln.heading_level == 1 and i != first_nonempty_idx:
+            if _classify_section(ln.text[1:].strip()) in hybrid_h1_roles:
+                sections.append({"heading": cur_heading, "lines": cur_lines})
+                cur_heading = ln.text[1:].strip()
+                cur_lines = []
+                in_hybrid_h1 = True
+                continue
+            in_hybrid_h1 = False
+        if ln.heading_level == split_level and not in_hybrid_h1:
             if i == first_nonempty_idx and keep_first_h1_in_preamble:
                 cur_lines.append(ln)
                 continue
             sections.append({"heading": cur_heading, "lines": cur_lines})
             cur_heading = ln.text[split_level:].strip()
-            cur_lines = []
-        elif (
-            split_level == 2
-            and ln.heading_level == 1
-            and i != first_nonempty_idx
-            and _classify_section(ln.text[1:].strip()) in hybrid_h1_roles
-        ):
-            sections.append({"heading": cur_heading, "lines": cur_lines})
-            cur_heading = ln.text[1:].strip()
             cur_lines = []
         else:
             cur_lines.append(ln)

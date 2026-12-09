@@ -18,7 +18,7 @@ Run the complete, staged **Science-First → Design & Polish** cycle in one comm
 
 Read [report_contract.md](../../shared/references/report_contract.md), [ms-review](../ms-review/SKILL.md), and [ms-synthesize](../ms-synthesize/SKILL.md) before starting.
 
-*(Throughout commands below, `<plugin_dir>` is the plugin root two levels above this `SKILL.md`, default `~/.gemini/config/plugins/manuscript-studio`.)*
+*(Throughout commands below, `<plugin_dir>` is the resolved real path two levels above this `SKILL.md`; see `report_contract.md` §0 for Antigravity, Claude Code, and OpenAI Codex tool mappings.)*
 
 ## Guardrails
 
@@ -38,19 +38,26 @@ Read [report_contract.md](../../shared/references/report_contract.md), [ms-revie
 
 ## Procedure
 
-### Step 0 — Shared Discovery, Write-Lock Check & Flow Routing
+### Step 0 — Shared Discovery, Write-Lock Check, Run Folder Initialization & Flow Routing
 1. Discover the manuscript bundle (`draft.md` or sibling `*.template.md`, Supplements, References, `numbers.json`, `SHELVED_RESULTS.md` / `CUT_FINDINGS.md`, accompanying computational tool repo if any), `<manuscript_dir>/manuscript_reports/`, and target venue.
-2. Inspect active write locks:
+2. Inspect active write locks FIRST:
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" config show \
   --reports-dir "<manuscript_dir>/manuscript_reports"
 ```
-3. Route cleanly:
-   - **If `config show` exits non-zero (invalid JSON, unknown key, or broken symlink):** **STOP IMMEDIATELY** and report the config error without running review subagents or edits.
-   - **`allow_manuscript_edits == false` OR `--review-only`:** Follow [ms-review](../ms-review/SKILL.md) (full read-only `Wave 1 → Wave 2`), note that edits are disabled / review-only was requested, and stop cleanly.
-   - **`--single-synth`:** Follow [ms-review](../ms-review/SKILL.md) (`Wave 1 → Wave 2`), then [ms-synthesize](../ms-synthesize/SKILL.md) (full pass, forwarding `--render-figures` if requested), then Step 5 closeout.
-   - **Single-wave explicit subset:** If the user's explicit skill subset has `0` Wave-1 skills, skip Phases 1–2 and run `Wave 2 → full /ms-synthesize`; if it has `0` Wave-2 skills, skip `--skip-polish` and Phases 3–4 and run `Wave 1 → full /ms-synthesize` (never triggering zero-report `polish-only` mode mid-loop).
-   - **Default staged science-first loop:** Execute Steps 1 → 5 below.
+   - **If `config show` exits non-zero (invalid JSON, unknown key, or broken symlink):** **STOP IMMEDIATELY** and report the config error without creating a run folder, running subagents, or editing files.
+3. Initialize a timestamped, agent/model-labeled run folder (`<run_dir> = <manuscript_dir>/manuscript_reports/<YYYY-MM-DD_HHMMSS>_<agent>_<model>/`) so repeated runs across Antigravity, Claude Code, and Codex stay cleanly separated:
+```bash
+python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run \
+  --reports-root "<manuscript_dir>/manuscript_reports" \
+  --agent "<antigravity|claude|codex>" --model "<active_model_id>"
+```
+   Pass the created `<run_dir>` (and its printed `agent`/`model`/`run_id` provenance block) as `--reports-dir "<run_dir>"` through every phase below.
+4. Route cleanly:
+   - **`allow_manuscript_edits == false` OR `--review-only`:** Follow [ms-review](../ms-review/SKILL.md) using `<run_dir>` (full read-only `Wave 1 → Wave 2`), note that edits are disabled / review-only was requested, and stop cleanly.
+   - **`--single-synth`:** Follow [ms-review](../ms-review/SKILL.md) (`Wave 1 → Wave 2` in `<run_dir>`), then [ms-synthesize](../ms-synthesize/SKILL.md) (full pass on `<run_dir>`, forwarding `--render-figures` if requested), then Step 5 closeout.
+   - **Single-wave explicit subset:** If the user's explicit skill subset has `0` Wave-1 skills, skip Phases 1–2 and run `Wave 2 → full /ms-synthesize` in `<run_dir>`; if it has `0` Wave-2 skills, skip `--skip-polish` and Phases 3–4 and run `Wave 1 → full /ms-synthesize` in `<run_dir>` (never triggering zero-report `polish-only` mode mid-loop).
+   - **Default staged science-first loop:** Execute Steps 1 → 5 below inside `<run_dir>`.
 
 ### Step 1 — Phase 1: Wave 1 Blind Ground-Truth & Open-Ended Audits
 Follow [ms-review](../ms-review/SKILL.md) with `--wave 1` (forwarding target venue and any preset/subset). Present the Wave-1 triage summary (using `report_tools.py inventory --strict --triage-md` for quick scanning).
@@ -70,4 +77,4 @@ Follow [ms-synthesize](../ms-synthesize/SKILL.md) (full pass, forwarding `--rend
 
 ### Step 5 — Studio Closeout & Optional Plugin Evolution
 1. Deliver a concise end-to-end summary covering Phase 1–2 science/tool outcomes, Phase 3–4 structure/pruning/expansion/figure/prose outcomes, archived history directories, final `audit-diff` & verifier verdicts, pending figure placeholders, and exact `report_tools.py restore` rollback commands.
-2. If `allow_plugin_edits` is `true`: optionally log concrete orchestration friction to `<manuscript_dir>/manuscript_reports/skill_feedback/ms-studio.md` per `report_contract.md` §5, list any `skill_feedback/*.md` files collected across the run, and ask whether to invoke [ms-evolve](../ms-evolve/SKILL.md).
+2. If `allow_plugin_edits` is `true`: optionally log concrete orchestration friction to `<run_dir>/skill_feedback/ms-studio.md` per `report_contract.md` §5, list any `skill_feedback/*.md` files collected in `<run_dir>/skill_feedback/` (or `<manuscript_dir>/manuscript_reports/skill_feedback/`), and ask whether to invoke [ms-evolve](../ms-evolve/SKILL.md).

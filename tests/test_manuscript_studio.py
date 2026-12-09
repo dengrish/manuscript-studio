@@ -2960,5 +2960,262 @@ See Fig. 1 and {{main_n}}.
             self.assertEqual(cp_ph.returncode, 0, cp_ph.stdout + cp_ph.stderr)
 
 
+class TestV090CrossAgentAndRunStamping(unittest.TestCase):
+    def test_v090_four_minor_patches_hybrid_h1_comments_colon_titles_and_currency(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # 1. Hybrid H2 # Methods with ## Background / ## Summary must NOT reset seen_post_body or inflate abstract
+            d_hyb = root / "hyb_methods.md"
+            d_hyb.write_text(
+                """# Title
+
+## Abstract
+Ten words in the real abstract of this short manuscript.
+
+## Results
+Ten words in the main results section of this paper.
+
+# Methods
+## Data acquisition
+""" + ("acqword " * 30) + """
+## Background
+""" + ("bgword " * 30) + """
+## Summary
+""" + ("sumword " * 30) + """
+## Statistical analysis
+""" + ("statword " * 30) + """
+
+# References
+1. Ref A.
+""",
+                encoding="utf-8",
+            )
+            cp_hyb = run_cli("preflight", "--draft", str(d_hyb), "--json")
+            self.assertEqual(cp_hyb.returncode, 0, cp_hyb.stdout + cp_hyb.stderr)
+            wc_h = json.loads(cp_hyb.stdout)["word_counts"]
+            self.assertEqual(wc_h["abstract_words"], 10)
+            self.assertEqual(wc_h["main_body_words"], 10)
+
+            # 2. Leading HTML comment before # Title preserves title detection
+            d_cmt = root / "comment_title.md"
+            d_cmt.write_text(
+                """<!-- AUTO-GENERATED from draft.template.md -->
+# A Novel Phage Discovery Tool
+
+**Authors:** Jane Doe, John Smith.
+
+# Abstract
+Five words in the abstract.
+
+# Methods
+""" + ("methodword " * 40) + """
+
+# Receptor binding governs host range
+Ten words in declarative results section right over here now.
+
+# Discussion
+Five words in the discussion.
+""",
+                encoding="utf-8",
+            )
+            cp_cmt = run_cli("preflight", "--draft", str(d_cmt), "--json")
+            self.assertEqual(cp_cmt.returncode, 0, cp_cmt.stdout + cp_cmt.stderr)
+            wc_c = json.loads(cp_cmt.stdout)["word_counts"]
+            self.assertEqual(wc_c["abstract_words"], 5)
+            self.assertEqual(wc_c["main_body_words"], 15)
+
+            # 3a. Numbered H1 `# 1. Introduction: ...` & YAML + `# Introduction: ...` stay as Introduction (not preamble!)
+            d_num = root / "numbered_intro.md"
+            d_num.write_text(
+                """# 1. Introduction: global phage ecology
+Ten words in the numbered introduction section right over here.
+
+# 2. Results
+Ten words in the results section right over here now.
+
+# 3. Discussion
+Five words in the discussion.
+""",
+                encoding="utf-8",
+            )
+            cp_num = run_cli("preflight", "--draft", str(d_num), "--json")
+            self.assertEqual(cp_num.returncode, 0, cp_num.stdout + cp_num.stderr)
+            wc_n = json.loads(cp_num.stdout)["word_counts"]
+            self.assertEqual(wc_n["abstract_words"], 0)
+            self.assertEqual(wc_n["main_body_words"], 25)
+
+            # 3b. 3-word colon H1 title in H2 draft (`# Summary: Phage Atlas` + `## Introduction` + `## Results` + `# References`)
+            d_short = root / "short_colon.md"
+            d_short.write_text(
+                """# Summary: Phage Atlas
+
+## Introduction
+Five words in the introduction.
+
+## Results
+Ten words inside the main results section of this paper.
+
+# References
+1. Ref A.
+""",
+                encoding="utf-8",
+            )
+            cp_sh = run_cli("preflight", "--draft", str(d_short), "--json")
+            self.assertEqual(cp_sh.returncode, 0, cp_sh.stdout + cp_sh.stderr)
+            wc_s = json.loads(cp_sh.stdout)["word_counts"]
+            self.assertEqual(wc_s["abstract_words"], 0)
+            self.assertEqual(wc_s["main_body_words"], 15)
+
+            # 4. Currency punctuation variants & empty --global-config ""
+            d_cur = root / "cur2.md"
+            d_cur.write_text(
+                "# T\n\n## Results\nA ($500), see [1], vs. ($1,000) [2]. B ($500)[1] vs. ($1,000)[2]. C $500; [1] ($1,000).\n\n## References\n\n1. A.\n2. B.\n",
+                encoding="utf-8",
+            )
+            cp_cur = run_cli("preflight", "--draft", str(d_cur), "--json")
+            self.assertEqual(cp_cur.returncode, 0, cp_cur.stdout + cp_cur.stderr)
+            self.assertNotIn("Orphaned", " ".join(json.loads(cp_cur.stdout)["HARD_INVARIANTS"]["warnings"]))
+            self.assertEqual(run_cli("config", "show", "--global-config", "").returncode, 1)
+            self.assertEqual(run_cli("renumber", "--draft", str(d_cur), "--global-config", "", "--citations").returncode, 1)
+
+    def test_v090_init_run_stamping_provenance_and_parent_write_lock_inheritance(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            draft.write_text("# T\n\n## Results\nSecond [2] then [1].\n\n## References\n\n1. A.\n2. B.\n", encoding="utf-8")
+            sha = hashlib.sha256(draft.read_bytes()).hexdigest()
+            reports_root = root / "manuscript_reports"
+
+            # 1. init-run with explicit --agent and --model creates timestamped folder + run_meta.json + collision suffix
+            cp1 = run_cli(
+                "init-run", "--reports-root", str(reports_root), "--agent", "Claude", "--model", "Claude Opus 4.6", "--json"
+            )
+            self.assertEqual(cp1.returncode, 0, cp1.stderr)
+            m1 = json.loads(cp1.stdout)
+            run_dir = Path(m1["run_dir"])
+            self.assertTrue(run_dir.is_dir())
+            self.assertTrue((run_dir / "run_meta.json").is_file())
+            self.assertRegex(m1["run_id"], r"^\d{4}-\d{2}-\d{2}_\d{6}_claude_claude-opus-4\.6$")
+
+            # Env-var auto-detection for Codex
+            cp2 = run_cli(
+                "init-run", "--reports-root", str(reports_root), "--label", "ms-scrutinize", "--json",
+                env_override={"CODEX_CI": "1", "CODEX_MODEL": "gpt-5.4"},
+            )
+            self.assertEqual(cp2.returncode, 0, cp2.stderr)
+            m2 = json.loads(cp2.stdout)
+            self.assertIn("_codex_gpt-5.4_ms-scrutinize", m2["run_id"])
+            self.assertNotEqual(m1["run_dir"], m2["run_dir"])
+
+            # Fail closed on empty --reports-root or nonexistent parent
+            self.assertEqual(run_cli("init-run", "--reports-root", "").returncode, 1)
+            self.assertEqual(run_cli("init-run", "--reports-root", str(root / "missing_parent" / "manuscript_reports")).returncode, 1)
+
+            # 2. Report inside <run_dir> validates with optional agent/model/run_id and shows run_id in inventory --triage-md
+            rep = run_dir / "11_open_review.md"
+            rep.write_text(
+                f"""---
+skill: ms-open
+generated_at: "2026-12-09T03:20:00Z"
+agent: "{m1['agent']}"
+model: "{m1['model']}"
+run_id: "{m1['run_id']}"
+manuscript_files:
+  - draft.md
+manuscript_sha256:
+  draft.md: "{sha}"
+target_venue: "Nature"
+self_review_status: PASSED
+recommendation_count: 1
+---
+
+### [OPEN-01] Elevate key finding
+- **Priority:** HIGH
+- **Category:** `hidden_gem`
+- **Target:** `draft.md :: Results`
+- **Status:** `proposed`
+- **Depends On:** `none`
+- **Potential Conflicts:** `none`
+- **Evidence & Rationale:** Buried result.
+- **Action:** Move to Abstract.
+- **Self-Review Check:** `VERIFIED` — checked.
+
+## Self-Review Audit Log
+- Checked 1.
+""",
+                encoding="utf-8",
+            )
+            self.assertEqual(run_cli("validate", str(rep)).returncode, 0)
+            cp_inv = run_cli("inventory", "--reports-dir", str(run_dir), "--strict", "--triage-md")
+            self.assertEqual(cp_inv.returncode, 0, cp_inv.stderr)
+            self.assertIn(m1["run_id"], cp_inv.stdout)
+            self.assertNotIn("Stale reports", cp_inv.stdout)
+
+            # 3. Parent manuscript_reports/studio_config.json lock is automatically inherited by <run_dir>!
+            gcfg = root / "gcfg.json"
+            self.assertEqual(
+                run_cli("config", "set", "--scope", "local", "--reports-dir", str(reports_root), "--allow-manuscript-edits", "false", "--global-config", str(gcfg)).returncode,
+                0,
+            )
+            cp_chk = run_cli("config", "check", "--action", "manuscript", "--reports-dir", str(run_dir), "--global-config", str(gcfg))
+            self.assertEqual(cp_chk.returncode, 1)
+            self.assertIn(f'--reports-dir "{reports_root}"', cp_chk.stdout)
+
+            # renumber AND restore inside <run_dir>/backups/snap1 BOTH respect parent lock!
+            bk = run_dir / "backups" / "snap1"
+            self.assertEqual(run_cli("snapshot", "--files", str(draft), "--out", str(bk)).returncode, 0)
+            self.assertEqual(
+                run_cli("renumber", "--draft", str(draft), "--reports-dir", str(run_dir), "--global-config", str(gcfg), "--citations").returncode,
+                1,
+            )
+            self.assertEqual(run_cli("restore", "--backup", str(bk), "--global-config", str(gcfg)).returncode, 1)
+
+    def test_v090_cross_agent_manifests_and_installer(self) -> None:
+        root_pj = json.loads((PLUGIN_ROOT / "plugin.json").read_text(encoding="utf-8"))
+        for rel in (".claude-plugin/plugin.json", ".codex-plugin/plugin.json"):
+            mp = PLUGIN_ROOT / rel
+            self.assertTrue(mp.is_file(), f"Missing {rel}")
+            sub_pj = json.loads(mp.read_text(encoding="utf-8"))
+            self.assertEqual(sub_pj["name"], root_pj["name"])
+            self.assertEqual(sub_pj["version"], root_pj["version"])
+
+        installer = PLUGIN_ROOT / "shared" / "scripts" / "install.py"
+        self.assertTrue(installer.is_file())
+        with tempfile.TemporaryDirectory() as td:
+            fake_home = Path(td)
+            # Dry-run makes zero changes
+            cp_dry = subprocess.run(
+                [sys.executable, str(installer), "--target", "all", "--home", str(fake_home), "--dry-run"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(cp_dry.returncode, 0, cp_dry.stderr)
+            self.assertFalse((fake_home / ".claude").exists())
+
+            # Real install creates all 15 skill symlinks for claude & codex + plugin link for antigravity
+            cp_inst = subprocess.run(
+                [sys.executable, str(installer), "--target", "all", "--home", str(fake_home)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(cp_inst.returncode, 0, cp_inst.stderr)
+            for sname in EXPECTED_SKILLS:
+                self.assertTrue((fake_home / ".claude" / "skills" / sname / "SKILL.md").is_file())
+                self.assertTrue((fake_home / ".codex" / "skills" / sname / "SKILL.md").is_file())
+            self.assertTrue((fake_home / ".gemini" / "config" / "plugins" / "manuscript-studio" / "plugin.json").is_file())
+
+            # Idempotent re-run + clean uninstall
+            self.assertEqual(
+                subprocess.run([sys.executable, str(installer), "--target", "all", "--home", str(fake_home)], capture_output=True).returncode,
+                0,
+            )
+            cp_un = subprocess.run(
+                [sys.executable, str(installer), "--target", "all", "--home", str(fake_home), "--uninstall"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(cp_un.returncode, 0, cp_un.stderr)
+            self.assertFalse((fake_home / ".claude" / "skills" / "ms-studio").exists())
+            self.assertFalse((fake_home / ".codex" / "skills" / "ms-studio").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

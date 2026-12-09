@@ -4,9 +4,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
 
-**Modular scientific manuscript review, analysis, and synthesis plugin for Markdown manuscripts.**
+**Modular scientific manuscript review, analysis, and synthesis plugin for Markdown manuscripts — compatible with Google Antigravity, Claude Code, and OpenAI Codex.**
 
-`manuscript-studio` replaces heavy, monolithic manuscript orchestrators with a simple **Report-Blackboard + Single-Synthesizer** architecture:
+`manuscript-studio` replaces heavy, monolithic manuscript orchestrators with a simple **Report-Blackboard + Single-Synthesizer** architecture, isolating every run in a **timestamped, agent/model-labeled folder** (`manuscript_reports/<YYYY-MM-DD_HHMMSS>_<agent>_<model>/`) so you can run it multiple times a day across Gemini, Claude, and Codex with zero collisions:
 
 - **1 single-command default orchestrator (`/ms-studio`)** that runs the full staged science-first loop in one line (**Wave 1** blind audits → intermediate science/tool/rescue synthesis `--skip-polish` → **Wave 2** design/pruning/expansion/figure audits on the updated draft → final synthesis with one prose polish & citation renumbering pass → optional `/ms-evolve`), automatically degrading to strictly read-only 2-wave `/ms-review` when manuscript edits are disabled or `--review-only` is passed.
 - **11 focused, read-only specialist skills** (10 domain/analytical lenses plus `/ms-open` for unconstrained first-principles critique, with explicit `/ms-figures render` as the sole end-of-pipeline rendering exception) that each inspect one clear dimension of your manuscript/codebase, verify their own findings through an independent self-review subagent, and write one structured Markdown report into `<manuscript_dir>/manuscript_reports/`. Every skill is independently callable or orchestrated in 2 parallel waves via `/ms-review`.
@@ -68,6 +68,7 @@
 ## Shared Deterministic CLI (`shared/scripts/report_tools.py`)
 
 Pure Python 3.10+ standard library (zero external dependencies), split into a thin CLI dispatcher (`report_tools.py`) over three focused modules (`ms_core.py`, `ms_reports.py`, `ms_manuscript.py`):
+- `init-run --reports-root <dir> [--agent <name>] [--model <id>]` — Creates a collision-safe timestamped, agent/model-labeled run folder (`<YYYY-MM-DD_HHMMSS>_<agent>_<model>/`), writes `run_meta.json`, and emits ready-to-paste `agent` / `model` / `run_id` frontmatter provenance lines.
 - `hash <files...>` — Emits ready-to-paste YAML `manuscript_files` and 64-char hex `manuscript_sha256` frontmatter blocks.
 - `validate <report.md>` — Validates YAML frontmatter, skill-to-prefix matching, 64-hex SHA-256s, unique `[PREFIX-NN]` card IDs, required fields (preserving fenced code/placeholders inside `Action`), and non-empty `## Self-Review Audit Log`.
 - `inventory --reports-dir <dir>` — Summarizes reports, checks manuscript SHA-256 staleness (failing closed on missing `--manuscript` paths), flags invalid reports (`--strict` to fail closed), detects cross-report target conflicts across all 11 specialist skills, and optionally emits a self-sufficient priority-grouped Markdown triage table (`--triage-md`, including invalid-report errors and rejected counts).
@@ -92,12 +93,22 @@ python3 ~/.gemini/config/plugins/manuscript-studio/shared/scripts/report_tools.p
 
 ---
 
-## Companion Skills & Installation
+## Multi-Agent Installation (Antigravity, Claude Code & OpenAI Codex)
 
-- **Google Antigravity Plugin:**
-  ```bash
-  git clone https://github.com/dengrish/manuscript-studio.git ~/.gemini/config/plugins/manuscript-studio
-  ```
-  Antigravity discovers the plugin automatically (reload plugins if needed).
+Clone once and install skill symlinks for any combination of runtimes via the zero-dependency installer:
+
+```bash
+git clone https://github.com/dengrish/manuscript-studio.git ~/.gemini/config/plugins/manuscript-studio
+
+# Link into Claude Code (~/.claude/skills/) and OpenAI Codex (~/.codex/skills/):
+python3 ~/.gemini/config/plugins/manuscript-studio/shared/scripts/install.py --target claude --target codex
+
+# Or install/verify all three (antigravity + claude + codex):
+python3 ~/.gemini/config/plugins/manuscript-studio/shared/scripts/install.py --target all
+```
+
+- **Google Antigravity:** Discovers `plugin.json` + `skills/` automatically from `~/.gemini/config/plugins/manuscript-studio` (reload plugins if needed).
+- **Claude Code:** Works natively either via `claude --plugin-dir ~/.gemini/config/plugins/manuscript-studio` (reads `.claude-plugin/plugin.json` + `skills/`) OR globally via `install.py --target claude` (`~/.claude/skills/ms-*` symlinks).
+- **OpenAI Codex CLI:** Works natively via `.codex-plugin/plugin.json` + `skills/` OR globally via `install.py --target codex` (`~/.codex/skills/ms-*` symlinks; add `--target agents` for `~/.agents/skills/`).
 - **Optional Companion Skills:** When installed, `/ms-synthesize` delegates prose checklists to [`/sciwrite`](https://github.com/labarba/sciwrite) and `/humanizer` under `shared/references/writing_contract.md` (with complete built-in fallback checklists if absent).
 - **Tests:** Run `python3 -m unittest discover -s ~/.gemini/config/plugins/manuscript-studio/tests -v`.
