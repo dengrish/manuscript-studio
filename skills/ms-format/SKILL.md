@@ -51,7 +51,7 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
    - **Section headings & Abstract boundary:** Normalize Pandoc all-H1 top-level sections (`# Abstract`, `# Results`, `# Methods`) to `# Title` + `##` sections (shifting nested headings down by one level if needed); strip trailing ATX closing hashes (`## References ##` -> `## References`); insert `<!-- END-ABSTRACT -->` on its own line between the Abstract paragraph and unheaded Introduction paragraphs on *Nature*-style drafts lacking `## Introduction` (only when the boundary is unambiguous—otherwise ask the user).
    - **Canonical display-item captions:** Convert heading-style (`### Fig. 1 | Title` + legend paragraph), bullet-list (`- **Figure 1 | Title.** ...`), or bare-bold (`**Fig. 1**` + paragraph) captions into canonical `**Fig. 1 | Title.** Legend...` / `**Extended Data Fig. 1 | Title.** Legend...` / `**Supplementary Fig. S1 | Title.** Legend...` / `**Table 1 | Title.**` captions without altering a single word of the caption text.
    - **Unambiguous display-item prefixes:** Expand `ED Fig.` / `ED Table` shorthand to `Extended Data Fig.` / `Extended Data Table`; disambiguate bare `Table N` references inside `SUPPLEMENTARY.md` that clearly point to `Supplementary Table N` (verify each occurrence directly before editing—never guess if a real main `Table N` exists).
-   - **Broken GFM table column counts or unclosed formatting blocks:** Fix obvious missing/extra pipe separators without changing cell contents.
+   - **Broken GFM table column counts:** Fix obvious missing/extra pipe separators and escape unescaped LaTeX absolute-value/norm pipes inside table cells (`$|...|$` → `$\lvert...\rvert$` or `$\|...\|$`, per `manuscript_format.md` §6) without changing cell values. **Do NOT repair pre-existing unclosed code fences, `$$` math blocks, HTML comments, or level-4 `#### References` headings inside a `--strict-no-numeric-change` pass**—closing an unclosed block shifts parser boundaries and reveals previously hidden numbers, guaranteeing a numeric-diff rollback; instead report those structural syntax errors to the user for explicit repair first.
 5. If **zero** mechanical normalizations are needed, report that the manuscript already conforms to `manuscript_format.md` and stop with zero file edits. If `--dry-run` was requested, present the exact list of proposed mechanical normalizations and stop.
 
 ### Step 2 — Pre-Edit SHA-256 Snapshot
@@ -66,18 +66,18 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" snapshot \
 Apply only the verified mechanical formatting normalizations from Step 1 using targeted edits (`edit_file`). Keep every sentence, number, unit, statistical value, citation ID, equation, code block, and `{{placeholder}}` token completely unchanged.
 
 ### Step 4 — Hard Zero-Numeric-Drift Gate & Independent Diff Verification
-1. Run `audit-diff --strict-no-numeric-change` against the pre-edit snapshot:
+1. Run `audit-diff --strict-no-numeric-change` against the pre-edit snapshot (use `--json` when pre-existing blockers were present in Step 1 so you can inspect `new_blockers` vs. `preexisting_blockers`):
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" audit-diff \
   --before "<backup_dir>" --draft "<draft_path>" \
   [--supp "<supp_path>" ...] [--refs "<refs_path>"] \
   [--numbers "<numbers_json>"] --strict-no-numeric-change
 ```
-   - **Auto-rollback on failure:** If `audit-diff` reports any dropped/added numeric token or dropped `{{template}}` token (or introduces any new hard blocker), immediately run:
+   - **Auto-rollback on regression:** If `numeric_diff` reports any dropped/added token, `template_placeholder_diff.dropped` is non-empty, or `new_blockers` is non-empty, immediately run:
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" restore --backup "<backup_dir>"
 ```
-     and inspect what shifted before attempting a corrected mechanical edit (or stop and report the rollback cleanly).
+     and inspect what shifted before attempting a corrected mechanical edit (or stop and report the rollback cleanly). *(If `audit-diff` exits `1` solely due to `preexisting_blockers` already present in Step 1—such as an existing `TBD` marker—while `new_blockers` is empty and `numeric_diff` / `template_placeholder_diff.dropped` are all zero, do NOT roll back; report those pre-existing blockers clearly.)*
 2. Invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, Role `Format Diff Auditor`) to inspect the diff between `<backup_dir>/files/` and the edited files and confirm:
    - Zero prose rewrites, claim shifts, dropped sentences, altered numbers, or changed citation IDs;
    - Every changed line is purely mechanical formatting conforming to `manuscript_format.md`.

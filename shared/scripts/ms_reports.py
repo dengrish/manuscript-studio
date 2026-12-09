@@ -1482,6 +1482,13 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
                     (r.is_dir() and r.name.startswith("round_") and any(p.is_file() and p.name not in skip_names for p in r.glob("*.md")))
                     for r in (child / "history").iterdir()
                 )
+                if has_meta and not has_md and not has_hist:
+                    try:
+                        meta_obj = json.loads(read_text_utf8(child / "run_meta.json"))
+                    except Exception:
+                        meta_obj = None
+                    if isinstance(meta_obj, dict) and meta_obj.get("label") in {"ms-format", "polish"}:
+                        continue
                 if has_meta or has_md or has_hist:
                     try:
                         rc = child.resolve()

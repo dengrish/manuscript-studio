@@ -1228,7 +1228,7 @@ Declarative section containing the word Summary stays in Main Body, not Abstract
 """,
                 encoding="utf-8",
             )
-            supp.write_text("### Supplementary Fig. 1\nDetails.\n", encoding="utf-8")
+            supp.write_text("**Supplementary Fig. 1 | Details.**\n", encoding="utf-8")
 
             cp = run_cli(
                 "preflight",
@@ -5488,6 +5488,181 @@ class TestV0100CanonicalFormatAndAdvisoryCrossrefs(unittest.TestCase):
                 "ATX closing hashes",
             ):
                 self.assertIn(needle, joined, f"Missing format warning for '{needle}' in: {fwarns}")
+
+
+class TestV0101AuditHardening(unittest.TestCase):
+    def test_v0101_m1_m2_i1_m5_format_dash_captions_new_vs_preexisting_blockers_and_contract(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            supp = root / "SUPPLEMENTARY.md"
+
+            # M1: normalizing dash-separated numeric/alphanumeric heading captions to canonical '**... | ...**' passes --strict-no-numeric-change!
+            draft.write_text(
+                "# Study\n\n## Results\nSee Fig. 1, Fig. 2, Extended Data Fig. 2, and Table 1.\n\n"
+                "### Fig. 1 - 2024 Cohort Summary\nLegend one.\n\n"
+                "### Fig. 2 – 3D structure\nLegend two.\n\n"
+                "### Extended Data Fig. 2 - 5 cohorts\nED legend.\n\n"
+                "### Table 1 – 5 cohorts\n| A | B |\n|---|---|\n| 1 | 2 |\n",
+                encoding="utf-8",
+            )
+            supp.write_text(
+                "# Supplementary Information\n\n"
+                "### Supplementary Fig. S1 - 4 batches\nBatch plot.\n\n"
+                "### Supplementary Table 1 – 12 genes\n| Gene | N |\n|---|---|\n| g1 | 12 |\n\n"
+                "## Note 1 | Sensitivity check\nClean note.\n",
+                encoding="utf-8",
+            )
+            bk = root / "bk_m1"
+            self.assertEqual(run_cli("snapshot", "--files", str(draft), str(supp), "--out", str(bk)).returncode, 0)
+
+            draft.write_text(
+                "# Study\n\n## Results\nSee Fig. 1, Fig. 2, Extended Data Fig. 2, and Table 1.\n\n"
+                "**Fig. 1 | 2024 Cohort Summary.** Legend one.\n\n"
+                "**Fig. 2 | 3D structure.** Legend two.\n\n"
+                "**Extended Data Fig. 2 | 5 cohorts.** ED legend.\n\n"
+                "**Table 1 | 5 cohorts.**\n| A | B |\n|---|---|\n| 1 | 2 |\n",
+                encoding="utf-8",
+            )
+            supp.write_text(
+                "# Supplementary Information\n\n"
+                "**Supplementary Fig. S1 | 4 batches.** Batch plot.\n\n"
+                "**Supplementary Table 1 | 12 genes.**\n| Gene | N |\n|---|---|\n| g1 | 12 |\n\n"
+                "## Supplementary Note 1 | Sensitivity check\nClean note.\n",
+                encoding="utf-8",
+            )
+            cp_ad = run_cli(
+                "audit-diff", "--before", str(bk), "--draft", str(draft), "--supp", str(supp),
+                "--strict-no-numeric-change", "--json",
+            )
+            self.assertEqual(cp_ad.returncode, 0, cp_ad.stdout + cp_ad.stderr)
+            ad_j = json.loads(cp_ad.stdout)
+            self.assertTrue(ad_j["passed"])
+            self.assertFalse(ad_j["strict_crossrefs"])
+            self.assertEqual(ad_j["new_blockers"], [])
+            self.assertEqual(ad_j["preexisting_blockers"], [])
+
+            # I1 + m5: pre-existing TBD shifted down by lines stays in preexisting_blockers (new_blockers == []), while a 2nd TBD appears in new_blockers!
+            d_tbd = root / "tbd_draft.md"
+            d_tbd.write_text("# Study\n\n## Results\nMetric is 42 (TBD).\n", encoding="utf-8")
+            bk_tbd = root / "bk_tbd"
+            self.assertEqual(run_cli("snapshot", "--files", str(d_tbd), "--out", str(bk_tbd)).returncode, 0)
+            d_tbd.write_text("# Study\n\n## Abstract\nShort abstract.\n\n## Results\nMetric is 42 (TBD).\n", encoding="utf-8")
+            cp_pre = run_cli("audit-diff", "--before", str(bk_tbd), "--draft", str(d_tbd), "--strict-no-numeric-change", "--json")
+            self.assertEqual(cp_pre.returncode, 1)
+            pre_j = json.loads(cp_pre.stdout)
+            self.assertEqual(pre_j["new_blockers"], [])
+            self.assertEqual(len(pre_j["preexisting_blockers"]), 1)
+
+            d_tbd.write_text("# Study\n\n## Abstract\nShort abstract (TBD).\n\n## Results\nMetric is 42 (TBD).\n", encoding="utf-8")
+            cp_new = run_cli("audit-diff", "--before", str(bk_tbd), "--draft", str(d_tbd), "--strict-no-numeric-change", "--json")
+            self.assertEqual(cp_new.returncode, 1)
+            new_j = json.loads(cp_new.stdout)
+            self.assertEqual(len(new_j["preexisting_blockers"]), 1)
+            self.assertEqual(len(new_j["new_blockers"]), 1)
+
+            # M2 + m2 + I3 doc guards
+            fmt_txt = (PLUGIN_ROOT / "skills" / "ms-format" / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("preexisting_blockers", fmt_txt)
+            self.assertIn("new_blockers", fmt_txt)
+            self.assertIn("Do NOT repair pre-existing unclosed", fmt_txt)
+            self.assertIn("lvert", fmt_txt)
+            self.assertIn("lvert", (PLUGIN_ROOT / "shared" / "references" / "manuscript_format.md").read_text(encoding="utf-8"))
+
+    def test_v0101_m3_m4_m1_m3_i2_end_abstract_prose_leaks_format_locs_and_compare_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # M3a: <!-- END-ABSTRACT --> inside a multi-line HTML comment MUST NOT split ## Abstract
+            d_cmt = root / "abs_cmt.md"
+            d_cmt.write_text(
+                "# Study\n\n## Abstract\n"
+                + ("absone " * 20)
+                + "\n<!--\nDraft note mentioning:\n<!-- END-ABSTRACT -->\n-->\n"
+                + ("abstwo " * 20)
+                + "\n\n## Results\n"
+                + ("resword " * 10)
+                + "\n",
+                encoding="utf-8",
+            )
+            cp_cmt = run_cli("preflight", "--draft", str(d_cmt), "--json")
+            self.assertEqual(cp_cmt.returncode, 0, cp_cmt.stdout + cp_cmt.stderr)
+            wc_cmt = json.loads(cp_cmt.stdout)["word_counts"]
+            self.assertEqual(wc_cmt["abstract_words"], 40)
+            self.assertEqual(wc_cmt["main_body_words"], 10)
+
+            # M3b: top-level <!-- END-ABSTRACT --> inside unheaded preamble Abstract (Nature flagship style)
+            d_pre = root / "pre_delim.md"
+            d_pre.write_text(
+                "# Nature Title\n\nDepartment of Biology, Example University.\n\n"
+                + ("absone " * 20)
+                + "\n\n"
+                + ("abstwo " * 20)
+                + "\n\n<!-- END-ABSTRACT -->\n\n"
+                + ("introword " * 50)
+                + "\n\n## Results\n"
+                + ("resword " * 10)
+                + "\n",
+                encoding="utf-8",
+            )
+            cp_pre = run_cli("preflight", "--draft", str(d_pre), "--json")
+            self.assertEqual(cp_pre.returncode, 0, cp_pre.stdout + cp_pre.stderr)
+            wc_pre = json.loads(cp_pre.stdout)["word_counts"]
+            self.assertEqual(wc_pre["abstract_words"], 40)
+            self.assertEqual(wc_pre["main_body_words"], 60)
+
+            # M4: [CITE] and [REF] hard-block in preflight, while XX (XX chromosomes) does NOT!
+            for tok in ("[CITE]", "[REF]"):
+                d_lk = root / f"leak_{tok.strip('[]')}.md"
+                d_lk.write_text(f"# T\n\n## Results\nNeeds citation {tok}.\n", encoding="utf-8")
+                self.assertEqual(run_cli("preflight", "--draft", str(d_lk)).returncode, 1, tok)
+            d_xx = root / "xx_ok.md"
+            d_xx.write_text("# T\n\n## Results\nXX chromosomes and clinical ED figures 2024 were analysed.\n", encoding="utf-8")
+            cp_xx = run_cli("preflight", "--draft", str(d_xx), "--json")
+            self.assertEqual(cp_xx.returncode, 0, cp_xx.stdout + cp_xx.stderr)
+            # m1: lowercase "ED figures 2024" MUST NOT trigger ED Fig./Table format warning!
+            self.assertEqual(json.loads(cp_xx.stdout)["HARD_INVARIANTS"]["format_warnings"], [])
+
+            # m1 + I2: Pandoc all-H1 draft, heading-style Table & Supp Fig, external --refs ATX hashes — all with file:line locations!
+            d_p = root / "pandoc_all_h1.md"
+            s_p = root / "SI_P.md"
+            r_p = root / "REFS_P.md"
+            d_p.write_text(
+                "# Abstract\nShort abstract.\n\n# Results\nSee Table 1 [1].\n\n### Table 1 | Summary\n| A | B |\n|---|---|\n| 1 | 2 |\n\n# Methods\nMethod text.\n",
+                encoding="utf-8",
+            )
+            s_p.write_text("# Supplementary Information\n\n### Supplementary Fig. S1 | Plot\nCaption.\n", encoding="utf-8")
+            r_p.write_text("## References ##\n\n1. Ref A.\n", encoding="utf-8")
+            cp_p = run_cli("preflight", "--draft", str(d_p), "--supp", str(s_p), "--refs", str(r_p), "--json")
+            self.assertEqual(cp_p.returncode, 0, cp_p.stdout + cp_p.stderr)
+            fwarns = " ".join(json.loads(cp_p.stdout)["HARD_INVARIANTS"]["format_warnings"])
+            self.assertIn("Pandoc all-H1", fwarns)
+            self.assertIn("pandoc_all_h1.md:1", fwarns)
+            self.assertIn("pandoc_all_h1.md:7", fwarns)
+            self.assertIn("SI_P.md:3", fwarns)
+            self.assertIn("REFS_P.md:1", fwarns)
+
+            # m3: compare-runs --reports-root skips empty ms-format & polish run folders
+            rroot = root / "manuscript_reports"
+            run_cli("init-run", "--reports-root", str(rroot), "--agent", "claude", "--model", "claude-opus-4-6", "--label", "ms-format")
+            run_cli("init-run", "--reports-root", str(rroot), "--agent", "codex", "--model", "gpt-5.4", "--label", "polish")
+            real_run = Path(
+                json.loads(
+                    run_cli("init-run", "--reports-root", str(rroot), "--agent", "antigravity", "--model", "gemini-3.1-pro", "--json").stdout
+                )["run_dir"]
+            )
+            sha = hashlib.sha256(d_xx.read_bytes()).hexdigest()
+            (real_run / "11_open_review.md").write_text(
+                f"---\nskill: ms-open\ngenerated_at: \"2026-12-09T08:00:00Z\"\nmanuscript_files:\n  - xx_ok.md\n"
+                f"manuscript_sha256:\n  xx_ok.md: \"{sha}\"\ntarget_venue: \"Nature\"\nself_review_status: PASSED\n"
+                f"recommendation_count: 0\n---\n\n## Recommendations\nNo changes recommended.\n\n## Self-Review Audit Log\n- Checked 0.\n",
+                encoding="utf-8",
+            )
+            cp_cmp = run_cli("compare-runs", "--reports-root", str(rroot), "--json")
+            self.assertEqual(cp_cmp.returncode, 0, cp_cmp.stderr)
+            cj = json.loads(cp_cmp.stdout)
+            self.assertEqual(cj["run_count"], 1, cj["runs"])
+            self.assertEqual(cj["runs"][0]["run_id"], real_run.name)
 
 
 if __name__ == "__main__":

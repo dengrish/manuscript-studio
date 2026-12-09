@@ -163,7 +163,7 @@ Figures are **never rendered by default**. `/ms-figures` proposes and reviews te
 <!-- /FIGURE-PLACEHOLDER -->
 ```
 
-Use `Extended Data Fig. N` or `Supplementary Fig. N` in place of `Fig. N` when appropriate. `report_tools.py` recognizes these blocks as valid figure/panel cross-reference anchors, excludes placeholder design bullets from Main Body word counts and `[TODO]` leak errors, and lists all `pending-render` placeholders in `PLACEHOLDER_STATUS` until final rendering replaces them.
+Use `Extended Data Fig. N` or `Supplementary Fig. SN` in place of `Fig. N` when appropriate. `report_tools.py` recognizes these blocks as valid figure/panel cross-reference anchors, excludes placeholder design bullets from Main Body word counts and `[TODO]` leak errors, and lists all `pending-render` placeholders in `PLACEHOLDER_STATUS` until final rendering replaces them.
 
 ---
 

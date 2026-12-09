@@ -85,7 +85,7 @@ AI_TELL_PATTERNS = [
     r"\bmarking a (?:pivotal|crucial)\b",
 ]
 
-PROSE_LEAK_RE = re.compile(r"(\[AUTHOR ADVISORY[^\]]*\]|\[TODO[^\]]*\]|\bTODO:|\bFIXME\b|\bTBD\b)")
+PROSE_LEAK_RE = re.compile(r"(\[AUTHOR ADVISORY[^\]]*\]|\[TODO[^\]]*\]|\[CITE\]|\[REF\]|\bTODO:|\bFIXME\b|\bTBD\b)")
 SUPERSCRIPT_MAP = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789-+")
 
 # Unified read-only display-item patterns (Nature, Science/Cell, PLOS)
@@ -1084,6 +1084,12 @@ def _strip_true_citations(line: str, defined_link_refs: set[str] | None = None) 
 TEMPLATE_TOKEN_RE = re.compile(r"\{\{[A-Za-z0-9_][A-Za-z0-9_.-]*(?::[A-Za-z0-9_.-]+)*(?::[A-Za-z0-9_.,+%<>^=-]+)?\}\}")
 
 
+_HEADING_ANCHOR_STRIP_RE = re.compile(
+    rf"^\s*#{{1,6}}\s+(?:(?:(?:{_ED_PFX}|{_SUPP_PFX})\s+)?(?:Fig(?:ure)?\.?|Table|Note)\s*S?\d+|S\d+\s+(?:Fig|Table|Text))(?:\s*(?:\||\.|:|—|[–-]\s+)|(?:\s+#+)?\s*$)",
+    re.IGNORECASE,
+)
+
+
 def _extract_numeric_tokens(text: str, *, shelved_content_only: bool = False) -> collections.Counter[str]:
     scanned, _, _ = scan_markdown(text)
     _, ph_lines, legend_lines = extract_figure_placeholders(scanned, "")
@@ -1126,6 +1132,15 @@ def _extract_numeric_tokens(text: str, *, shelved_content_only: bool = False) ->
         cleaned = re.sub(r"https?://\S+", " ", cleaned)
         cleaned = _strip_true_citations(cleaned, defined_link_refs=link_refs)
         cleaned = TEMPLATE_TOKEN_RE.sub(" ", cleaned)
+        cleaned_strip = cleaned.lstrip()
+        if cleaned_strip.startswith("#"):
+            cleaned = _HEADING_ANCHOR_STRIP_RE.sub(" ", cleaned_strip)
+        else:
+            no_bul = re.sub(r"^[-*]\s+", "", cleaned_strip)
+            if _STANDALONE_BOLD_ANCHOR_RE.match(no_bul):
+                cleaned = " "
+            elif CAPTION_START_RE.match(no_bul):
+                cleaned = CAPTION_START_RE.sub(" ", no_bul)
         for pat, _ in CITE_DISPLAY_PATTERNS:
             cleaned = re.sub(pat, " ", cleaned, flags=re.IGNORECASE)
         for m in re.finditer(r"(?<![A-Za-z0-9_.])(-?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?%?)", cleaned):
@@ -1193,8 +1208,27 @@ def _flatten_numbers_keys(obj: Any, prefix: str = "") -> tuple[set[str], set[str
 # ---------------------------------------------------------------------------
 
 _END_ABSTRACT_RE = re.compile(r"^<!--\s*END-ABSTRACT\s*-->$", re.IGNORECASE)
-_ED_SHORTHAND_RE = re.compile(r"\bED\s+(?i:Fig(?:ure)?s?\.?|Tables?)\s+\d+")
+_ED_SHORTHAND_RE = re.compile(r"\bED\s+(?:Fig(?:ure)?s?\.?|Tables?)\s+\d+")
 _ATX_CLOSING_HASH_RE = re.compile(r"^#{1,6}\s+.*\s+#+\s*$")
+_HEADING_OTHER_DISPLAY_RE = re.compile(
+    rf"^#{{2,4}}\s+(?:(?:(?:{_ED_PFX}|{_SUPP_PFX})\s+)?Table\s*S?\d+|{_SUPP_PFX}\s+Fig(?:ure)?\.?\s*S?\d+|Fig(?:ure)?\.?\s*S\d+|S\d+\s+(?:Fig|Table))(?:\s*(?:\||\.|:|—|[–-]\s+)|(?:\s+#+)?\s*$)",
+    re.IGNORECASE,
+)
+
+
+def _find_end_abstract_idx(lines: list[MdLine]) -> int | None:
+    return next(
+        (
+            k
+            for k, aln in enumerate(lines)
+            if not aln.in_fence
+            and not aln.in_math
+            and not aln.in_frontmatter
+            and not aln.starts_in_comment
+            and _END_ABSTRACT_RE.match(aln.text.strip())
+        ),
+        None,
+    )
 
 
 def run_preflight_analysis(
@@ -1502,29 +1536,33 @@ def run_preflight_analysis(
                                 return True
                     return False
 
-                paras = [
-                    p.strip() for p in re.split(r"\n\s*\n", prose)
-                    if p.strip() and not _is_preamble_meta(p.strip())
-                ]
-                if len(paras) >= 2 and not has_intro:
-                    abstract_words += _count_words(paras[0])
-                    rest = "\n\n".join(paras[1:])
-                    main_body_words += _count_words(rest)
-                    main_prose_chunks.append(rest)
-                elif len(paras) >= 1:
-                    abstract_words += _count_words("\n\n".join(paras))
+                pre_split_idx = _find_end_abstract_idx(sec["lines"])
+                if pre_split_idx is not None:
+                    pre_abs = _extract_prose_only(sec["lines"][:pre_split_idx], prose_excluded_lines)
+                    pre_intro = _extract_prose_only(sec["lines"][pre_split_idx + 1 :], prose_excluded_lines)
+                    abs_paras = [
+                        p.strip() for p in re.split(r"\n\s*\n", pre_abs)
+                        if p.strip() and not _is_preamble_meta(p.strip())
+                    ]
+                    if abs_paras:
+                        abstract_words += _count_words("\n\n".join(abs_paras))
+                    if pre_intro.strip():
+                        main_body_words += _count_words(pre_intro)
+                        main_prose_chunks.append(pre_intro)
+                else:
+                    paras = [
+                        p.strip() for p in re.split(r"\n\s*\n", prose)
+                        if p.strip() and not _is_preamble_meta(p.strip())
+                    ]
+                    if len(paras) >= 2 and not has_intro:
+                        abstract_words += _count_words(paras[0])
+                        rest = "\n\n".join(paras[1:])
+                        main_body_words += _count_words(rest)
+                        main_prose_chunks.append(rest)
+                    elif len(paras) >= 1:
+                        abstract_words += _count_words("\n\n".join(paras))
         elif role == "abstract":
-            split_idx = next(
-                (
-                    k
-                    for k, aln in enumerate(sec["lines"])
-                    if not aln.in_fence
-                    and not aln.in_math
-                    and not aln.in_frontmatter
-                    and _END_ABSTRACT_RE.match(aln.text.strip())
-                ),
-                None,
-            )
+            split_idx = _find_end_abstract_idx(sec["lines"])
             if split_idx is not None:
                 abs_part = _extract_prose_only(sec["lines"][:split_idx], prose_excluded_lines)
                 intro_part = _extract_prose_only(sec["lines"][split_idx + 1 :], prose_excluded_lines)
@@ -1600,65 +1638,105 @@ def run_preflight_analysis(
     elif spelling == "auto" and uk_hits and us_hits:
         warnings.append(f"Mixed UK/US spelling detected (UK: {uk_hits[:5]}; US: {us_hits[:5]}). Lock --spelling uk|us to enforce.")
 
-    # 9. Canonical format-conformance notices (non-blocking advisories pointing to /ms-format)
+    # 9. Canonical format-conformance notices (non-blocking advisories with file:line locations pointing to /ms-format)
+    def _fmt_locs(locs: list[str]) -> str:
+        shown = ", ".join(locs[:3])
+        return f"{shown}, +{len(locs) - 3} more" if len(locs) > 3 else shown
+
     format_warnings: list[str] = []
-    heading_legs = [leg for leg in main_legends + ed_legends if leg.get("source") == "heading"]
-    if heading_legs:
-        format_warnings.append(
-            f"Format: {len(heading_legs)} heading-style figure legend(s) detected (e.g., line {heading_legs[0]['line']}); "
-            "canonical format uses '**Fig. N | Title.**' (run /ms-format to normalize)."
-        )
-    bullet_cap_count = 0
-    bare_bold_count = 0
-    has_ed_shorthand = False
-    has_atx_closing = False
-    for fscan, fph, fleg_list in (
-        [(draft_scan, draft_ph_lines, draft_leg_list_lines)]
-        + [(sc, supp_ph_map[sn][0], _legend_list_section_lines(sc)) for sn, _, sc, _, _ in supp_items]
-    ):
+    heading_disp_locs: list[str] = [
+        f"{draft_path.name}:{leg['line']}" for leg in main_legends + ed_legends if leg.get("source") == "heading"
+    ]
+    bullet_cap_locs: list[str] = []
+    bare_bold_locs: list[str] = []
+    ed_short_locs: list[str] = []
+    atx_close_locs: list[str] = []
+
+    h1_std_locs: list[str] = []
+    has_h2_std = False
+    std_roles = {"abstract", "intro", "results", "discussion", "methods", "references"}
+    for ln in draft_scan:
+        if ln.in_fence or ln.in_math or ln.in_frontmatter or ln.in_comment or ln.heading_level not in {1, 2}:
+            continue
+        htxt = ln.clean_text[ln.heading_level :].strip()
+        r = _classify_section(htxt)
+        if ln.heading_level == 1 and r in std_roles:
+            h1_std_locs.append(f"{draft_path.name}:{ln.lineno}")
+        elif ln.heading_level == 2 and r in std_roles:
+            has_h2_std = True
+
+    scan_targets: list[tuple[str, list[MdLine], set[int], set[int], bool]] = [
+        (draft_path.name, draft_scan, draft_ph_lines, draft_leg_list_lines, False)
+    ] + [
+        (sn, sc, supp_ph_map[sn][0], _legend_list_section_lines(sc), False)
+        for sn, _, sc, _, _ in supp_items
+    ]
+    if refs_path is not None and refs_scan is not None:
+        scan_targets.append((refs_path.name, refs_scan, set(), set(), True))
+
+    for fname, fscan, fph, fleg_list, is_ext_refs_only in scan_targets:
         f_lrefs = collect_link_ref_labels(fscan)
-        for ln in fscan:
+        for idx_ln, ln in enumerate(fscan):
             if ln.in_fence or ln.in_math or ln.in_frontmatter or ln.in_comment:
                 continue
             s_ln = ln.clean_text.strip()
             if ln.heading_level > 0 and _ATX_CLOSING_HASH_RE.match(s_ln):
-                has_atx_closing = True
-            if ln.in_refs or ln.lineno in fph:
+                atx_close_locs.append(f"{fname}:{ln.lineno}")
+            if is_ext_refs_only or ln.in_refs or ln.lineno in fph:
                 continue
+            if ln.heading_level in {2, 3, 4} and _HEADING_OTHER_DISPLAY_RE.match(s_ln):
+                k = idx_ln + 1
+                while k < len(fscan) and (fscan[k].in_comment or not fscan[k].clean_text.strip()):
+                    k += 1
+                delegated = k < len(fscan) and (
+                    fscan[k].lineno in fph or CAPTION_START_RE.match(fscan[k].clean_text.strip())
+                )
+                if not delegated:
+                    heading_disp_locs.append(f"{fname}:{ln.lineno}")
             if ln.lineno in fleg_list and re.match(r"^[-*]\s+", s_ln):
                 s_strip = re.sub(r"^[-*]\s+", "", s_ln)
                 if CAPTION_START_RE.match(s_strip) or _STANDALONE_BOLD_ANCHOR_RE.match(s_strip):
-                    bullet_cap_count += 1
+                    bullet_cap_locs.append(f"{fname}:{ln.lineno}")
             elif _STANDALONE_BOLD_ANCHOR_RE.match(s_ln):
-                bare_bold_count += 1
-            if not has_ed_shorthand:
-                masked_ln, _ = mask_spans(s_ln, defined_link_refs=f_lrefs)
-                if _ED_SHORTHAND_RE.search(masked_ln):
-                    has_ed_shorthand = True
-    if bullet_cap_count:
+                bare_bold_locs.append(f"{fname}:{ln.lineno}")
+            masked_ln, _ = mask_spans(s_ln, defined_link_refs=f_lrefs)
+            if _ED_SHORTHAND_RE.search(masked_ln):
+                ed_short_locs.append(f"{fname}:{ln.lineno}")
+
+    if len(h1_std_locs) >= 2 and not has_h2_std:
         format_warnings.append(
-            f"Format: {bullet_cap_count} bullet-list display caption(s) detected; "
+            f"Format: Pandoc all-H1 section headings detected ({len(h1_std_locs)} hits, e.g., {_fmt_locs(h1_std_locs)}); "
+            "canonical format uses '# Title' + '##' top-level sections (run /ms-format to normalize)."
+        )
+    if heading_disp_locs:
+        format_warnings.append(
+            f"Format: {len(heading_disp_locs)} heading-style display caption(s) detected (e.g., {_fmt_locs(heading_disp_locs)}); "
+            "canonical format uses '**Fig. N | Title.**' / '**Table N | Title.**' (run /ms-format to normalize)."
+        )
+    if bullet_cap_locs:
+        format_warnings.append(
+            f"Format: {len(bullet_cap_locs)} bullet-list display caption(s) detected (e.g., {_fmt_locs(bullet_cap_locs)}); "
             "canonical format uses un-bulleted '**Fig. N | Title.**' (run /ms-format to normalize)."
         )
-    if bare_bold_count:
+    if bare_bold_locs:
         format_warnings.append(
-            f"Format: {bare_bold_count} standalone bare-bold anchor(s) (e.g., '**Fig. N**') detected; "
+            f"Format: {len(bare_bold_locs)} standalone bare-bold anchor(s) (e.g., {_fmt_locs(bare_bold_locs)}) detected; "
             "canonical format uses '**Fig. N | Title.**' (run /ms-format to normalize)."
         )
-    if has_ed_shorthand:
+    if ed_short_locs:
         format_warnings.append(
-            "Format: 'ED Fig./Table' shorthand detected; "
+            f"Format: 'ED Fig./Table' shorthand detected ({len(ed_short_locs)} hit(s), e.g., {_fmt_locs(ed_short_locs)}); "
             "canonical format uses 'Extended Data Fig./Table' (run /ms-format to normalize)."
         )
     if unsplit_abstract_info is not None:
         n_ap, w_ap = unsplit_abstract_info
         format_warnings.append(
-            f"Format: '## Abstract' has {n_ap} paragraphs ({w_ap}w) with no '## Introduction'; "
+            f"Format: '{draft_path.name}' '## Abstract' has {n_ap} paragraphs ({w_ap}w) with no '## Introduction'; "
             "if unheaded Introduction paragraphs follow the Abstract, insert '<!-- END-ABSTRACT -->' between them (or run /ms-format)."
         )
-    if has_atx_closing:
+    if atx_close_locs:
         format_warnings.append(
-            "Format: Trailing ATX closing hashes detected on heading(s); "
+            f"Format: Trailing ATX closing hashes detected ({len(atx_close_locs)} hit(s), e.g., {_fmt_locs(atx_close_locs)}); "
             "canonical format omits closing '#' (run /ms-format to normalize)."
         )
     warnings.extend(format_warnings)
@@ -1830,6 +1908,10 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
     shelved_after_tpl: collections.Counter[str] = collections.Counter()
     tracked_live_paths: set[Path] = set()
     extra_warnings: list[str] = []
+    before_draft_bk: Path | None = None
+    before_supp_bks: list[Path] = []
+    before_refs_bk: Path | None = None
+    bk_name_map: dict[str, str] = {}
 
     for entry in manifest["files"]:
         orig = Path(entry["original_path"])
@@ -1871,7 +1953,9 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
                 print(f"ERROR: Backup file missing: {bk_file}", file=sys.stderr)
                 return 1
             before_text = read_text_utf8(bk_file)
+            bk_name_map[bk_file.name] = orig.name
         else:
+            bk_file = None
             before_text = ""
         after_text = read_text_utf8(live) if live.is_file() else ""
 
@@ -1885,14 +1969,22 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
             shelved_after_tpl += _extract_template_placeholders(after_text)
             continue
         if role in {"refs", "companion"}:
-            if role == "refs" and refs_after is None and live.is_file():
-                refs_after = live
+            if role == "refs":
+                if refs_after is None and live.is_file():
+                    refs_after = live
+                if before_refs_bk is None and bk_file is not None:
+                    before_refs_bk = bk_file
             continue
         if role == "supp":
             if live.is_file() and live_res not in {p.resolve() for p in supp_after}:
                 supp_after.append(live)
-        elif role in {"draft", "draft_candidate"} and draft_after is None and live.is_file():
-            draft_after = live
+            if bk_file is not None and bk_file not in before_supp_bks:
+                before_supp_bks.append(bk_file)
+        elif role in {"draft", "draft_candidate"}:
+            if draft_after is None and live.is_file():
+                draft_after = live
+            if before_draft_bk is None and bk_file is not None:
+                before_draft_bk = bk_file
 
         before_nums += _extract_numeric_tokens(before_text)
         after_nums += _extract_numeric_tokens(after_text)
@@ -1949,6 +2041,7 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
         print("ERROR: Could not identify a live Markdown draft file for audit-diff. Pass --draft explicitly.", file=sys.stderr)
         return 1
 
+    strict_xref = bool(getattr(args, "strict_crossrefs", False))
     preflight_res = run_preflight_analysis(
         draft_after, supp_after, refs_after,
         max_main_words=args.max_main_words,
@@ -1957,7 +2050,7 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
         max_ed_legend_words=args.max_ed_legend_words,
         spelling=args.spelling,
         numbers_path=numbers_path,
-        strict_crossrefs=bool(getattr(args, "strict_crossrefs", False)),
+        strict_crossrefs=strict_xref,
     )
     preflight_res["HARD_INVARIANTS"]["warnings"].extend(extra_warnings)
 
@@ -1971,12 +2064,47 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
         )
     extra_blockers = blockers[preflight_blocker_count:]
 
+    def _norm_blocker_sig(msg: str) -> str:
+        s = msg
+        for bk_n, orig_n in bk_name_map.items():
+            s = s.replace(bk_n, orig_n)
+        return re.sub(r"\b([Ll]ine)\s+\d+\b", r"\1 N", s)
+
+    before_sig_counts: collections.Counter[str] = collections.Counter()
+    if before_draft_bk is not None and before_draft_bk.is_file():
+        before_pf = run_preflight_analysis(
+            before_draft_bk, before_supp_bks, before_refs_bk,
+            max_main_words=args.max_main_words,
+            max_abstract_words=args.max_abstract_words,
+            max_legend_words=args.max_legend_words,
+            max_ed_legend_words=args.max_ed_legend_words,
+            spelling=args.spelling,
+            numbers_path=numbers_path,
+            strict_crossrefs=strict_xref,
+        )
+        for bb in before_pf["HARD_INVARIANTS"]["blockers"]:
+            before_sig_counts[_norm_blocker_sig(bb)] += 1
+
+    preexisting_blockers: list[str] = []
+    new_blockers: list[str] = []
+    for b in preflight_res["HARD_INVARIANTS"]["blockers"]:
+        sig = _norm_blocker_sig(b)
+        if before_sig_counts[sig] > 0:
+            before_sig_counts[sig] -= 1
+            preexisting_blockers.append(b)
+        else:
+            new_blockers.append(b)
+    new_blockers.extend(extra_blockers)
+
     result = {
         "before_snapshot": str(bk_dir),
         "shelved_file": str(shelved_path) if shelved_path else None,
         "strict_no_numeric_change": bool(args.strict_no_numeric_change),
+        "strict_crossrefs": strict_xref,
         "passed": len(blockers) == 0,
         "blockers": blockers,
+        "new_blockers": new_blockers,
+        "preexisting_blockers": preexisting_blockers,
         "preflight": preflight_res,
         "template_placeholder_diff": {
             "dropped": dict(unaccounted_dropped_tpl),
@@ -1992,6 +2120,8 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
 
     lines = _format_preflight_lines(preflight_res, f"Audit-Diff: {draft_after.name} vs {bk_dir.name}")
     lines.append(f"Audit-Diff Verdict: {'PASS' if result['passed'] else 'FAIL'} ({len(blockers)} total blocker(s))")
+    if preexisting_blockers:
+        lines.append(f"  - Blocker breakdown: {len(new_blockers)} new, {len(preexisting_blockers)} pre-existing.")
     lines.extend(f"  [BLOCKER] {b}" for b in extra_blockers)
     if unaccounted_dropped_tpl:
         lines.append(f"  - Unaccounted dropped template placeholders: {dict(unaccounted_dropped_tpl)}")

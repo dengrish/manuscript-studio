@@ -14,7 +14,7 @@ All `report_tools.py` checks remain tolerant of real-world drafts (non-canonical
 - **Title:** Single `# <Manuscript Title>` at the top (optional Pandoc/Quarto `---` YAML frontmatter above it).
 - **Main sections:** Use level-2 headings (`##`) for top-level sections and level-3 (`###`) for subsections:
   - `## Abstract`
-  - `## Introduction` *(or for Nature-style papers whose unheaded Introduction follows the Abstract directly, place `<!-- END-ABSTRACT -->` on its own line between the Abstract paragraph and the first Introduction paragraph)*
+  - `## Introduction` *(or for Nature-style papers whose unheaded Introduction follows the Abstract directly—with or without a `## Abstract` heading—place `<!-- END-ABSTRACT -->` on its own line between the Abstract and the first Introduction paragraph)*
   - `## Results`
   - `## Discussion`
   - `## Methods` *(or `## Online Methods` / `## STAR Methods`)*
@@ -58,7 +58,7 @@ Always use explicit, unambiguous prefixes matching the anchor family:
   - Independent bibliography: use `## Supplementary References` with `1. ...` entries.
 
 ## 6. Tables, Code, Math & Template Integrity
-- Keep GFM table column counts uniform across header, separator, and every data row; escape literal pipes inside cells as `\|` (or wrap in backticks).
+- Keep GFM table column counts uniform across header, separator, and every data row; escape literal pipes inside cells as `\|` (or wrap in backticks), and write LaTeX absolute-value/norm pipes inside table cells as `\lvert...\rvert` or `\|` (e.g., `$\lvert\Delta\text{GC}\rvert$` instead of raw `$|\Delta\text{GC}|$`, which GFM splits as a column separator).
 - Close every fenced code block (`` ``` ``), display-math block (`$$`), HTML comment (`<!-- -->`), and `<!-- FIGURE-PLACEHOLDER -->` block cleanly.
 - Never alter `{{key}}` template placeholders or numeric values during formatting.
 
@@ -68,5 +68,5 @@ Always use explicit, unambiguous prefixes matching the anchor family:
 
 | Category | Status | Examples |
 |---|---|---|
-| **Deterministic Hard Blockers** (`HARD_INVARIANTS.passed == false`) | Blocking (exit `1`) | Unclosed fences/math/comments/placeholders; `audit-diff --strict-no-numeric-change` numeric drift or dropped `{{template}}` tokens; missing/null `numbers.json` keys or malformed `{{...}}`; `TODO`/`TBD`/`FIXME`/`[CITE]`/`[REF]`/`XX`; GFM table column mismatches; malformed citation ranges (`[3–1]`) or missing numeric citation IDs; explicitly passed `--spelling uk\|us` or `--max-*-words` caps; write-lock or manifest integrity errors. |
-| **Advisory Warnings** (`[WARN]`, non-blocking by default) | Advisory (exit `0`; pass `--strict-crossrefs` to block on cross-refs) | Display-item cross-reference & placeholder-panel mismatches (verified semantically by `/ms-consistency`); sequential first-appearance order issues; orphaned references; `--spelling auto` mix notices; **format-conformance notices** (heading/bullet/standalone captions, `ED Fig.` shorthand, multi-paragraph `## Abstract` missing `<!-- END-ABSTRACT -->`) recommending `/ms-format`. |
+| **Deterministic Hard Blockers** (`HARD_INVARIANTS.passed == false`) | Blocking (exit `1`) | Unclosed fences/math/comments/placeholders; `audit-diff --strict-no-numeric-change` numeric drift or dropped `{{template}}` tokens; missing/null `numbers.json` keys or malformed `{{...}}`; unresolved prose leaks (`[AUTHOR ADVISORY...]`, `[TODO...]`, `[CITE]`, `[REF]`, `TODO:`, `FIXME`, `TBD`); GFM table column mismatches; malformed citation ranges (`[3–1]`) or missing numeric citation IDs; explicitly passed `--spelling uk\|us` or `--max-*-words` caps; write-lock or manifest integrity errors. |
+| **Advisory Warnings** (`[WARN]`, non-blocking by default) | Advisory (exit `0`; pass `--strict-crossrefs` to block on cross-refs) | Display-item cross-reference & placeholder-panel mismatches (verified semantically by `/ms-consistency`); sequential first-appearance order issues; orphaned references; `--spelling auto` mix notices; **format-conformance notices** with `file:line` hits (Pandoc all-H1 sections, heading/bullet/standalone captions, `ED Fig.` shorthand, trailing ATX hashes, multi-paragraph `## Abstract` missing `<!-- END-ABSTRACT -->`) recommending `/ms-format`. |
