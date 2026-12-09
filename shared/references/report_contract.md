@@ -10,18 +10,20 @@ All 10 specialist skills in `manuscript-studio` are **read-only on manuscript an
 
 Default location: `<manuscript_dir>/manuscript_reports/` (overrideable if the user specifies another directory). Because every specialist owns a distinct filename, any subset of skills can run in any order—or in parallel—without file-write collisions.
 
-| Filename | Skill | Rec-ID Prefix | Role |
-|---|---|---|---|
-| `01_lit_novelty.md` | `/ms-novelty` | `LIT-NN` | External literature search, prior-art overlap, citations & novelty |
-| `02_structure_cohesion.md` | `/ms-structure` | `STR-NN` | Macro-structure, narrative cohesion, section rubrics & moves |
-| `03_prune_cut.md` | `/ms-prune` | `CUT-NN` | Length limits, general bloat, off-story/density/reserve/unreliable cuts & orphaned refs |
-| `04_analysis_audit.md` | `/ms-scrutinize` | `SCR-NN` | Statistical/code scrutiny & verification experiments |
-| `05_analysis_expand.md` | `/ms-expand` | `EXP-NN` | New strengthening analyses, baselines & validations |
-| `06_archive_rescue.md` | `/ms-rescue` | `RES-NN` | Past-analysis & `SHELVED_RESULTS.md` archaeology / rescue |
-| `07_figure_studio.md` | `/ms-figures` | `FIG-NN` | Text figure placeholders, existing-PNG visual critiques & on-demand render specs |
-| `08_consistency_audit.md` | `/ms-consistency` | `CON-NN` | Cross-doc numbers, claims, citations, placeholders, caps & reporting checks |
-| `09_peer_review.md` | `/ms-peer-review` | `REV-NN` | Simulated multi-referee + editor panel (or external rebuttal plan) |
-| `10_tool_audit.md` | `/ms-tool` | `TOOL-NN` | Released computational tool bugs, packaging, reproducibility & manuscript alignment |
+| Filename | Skill | Wave | Rec-ID Prefix | Role |
+|---|---|---|---|---|
+| `01_lit_novelty.md` | `/ms-novelty` | Wave 1 (blind) | `LIT-NN` | External literature search, prior-art overlap, citations & novelty |
+| `02_structure_cohesion.md` | `/ms-structure` | Wave 2 (informed) | `STR-NN` | Macro-structure, narrative cohesion, section rubrics & moves |
+| `03_prune_cut.md` | `/ms-prune` | Wave 2 (informed) | `CUT-NN` | Length limits, general bloat, off-story/density/reserve/unreliable cuts & orphaned refs |
+| `04_analysis_audit.md` | `/ms-scrutinize` | Wave 1 (blind) | `SCR-NN` | Statistical/code scrutiny, falsification audit & verification experiments |
+| `05_analysis_expand.md` | `/ms-expand` | Wave 2 (informed) | `EXP-NN` | New strengthening analyses, baselines & validations |
+| `06_archive_rescue.md` | `/ms-rescue` | Wave 1 (blind) | `RES-NN` | Past-analysis & `SHELVED_RESULTS.md` archaeology / rescue |
+| `07_figure_studio.md` | `/ms-figures` | Wave 2 (informed) | `FIG-NN` | Text figure placeholders, existing-PNG visual critiques & on-demand render specs |
+| `08_consistency_audit.md` | `/ms-consistency` | Wave 1 (blind) | `CON-NN` | Cross-doc numbers, claims, citations, placeholders, caps & reporting checks |
+| `09_peer_review.md` | `/ms-peer-review` | Wave 1 (blind) | `REV-NN` | Simulated multi-referee + editor panel (or external rebuttal plan) |
+| `10_tool_audit.md` | `/ms-tool` | Wave 1 (blind) | `TOOL-NN` | Released computational tool bugs, packaging, reproducibility & manuscript alignment |
+
+**Two-Wave Parallel Execution (`/ms-review`):** `/ms-review` orchestrates any subset of specialists in two parallel waves—running **Wave 1** (`01`, `04`, `06`, `08`, `09`, `10`) blind to each other in parallel so ground-truth findings stay independent, then running **Wave 2** (`02`, `03`, `05`, `07`) in parallel with read-only access to completed Wave-1 reports (linking exact Wave-1 IDs in `Depends On` / `Potential Conflicts`). Every Wave-2 skill remains 100% standalone-safe when invoked directly without Wave 1.
 
 Files written ONLY by `/ms-synthesize`:
 - `SYNTHESIS_PLAN.md` — Conflict Resolution Table + causality-ordered execution plan (presented at Gate 1).

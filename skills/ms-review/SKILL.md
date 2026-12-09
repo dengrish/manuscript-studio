@@ -1,0 +1,112 @@
+---
+name: ms-review
+description: >-
+  Opt-in 2-wave parallel review orchestrator for Markdown scientific
+  manuscripts. Runs blind ground-truth specialist audits in Wave 1
+  (/ms-novelty, /ms-scrutinize, /ms-rescue, /ms-consistency, /ms-peer-review,
+  /ms-tool) in parallel, then runs Wave-1-informed design and strategy skills
+  in Wave 2 (/ms-structure, /ms-prune, /ms-expand, /ms-figures) in parallel,
+  validates all outputs with report_tools.py inventory --strict, and presents
+  a unified triage dashboard ready for /ms-synthesize. Strictly read-only on
+  manuscript, codebase, and figure files.
+---
+
+# `/ms-review` — Two-Wave Parallel Manuscript Review Orchestrator
+
+Run a full or targeted multi-specialist review in **two parallel waves**—keeping ground-truth audits blind to each other in Wave 1 while letting editorial, pruning, expansion, and figure-design skills read Wave 1 facts in Wave 2—and finish with a single validated triage dashboard ready for `/ms-synthesize`. **Strictly read-only on manuscript, codebase, tool, and image files.**
+
+Read [report_contract.md](../../shared/references/report_contract.md) before starting.
+
+*(Throughout commands below, `<plugin_dir>` is the plugin root two levels above this `SKILL.md`, default `~/.gemini/config/plugins/manuscript-studio`.)*
+
+## Guardrails
+
+1. **Strictly Read-Only on Manuscript, Code & Figures:** Never edit manuscript files, Supplements, `SHELVED_RESULTS.md`, analysis scripts, tool-repo files, or rendered figures. Never invoke `/ms-figures` in `render` mode during `/ms-review`—always run it in default read-only `spec-and-review` mode.
+2. **Preserve Wave-1 Epistemic Independence:** Wave-1 subagents must NOT read each other's reports; they audit primary sources directly (literature, code/data, archives, numeric parity, tool repo, and blind referee read) so convergent findings stay genuinely independent.
+3. **No Cascading Groupthink in Wave 2:** Wave-2 subagents read completed Wave-1 reports as factual context (avoiding duplicate proposals and declaring explicit `Depends On` / `Potential Conflicts` IDs), while independently verifying all manuscript quotes and never treating unexecuted Wave-1 proposals as settled facts.
+4. **Always Invoke `TypeName: self` for Specialist Subagents:** Each specialist skill must write its own report into `manuscript_reports/`, run `report_tools.py validate`, and spawn its own independent self-review subagent (which requires `TypeName: self`, not read-only `research`). Instruct every subagent explicitly to write ONLY its assigned report file.
+
+---
+
+## Two-Wave Execution Map
+
+| Wave | Purpose | Skills (All Parallel Within Wave) | Output Reports |
+|---|---|---|---|
+| **Wave 1** | Blind Ground-Truth & Evidence Audits | `/ms-novelty`, `/ms-scrutinize`, `/ms-rescue`, `/ms-consistency`, `/ms-peer-review`, `/ms-tool` | `01`, `04`, `06`, `08`, `09`, `10` |
+| **Wave 2** | Wave-1-Informed Design, Pruning, Expansion & Figures | `/ms-structure`, `/ms-prune`, `/ms-expand`, `/ms-figures` (spec-and-review only) | `02`, `03`, `05`, `07` |
+
+*(If the user explicitly requests `--one-wave`, launch all selected skills concurrently in a single wave.)*
+
+---
+
+## Procedure
+
+### Step 0 — Shared Discovery, Provenance Hashing & Skill Selection
+1. Locate the manuscript bundle once:
+   - Main draft (`draft.md`, or sibling `*.template.md` source when a build-compiled `.md` exists);
+   - Companion files (`SUPPLEMENTARY*.md`, `REFERENCES*.md`, `numbers.json`, `SHELVED_RESULTS.md` or legacy `CUT_FINDINGS.md`, `FIGURE_SPEC.md`, `COVER_LETTER.md`);
+   - Accompanying computational tool repository/package directory (if any).
+2. Check `<manuscript_dir>/manuscript_reports/`: if stale reports from a prior round already exist, ask whether to archive them via `report_tools.py archive-round` or overwrite them cleanly before launching subagents.
+3. Compute the canonical SHA-256 frontmatter block ONCE so every subagent targets the exact same file snapshot:
+```bash
+python3 "<plugin_dir>/shared/scripts/report_tools.py" hash "<draft_path>" ["<supp_path>" ...] ["<refs_path>"]
+```
+4. Confirm target venue (from user prompt or manuscript context) and resolve the active skill set:
+   - **Default (`all` applicable):** all 6 Wave-1 + all 4 Wave-2 skills, automatically omitting `/ms-tool` if no accompanying software tool/CLI/package exists and omitting `/ms-rescue` if no `SHELVED_RESULTS.md`/`CUT_FINDINGS.md`, prior revision archive, or relevant git history exists (unless explicitly requested).
+   - **Optional presets:**
+     - `core`: Wave 1 (`ms-novelty`, `ms-scrutinize`, `ms-consistency`, `ms-peer-review`) → Wave 2 (`ms-structure`, `ms-prune`)
+     - `science`: Wave 1 (`ms-novelty`, `ms-scrutinize`, `ms-rescue`, `ms-tool`) → Wave 2 (`ms-expand`)
+     - `writing`: Wave 1 (`ms-consistency`, `ms-peer-review`) → Wave 2 (`ms-structure`, `ms-prune`, `ms-figures`)
+     - Or any explicit subset named by the user.
+
+### Step 1 — Launch Wave 1 in Parallel (Blind Evidence Audits)
+*(Skip straight to Step 2 if no Wave-1 skills were selected.)*
+
+In a **single turn**, invoke one `invoke_subagent` (`TypeName: self`) per selected Wave-1 skill with a distinct `Role`:
+- `ms-novelty` → Role `Novelty & Literature Auditor`
+- `ms-scrutinize` → Role `Statistical & Code Scrutiny Auditor`
+- `ms-rescue` → Role `Archive & Shelved-Results Auditor`
+- `ms-consistency` → Role `Cross-Document Consistency Auditor`
+- `ms-peer-review` → Role `Simulated Peer Review Panel`
+- `ms-tool` → Role `Computational Tool Auditor`
+
+Include in every Wave-1 subagent prompt:
+- Exact path to `<plugin_dir>/skills/<skill>/SKILL.md` ("Read and follow every step verbatim, including its mandatory independent self-review subagent and final `report_tools.py validate` command");
+- Exact manuscript file paths, target venue, `<manuscript_dir>/manuscript_reports/` output path, and the precomputed `manuscript_files` / `manuscript_sha256` YAML block (plus the tool repo path for `ms-tool`);
+- Explicit guardrails: **"Strictly read-only on all manuscript, Supplement, codebase, and tool files—write ONLY your assigned report file. Do NOT read other specialist reports in `manuscript_reports/`."**
+- Return summary required: report path, validation status, recommendation count (`HIGH`/`MEDIUM`/`LOW`), and top 3 findings.
+
+Wait for all Wave-1 subagents to complete before starting Wave 2. Record which Wave-1 reports succeeded and flag any failed/blocked skill clearly.
+
+### Step 2 — Launch Wave 2 in Parallel (Wave-1-Informed Design & Strategy)
+*(Skip straight to Step 3 if no Wave-2 skills were selected.)*
+
+In a **single turn**, invoke one `invoke_subagent` (`TypeName: self`) per selected Wave-2 skill with a distinct `Role`:
+- `ms-structure` → Role `Structure & Cohesion Architect`
+- `ms-prune` → Role `Scope & Pruning Auditor`
+- `ms-expand` → Role `Analysis Expansion Strategist`
+- `ms-figures` → Role `Figure Studio Designer`
+
+Include in every Wave-2 subagent prompt:
+- Exact path to `<plugin_dir>/skills/<skill>/SKILL.md` ("Read and follow every step verbatim, including its mandatory independent self-review subagent and final `report_tools.py validate` command"; for `ms-figures`, specify **Mode 1 `spec-and-review` ONLY — NEVER render images**);
+- Exact manuscript file paths, target venue, `<manuscript_dir>/manuscript_reports/` output path, and the precomputed `manuscript_files` / `manuscript_sha256` YAML block;
+- Exact list of completed Wave-1 report paths in `<manuscript_dir>/manuscript_reports/` to consult as factual context;
+- Explicit guardrails: **"Strictly read-only on all manuscript, Supplement, codebase, and figure files—write ONLY your assigned report file. Read the listed Wave-1 reports to avoid duplicating proposals and to ground your recommendations in verified Wave-1 facts, link exact Wave-1 IDs in `Depends On` / `Potential Conflicts` where relevant, verify every manuscript quote directly, and never treat unexecuted Wave-1 proposals as settled facts."**
+- Return summary required: report path, validation status, recommendation count (`HIGH`/`MEDIUM`/`LOW`), and top 3 findings.
+
+Wait for all Wave-2 subagents to complete.
+
+### Step 3 — Strict Inventory, Repair & Unified Triage Dashboard
+1. Run strict inventory across the blackboard directory:
+```bash
+python3 "<plugin_dir>/shared/scripts/report_tools.py" inventory \
+  --reports-dir "<manuscript_dir>/manuscript_reports" \
+  --manuscript "<draft_path>" [--manuscript "<supp_path>" ...] \
+  --strict
+```
+2. If any report is `[INVALID]`, message that specific subagent via `send_message` with the exact validation error to repair and re-validate its report, then re-run `inventory --strict`.
+3. Present a concise **Two-Wave Review Dashboard** to the user:
+   - **Reports Table:** Wave, skill, clickable report link, card count (`HIGH`/`MEDIUM`/`LOW`), self-review status, and any skipped/failed skills.
+   - **Top Convergent & `HIGH`-Priority Findings:** Highlight issues flagged independently across waves (e.g., `/ms-scrutinize` + `/ms-peer-review`).
+   - **Cross-Report Conflicts & Dependencies:** Summarize all conflicts detected by `inventory` and key Wave-2 → Wave-1 `Depends On` chains.
+   - **Next Step:** Invite the user to inspect/edit any card statuses (`approved`/`rejected`) in `<manuscript_dir>/manuscript_reports/` and run `/ms-synthesize` when ready to execute.

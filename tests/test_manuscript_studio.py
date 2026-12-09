@@ -40,10 +40,11 @@ EXPECTED_SKILLS = [
     "ms-consistency",
     "ms-peer-review",
     "ms-tool",
+    "ms-review",
     "ms-synthesize",
 ]
 
-SPECIALIST_SKILLS = [s for s in EXPECTED_SKILLS if s != "ms-synthesize"]
+SPECIALIST_SKILLS = [s for s in EXPECTED_SKILLS if s not in {"ms-review", "ms-synthesize"}]
 
 
 def run_cli(*args: str) -> subprocess.CompletedProcess[str]:
@@ -122,6 +123,20 @@ class TestPluginPackaging(unittest.TestCase):
         self.assertIn("sequential_order_issues", syn)
         self.assertNotIn("--figures", syn)
         self.assertNotIn("--supp-notes", syn)
+        # v0.5.0 2-wave /ms-review orchestrator & Wave-2 context-awareness guards
+        rev_orch = (PLUGIN_ROOT / "skills" / "ms-review" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("Wave 1", rev_orch)
+        self.assertIn("Wave 2", rev_orch)
+        self.assertIn("TypeName: self", rev_orch)
+        self.assertIn("inventory", rev_orch)
+        self.assertIn("--strict", rev_orch)
+        for sname in ("ms-novelty", "ms-scrutinize", "ms-rescue", "ms-consistency", "ms-peer-review", "ms-tool"):
+            self.assertIn(sname, rev_orch)
+        for sname in ("ms-structure", "ms-prune", "ms-expand", "ms-figures"):
+            self.assertIn(sname, rev_orch)
+            w2_txt = (PLUGIN_ROOT / "skills" / sname / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("Optional Wave-1 Context", w2_txt)
+            self.assertIn("Depends On", w2_txt)
 
 
 class TestHashValidateAndInventory(unittest.TestCase):

@@ -8,7 +8,8 @@
 
 `manuscript-studio` replaces heavy, monolithic manuscript orchestrators with a simple **Report-Blackboard + Single-Synthesizer** architecture:
 
-- **10 focused, read-only specialist skills** (with explicit `/ms-figures render` as the sole end-of-pipeline rendering exception) that each inspect one clear dimension of your manuscript/codebase, verify their own findings through an independent self-review subagent, and write one structured Markdown report into `<manuscript_dir>/manuscript_reports/`. Because every skill writes its own file and never touches your manuscript during review, you can run any subset in any order—or in parallel—and review, edit, or mark `approved`/`rejected` on individual recommendations before anything changes.
+- **10 focused, read-only specialist skills** (with explicit `/ms-figures render` as the sole end-of-pipeline rendering exception) that each inspect one clear dimension of your manuscript/codebase, verify their own findings through an independent self-review subagent, and write one structured Markdown report into `<manuscript_dir>/manuscript_reports/`. Because every skill writes its own file and never touches your manuscript during review, you can invoke any individual skill directly or run them concurrently in **2 parallel waves via `/ms-review`** before triaging recommendations.
+- **1 opt-in 2-wave parallel review orchestrator (`/ms-review`)** that runs blind ground-truth audits in Wave 1 (`01`, `04`, `06`, `08`, `09`, `10`) in parallel, then runs Wave-1-informed strategy, pruning, expansion, and figure-design skills in Wave 2 (`02`, `03`, `05`, `07`) in parallel, and presents a single `report_tools.py inventory --strict` triage dashboard.
 - **1 single executing skill (`/ms-synthesize`)** that ingests whatever reports are present, resolves inter-report conflicts, runs approved experiments under adversarial rigor gates, archives cut results to `SHELVED_RESULTS.md`, embeds structured figure text placeholders, edits prose using **lossless statistical density (`scidedense`) + `/sciwrite` + `/humanizer`**, and verifies its own diff (falling back to a pure density-aware `/sciwrite` + `/humanizer` polish pass when zero reports exist).
 - **100% opt-in (zero always-on rules):** Skills load on demand only, adding zero token overhead to unrelated conversations.
 
@@ -18,33 +19,35 @@
 
 ### Read-Only Specialist Skills (Write Reports Only — Never Edit Manuscript)
 
-| Command | Report File | Purpose |
+| Command | Wave | Report File | Purpose |
+|---|---|---|---|
+| **`/ms-novelty`** | Wave 1 (blind) | `01_lit_novelty.md` | Searches published & preprint literature for prior art/scoops, verifies missing references (4-level faithfulness gate), and recommends truthful reframing or novelty-creating analyses. |
+| **`/ms-scrutinize`** | Wave 1 (blind) | `04_analysis_audit.md` | Adversarially audits analysis scripts, statistical tests, collinearity, leverage, optimizer bounds, df/resampling, leakage, negative controls, code-to-prose fidelity, **and falsification checks themselves** (preventing false falsifications and loss of real results); proposes verification experiments. |
+| **`/ms-rescue`** | Wave 1 (blind) | `06_archive_rescue.md` | Reviews `SHELVED_RESULTS.md` (and legacy `CUT_FINDINGS.md`), past revision history, `docs/`, `results/`, and bounded `git log` for shelved results worth re-including or abandoned experiments that can now be rescued. |
+| **`/ms-consistency`** | Wave 1 (blind) | `08_consistency_audit.md` | Cross-document audit of numbers, units, claim calibration, broken cross-refs, sequential numbering order, pending figure placeholders, Banana-Rule terminology, citations, `{{placeholder}}` tokens, spelling, venue caps, and reporting checklists. |
+| **`/ms-peer-review`** | Wave 1 (blind) | `09_peer_review.md` | Simulates a target-journal Handling Editor + 3 distinct referees (Domain, Statistical Skeptic, Broad Audience) to surface desk-reject risks, Major Revision blockers, and R1 reserve matches (also supports external rebuttal planning). |
+| **`/ms-tool`** | Wave 1 (blind) | `10_tool_audit.md` | Audits the computational tool, package, CLI, pipeline, or model repository released alongside the manuscript for bugs, default-parameter drift, Methods/Code Availability alignment, hardcoded paths, installability, minimal tutorials, and test coverage. |
+| **`/ms-structure`** | Wave 2 (informed) | `02_structure_cohesion.md` | Audits titles, headings, figure titles, Abstract, Intro, Results, Discussion, Legends, Methods, and Supplements against best-practice guidelines; proposes targeted moves or bold re-architectures (reads Wave 1 reports if present). |
+| **`/ms-prune`** | Wave 2 (informed) | `03_prune_cut.md` | Recommends cuts for length limits, general prose bloat, off-story tangents, density overload, R1 reviewer reserve, or questionable/unreliable analyses (`SHELVED_RESULTS.md`), plus confirmed orphaned references under a strict no-cherry-picking guardrail (reads Wave 1 reports if present). |
+| **`/ms-expand`** | Wave 2 (informed) | `05_analysis_expand.md` | Evaluates existing analyses, Wave 1 gaps/blockers, and workspace data to propose high-leverage new analyses, external validations, mechanistic ablations, or baselines ranked by Impact × Feasibility. |
+| **`/ms-figures`** | Wave 2 (informed) | `07_figure_studio.md` | **Placeholder-first (never renders by default):** proposes and reviews structured `<!-- FIGURE-PLACEHOLDER -->` text blueprints and visually inspects existing rendered PNGs/Source Data (reads Wave 1 reports if present). Renders publication-grade figures + Source Data **only** when explicitly invoked via `/ms-figures render` at the very end. |
+
+### Orchestrators (Review Dispatcher & Single Executing Writer)
+
+| Command | Mode | Purpose |
 |---|---|---|
-| **`/ms-novelty`** | `01_lit_novelty.md` | Searches published & preprint literature for prior art/scoops, verifies missing references (4-level faithfulness gate), and recommends truthful reframing or novelty-creating analyses. |
-| **`/ms-structure`** | `02_structure_cohesion.md` | Audits titles, headings, figure titles, Abstract, Intro, Results, Discussion, Legends, Methods, and Supplements against best-practice guidelines; proposes targeted moves or bold re-architectures. |
-| **`/ms-prune`** | `03_prune_cut.md` | Recommends cuts for length limits, general prose bloat, off-story tangents, density overload, R1 reviewer reserve, or questionable/unreliable analyses (`SHELVED_RESULTS.md`), plus confirmed orphaned references under a strict no-cherry-picking guardrail. |
-| **`/ms-scrutinize`** | `04_analysis_audit.md` | Adversarially audits analysis scripts, statistical tests, collinearity, leverage, optimizer bounds, df/resampling, leakage, negative controls, code-to-prose fidelity, **and falsification checks themselves** (preventing false falsifications and loss of real results); proposes verification experiments. |
-| **`/ms-expand`** | `05_analysis_expand.md` | Evaluates existing analyses and workspace data to propose high-leverage new analyses, external validations, mechanistic ablations, or baselines ranked by Impact × Feasibility. |
-| **`/ms-rescue`** | `06_archive_rescue.md` | Reviews `SHELVED_RESULTS.md` (and legacy `CUT_FINDINGS.md`), past revision history, `docs/`, `results/`, and bounded `git log` for shelved results worth re-including or abandoned experiments that can now be rescued. |
-| **`/ms-figures`** | `07_figure_studio.md` | **Placeholder-first (never renders by default):** proposes and reviews structured `<!-- FIGURE-PLACEHOLDER -->` text blueprints and visually inspects existing rendered PNGs/Source Data. Renders publication-grade figures + Source Data **only** when explicitly invoked via `/ms-figures render` at the very end. |
-| **`/ms-consistency`** | `08_consistency_audit.md` | Cross-document audit of numbers, units, claim calibration, broken cross-refs, pending figure placeholders, Banana-Rule terminology, citations, `{{placeholder}}` tokens, spelling, venue caps, and reporting checklists. |
-| **`/ms-peer-review`** | `09_peer_review.md` | Simulates a target-journal Handling Editor + 3 distinct referees (Domain, Statistical Skeptic, Broad Audience) to surface desk-reject risks, Major Revision blockers, and R1 reserve matches (also supports external rebuttal planning). |
-| **`/ms-tool`** | `10_tool_audit.md` | Audits the computational tool, package, CLI, pipeline, or model repository released alongside the manuscript for bugs, default-parameter drift, Methods/Code Availability alignment, hardcoded paths, installability, minimal tutorials, and test coverage. |
-
-### Single Executing Writer
-
-| Command | Purpose |
-|---|---|
-| **`/ms-synthesize`** | Ingests all reports in `manuscript_reports/`, builds a conflict-resolved `SYNTHESIS_PLAN.md` (Gate 1), snapshots all touched files, runs approved Stage 1 tool fixes & experiments (`TOOL -> SCR -> RES -> EXP / LIT / REV`) + adversarial diagnostics (`EXPERIMENT_LOG.md`, Gate 2), shelves cuts to `SHELVED_RESULTS.md`, applies structural/literature/tool-alignment/peer-review/placeholder updates, polishes prose with `scidedense` + `/sciwrite` + `/humanizer`, runs `report_tools.py renumber` + `audit-diff` + fresh diff review, writes `IMPLEMENTATION_LOG.md` (plus `DEFERRED_BACKLOG.md` if needed), and archives the completed round to `manuscript_reports/history/`. With 0 reports present, runs a clean density-aware `/sciwrite` + `/humanizer` polish pass. |
+| **`/ms-review`** | Read-only orchestrator | Discovers the manuscript bundle & SHA-256 hashes once, runs selected Wave 1 blind audits in parallel followed by selected Wave 2 design/strategy skills in parallel (with presets `all`, `core`, `science`, `writing`, or `--one-wave`), validates all outputs with `report_tools.py inventory --strict`, and presents a unified triage dashboard. |
+| **`/ms-synthesize`** | Single executing writer | Ingests all reports in `manuscript_reports/`, builds a conflict-resolved `SYNTHESIS_PLAN.md` (Gate 1), snapshots all touched files, runs approved Stage 1 tool fixes & experiments (`TOOL -> SCR -> RES -> EXP / LIT / REV`) + adversarial diagnostics (`EXPERIMENT_LOG.md`, Gate 2), shelves cuts to `SHELVED_RESULTS.md`, applies structural/literature/tool-alignment/peer-review/placeholder updates, polishes prose with `scidedense` + `/sciwrite` + `/humanizer`, runs `report_tools.py renumber --citations` + `audit-diff` + fresh diff review, writes `IMPLEMENTATION_LOG.md` (plus `DEFERRED_BACKLOG.md` if needed), and archives the completed round to `manuscript_reports/history/`. With 0 reports present, runs a clean density-aware `/sciwrite` + `/humanizer` polish pass. |
 
 ---
 
 ## Typical Workflow
 
-1. **Run any subset of specialist skills** on your manuscript (even in parallel):
+1. **Run a 2-wave parallel review (or invoke individual specialist skills directly):**
    ```text
-   Run /ms-novelty, /ms-structure, /ms-prune, /ms-scrutinize, and /ms-figures on docs/draft.md targeting Nature Methods.
+   Run /ms-review on docs/draft.md targeting Nature Methods.
    ```
+   *(Or run any standalone skill directly, e.g. `Run /ms-scrutinize and /ms-tool on docs/draft.md`.)*
 2. **Triage the Markdown reports** in `<manuscript_dir>/manuscript_reports/` (optional: mark individual cards `approved` or `rejected` right in the Markdown files).
 3. **Synthesize and implement** everything in causality order:
    ```text
