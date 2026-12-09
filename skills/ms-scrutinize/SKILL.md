@@ -31,7 +31,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) before sta
 ## Procedure
 
 ### Step 1 — Map Claims to Underlying Scripts & Outputs
-1. Discover the manuscript bundle (`draft.md`, `SUPPLEMENTARY*.md`, `numbers.json`) and locate the corresponding analysis scripts, notebooks, and output tables in the workspace. Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --label ms-scrutinize` per `report_contract.md` §1) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
+1. Discover the manuscript bundle (`draft.md`, `SUPPLEMENTARY*.md`, `numbers.json`) and locate the corresponding analysis scripts, notebooks, and output tables in the workspace. Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --agent "<antigravity|claude|codex>" --model "<active_model_id>" --label ms-scrutinize` per `report_contract.md` §1) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
 2. Build an **Analysis Traceability Table** mapping every major Results claim to its script(s), raw output file(s), statistical test, sample size/unit, and reported values. Flag any headline number or test that has no traceable script/output on disk.
 
 ### Step 2 — Adversarial Statistical, Code & Falsification Diagnostics Checklist

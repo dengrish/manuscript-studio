@@ -3,7 +3,7 @@
 
 Thin CLI dispatcher backed by three focused modules in this directory:
   - ms_core.py       : I/O, single-pass Markdown scanner, span masking, YAML frontmatter
-  - ms_reports.py    : init-run, hash, validate, inventory, snapshot, restore, archive-round, config
+  - ms_reports.py    : init-run, hash, validate, inventory, compare-runs, snapshot, restore, archive-round, config
   - ms_manuscript.py : read-only preflight & audit-diff (incl. sequential order checks),
                        plus transactional citations-only renumber
 """
@@ -21,6 +21,7 @@ if _SCRIPT_DIR not in sys.path:
 from ms_manuscript import cmd_audit_diff, cmd_preflight, cmd_renumber  # noqa: E402
 from ms_reports import (  # noqa: E402
     cmd_archive_round,
+    cmd_compare_runs,
     cmd_config,
     cmd_hash,
     cmd_init_run,
@@ -64,6 +65,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_inv.add_argument("--triage-md", action="store_true", help="Print compact priority-grouped Markdown triage table.")
     p_inv.add_argument("--json", action="store_true")
     p_inv.set_defaults(func=cmd_inventory)
+
+    p_cmp = sub.add_parser(
+        "compare-runs",
+        help="Compare multiple timestamped agent/model run folders to surface cross-model consensus and unique HIGH findings.",
+    )
+    p_cmp.add_argument("--reports-root", help="Root manuscript_reports directory to auto-discover run subfolders.")
+    p_cmp.add_argument("--run", action="append", default=[], help="Explicit run directory to compare (repeatable).")
+    p_cmp.add_argument("--active-only", action="store_true", help="Inspect only active (unarchived) reports in each run.")
+    p_cmp.add_argument("--json", action="store_true")
+    p_cmp.set_defaults(func=cmd_compare_runs)
 
     p_snap = sub.add_parser("snapshot", help="Create SHA-256-verified pre-edit snapshot.")
     p_snap.add_argument("--files", nargs="+", required=True)

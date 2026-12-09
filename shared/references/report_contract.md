@@ -13,6 +13,7 @@ All 11 specialist skills in `manuscript-studio` are **read-only on manuscript an
 | **Spawn fresh subagent** | `invoke_subagent` (`TypeName: research` offline; `TypeName: self` for web/vision/report writing) | `Agent` / `Task` (`Explore` or read-only prompt offline; general-purpose with explicit read-only guardrail for web/vision/report writing) | `spawn_agent` (read-only/restricted prompt; if multi-agent is unavailable in the session, run waves/self-reviews sequentially in clean verification passes) |
 | **Message / resume subagent** | `send_message` | Resume agent by ID / `SendMessage` | `send_input` (or follow-up turn) |
 | **Read / inspect PNG / edit** | `read_file` / `edit_file` | `Read` / `Edit` | File read / `view_image` / `apply_patch` |
+| **Web / literature search** | `search_web` | `WebSearch` / `WebFetch` | `web_search` |
 | **Run CLI scripts** | `run_command` (`python3 ...`) | `Bash` (`python3 ...`) | `shell` (`python3 ...`) |
 
 ---
@@ -61,7 +62,7 @@ Files written ONLY by `/ms-synthesize`:
 - `SYNTHESIS_PLAN.md` — Conflict Resolution Table + causality-ordered execution plan (presented at Gate 1).
 - `EXPERIMENT_LOG.md` — Exact outcomes, metrics, caveats, and adversarial audit verdicts from Stage 1 compute (presented at Gate 2).
 - `IMPLEMENTATION_LOG.md` — Final mapping of every `Rec-ID` to `IMPLEMENTED`, `REJECTED`, `DEFERRED`, or `BLOCKED` plus diff & audit summary.
-- `DEFERRED_BACKLOG.md` — Optional carry-forward list of `DEFERRED` / `BLOCKED` recommendations kept active across rounds via `report_tools.py archive-round --keep-file DEFERRED_BACKLOG.md`.
+- `DEFERRED_BACKLOG.md` — Optional persistent carry-forward list of `DEFERRED` / `BLOCKED` recommendations stored at root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` (mirroring root `studio_config.json` so deferred items persist across timestamped agent/model runs; retain `report_tools.py archive-round --keep-file DEFERRED_BACKLOG.md` for legacy flat layouts).
 - `backups/<timestamp>/` — Pre-edit SHA-256-verified snapshot created via `report_tools.py snapshot`.
 - `history/round_<YYYYMMDD_HHMMSS>/` — Processed reports archived by `report_tools.py archive-round` at the end of a completed synthesis round so the next iteration starts clean.
 

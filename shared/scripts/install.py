@@ -62,38 +62,60 @@ def _create_symlink(src: Path, dst: Path) -> None:
         raise
 
 
-def _link_path(src: Path, dst: Path, *, dry_run: bool) -> str:
+def _inspect_link(src: Path, dst: Path) -> tuple[str, str]:
+    """Return (state, detail) without mutating disk.
+
+    States: 'ok', 'missing', 'broken_symlink', 'other_symlink', 'non_symlink'.
+    """
+    src_res = src.resolve()
     if dst.is_symlink():
-        cur_target = Path(os.path.realpath(dst))
-        if cur_target == src.resolve():
-            return f"ok (already linked): {dst} -> {src}"
-        if not dry_run:
-            dst.unlink()
-            _create_symlink(src, dst)
-        return f"updated: {dst} -> {src}"
+        if not dst.exists():
+            return "broken_symlink", f"broken symlink: {dst} -> {os.readlink(dst)}"
+        if Path(os.path.realpath(dst)) == src_res:
+            return "ok", f"ok (already linked): {dst} -> {src}"
+        return "other_symlink", f"live third-party symlink: {dst} -> {os.readlink(dst)}"
     if dst.exists():
-        if dst.resolve() == src.resolve():
-            return f"ok (already installed in place): {dst}"
-        raise RuntimeError(f"Refusing to overwrite existing non-symlink path: {dst}")
-    if not dry_run:
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        _create_symlink(src, dst)
-    return f"linked: {dst} -> {src}"
+        if dst.resolve() == src_res:
+            return "ok", f"ok (already installed in place): {dst}"
+        return "non_symlink", f"existing non-symlink path: {dst}"
+    return "missing", f"missing: {dst}"
 
 
-def _unlink_if_owned(src: Path, dst: Path, *, dry_run: bool) -> str | None:
-    if not dst.is_symlink():
-        return None
-    if Path(os.path.realpath(dst)) != src.resolve():
-        return None
-    if not dry_run:
-        dst.unlink()
-    return f"removed: {dst}"
+def _plan_install(plan: list[tuple[str, Path, Path]], *, force: bool) -> list[tuple[str, str, Path, Path, str]]:
+    """Pre-validate every destination atomically before making any filesystem change."""
+    ops: list[tuple[str, str, Path, Path, str]] = []
+    errors: list[str] = []
+    for name, src, dst in plan:
+        state, detail = _inspect_link(src, dst)
+        if state == "ok":
+            ops.append((name, "noop", src, dst, detail))
+        elif state == "missing":
+            ops.append((name, "create", src, dst, f"linked: {dst} -> {src}"))
+        elif state == "broken_symlink":
+            ops.append((name, "replace", src, dst, f"updated (replaced broken link): {dst} -> {src}"))
+        elif state == "other_symlink":
+            if force:
+                ops.append((name, "replace", src, dst, f"updated (--force): {dst} -> {src}"))
+            else:
+                errors.append(f"[{name}] Refusing to overwrite {detail} (pass --force to replace).")
+        else:
+            errors.append(f"[{name}] Refusing to overwrite {detail}.")
+    if errors:
+        raise RuntimeError("\n".join(errors))
+    return ops
+
+
+def _plan_uninstall(plan: list[tuple[str, Path, Path]]) -> list[tuple[str, str, Path, Path, str]]:
+    ops: list[tuple[str, str, Path, Path, str]] = []
+    for name, src, dst in plan:
+        if dst.is_symlink() and dst.exists() and Path(os.path.realpath(dst)) == src.resolve():
+            ops.append((name, "unlink", src, dst, f"removed: {dst}"))
+    return ops
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Install or uninstall manuscript-studio skills/plugin links for Antigravity, Claude Code, and OpenAI Codex."
+        description="Install, check status of, or uninstall manuscript-studio links for Antigravity, Claude Code, and OpenAI Codex."
     )
     parser.add_argument(
         "--target",
@@ -104,9 +126,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--home", help="Optional override for home directory (defaults to ~).")
     parser.add_argument("--uninstall", action="store_true", help="Remove symlinks pointing to this plugin.")
+    parser.add_argument("--status", action="store_true", help="Check link health across targets (read-only; exits 1 if any link is missing or unhealthy).")
+    parser.add_argument("--force", action="store_true", help="Allow replacing live third-party symlinks during install (never deletes non-symlink paths).")
     parser.add_argument("--dry-run", action="store_true", help="Preview actions without modifying disk.")
     args = parser.parse_args(argv)
 
+    if args.status and (args.uninstall or args.force):
+        print("ERROR: --status cannot be combined with --uninstall or --force.", file=sys.stderr)
+        return 1
+    if args.uninstall and args.force:
+        print("ERROR: --force only applies to install, not --uninstall.", file=sys.stderr)
+        return 1
     if args.home is not None and not args.home.strip():
         print("ERROR: --home cannot be empty.", file=sys.stderr)
         return 1
@@ -116,25 +146,38 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: No skills found in {SKILLS_DIR}", file=sys.stderr)
         return 1
 
+    plan: list[tuple[str, Path, Path]] = []
+    for name, dest in _target_skill_dirs(args.target, home):
+        if name == "antigravity":
+            plan.append((name, PLUGIN_ROOT, dest))
+        else:
+            for sk in skills:
+                plan.append((name, sk, dest / sk.name))
+
+    if args.status:
+        unhealthy = 0
+        print(f"manuscript-studio link status ({len(skills)} skills from {PLUGIN_ROOT}):")
+        for name, src, dst in plan:
+            state, detail = _inspect_link(src, dst)
+            if state != "ok":
+                unhealthy += 1
+            print(f"  [{name}] {detail}")
+        return 0 if unhealthy == 0 else 1
+
     actions: list[str] = []
     try:
-        for name, dest in _target_skill_dirs(args.target, home):
-            if name == "antigravity":
-                if args.uninstall:
-                    msg = _unlink_if_owned(PLUGIN_ROOT, dest, dry_run=args.dry_run)
-                    if msg:
-                        actions.append(f"[{name}] {msg}")
-                else:
-                    actions.append(f"[{name}] {_link_path(PLUGIN_ROOT, dest, dry_run=args.dry_run)}")
-            else:
-                for sk in skills:
-                    link_dst = dest / sk.name
-                    if args.uninstall:
-                        msg = _unlink_if_owned(sk, link_dst, dry_run=args.dry_run)
-                        if msg:
-                            actions.append(f"[{name}] {msg}")
-                    else:
-                        actions.append(f"[{name}] {_link_path(sk, link_dst, dry_run=args.dry_run)}")
+        ops = _plan_uninstall(plan) if args.uninstall else _plan_install(plan, force=bool(args.force))
+        for name, op, src, dst, msg in ops:
+            if not args.dry_run:
+                if op == "create":
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    _create_symlink(src, dst)
+                elif op == "replace":
+                    dst.unlink()
+                    _create_symlink(src, dst)
+                elif op == "unlink":
+                    dst.unlink()
+            actions.append(f"[{name}] {msg}")
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

@@ -164,6 +164,20 @@ def parse_report(path: Path) -> dict[str, Any]:
                 for fk, hv in fm["manuscript_sha256"].items():
                     if not isinstance(hv, str) or not SHA256_HEX_RE.match(hv):
                         errors.append(f"Invalid SHA-256 hash for '{fk}' in manuscript_sha256: '{hv}'.")
+        if (
+            isinstance(fm.get("manuscript_files"), list)
+            and fm["manuscript_files"]
+            and isinstance(fm.get("manuscript_sha256"), dict)
+            and fm["manuscript_sha256"]
+        ):
+            sha_norm = {str(k).replace("\\", "/") for k in fm["manuscript_sha256"]}
+            sha_bases = {Path(k).name for k in sha_norm}
+            for mf in fm["manuscript_files"]:
+                mf_norm = str(mf).replace("\\", "/")
+                if mf_norm not in sha_norm and Path(mf_norm).name not in sha_bases:
+                    errors.append(
+                        f"Frontmatter 'manuscript_files' entry '{mf}' has no corresponding hash in 'manuscript_sha256'."
+                    )
 
     expected_prefix = SKILL_PREFIX_MAP.get(str(fm.get("skill", "")))
     scanned, _, _ = scan_markdown(body)
@@ -299,14 +313,15 @@ def _normalize_target_key(target: str) -> str:
     left, scope = ([p.strip() for p in t.split("::", 1)] if "::" in t else ("", t))
 
     _p = r"(?:[a-z](?:\s*[–-]\s*[a-z])?)?"
+    _sp = r"(?:supplementary|supplemental|supporting)"
     patterns = [
         (rf"\bextended data fig(?:ure)?\.?\s*(\d+){_p}\b", "extended data fig"),
-        (rf"\b(?:supplementary fig(?:ure)?\.?\s*s?(\d+)|fig(?:ure)?\.?\s*s(\d+)|s(\d+)\s+fig){_p}\b", "supplementary fig"),
+        (rf"\b(?:{_sp} fig(?:ure)?\.?\s*s?(\d+)|fig(?:ure)?\.?\s*s(\d+)|s(\d+)\s+fig){_p}\b", "supplementary fig"),
         (rf"\bfig(?:ure)?\.?\s*(\d+){_p}\b", "fig"),
         (r"\bextended data table\s*(\d+)\b", "extended data table"),
-        (r"\b(?:supplementary table\s*s?(\d+)|table\s*s(\d+)|s(\d+)\s+table)\b", "supplementary table"),
+        (rf"\b(?:{_sp} table\s*s?(\d+)|table\s*s(\d+)|s(\d+)\s+table)\b", "supplementary table"),
         (r"\btable\s*(\d+)\b", "table"),
-        (r"\b(?:supplementary note\s*s?(\d+)|note\s*s(\d+)|s(\d+)\s+text)\b", "supplementary note"),
+        (rf"\b(?:{_sp} note\s*s?(\d+)|note\s*s(\d+)|s(\d+)\s+text)\b", "supplementary note"),
     ]
     for pat, prefix in patterns:
         m = re.search(pat, scope)
@@ -458,8 +473,6 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                     if cand.is_file():
                         current_sha = sha256_file(cand).lower()
                         break
-            if current_sha is None:
-                current_sha = live_hashes_basename.get(Path(norm_fn).name)
             if current_sha is None:
                 drifted_files.append(f"{fname} (file not found)")
             elif current_sha != recorded_sha.lower():
@@ -677,6 +690,20 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                 f"{_md_code_cell(src_ref)} | {_md_code_cell(item['category'])} | "
                 f"{_md_code_cell(item['target_key'] or item['target'])} | {c_str} | {d_str} | {safe_title} |"
             )
+        if len(reports_summary) == 0:
+            if active_run_dirs:
+                latest_run = rdir / active_run_dirs[-1]
+                md_lines.append("")
+                md_lines.append(
+                    f"> **Active run subfolder(s) found under `{rdir.name}`:** {', '.join(f'`{d}`' for d in active_run_dirs)}. "
+                    f'Pass `--reports-dir "{latest_run}"` to inspect the latest active run (not polish-only).'
+                )
+            elif discovered_run_dirs:
+                md_lines.append("")
+                md_lines.append(
+                    f"> **Archived/empty run subfolder(s) found:** {', '.join(f'`{d}`' for d in discovered_run_dirs)} "
+                    "(0 active reports -> eligible for polish-only mode)."
+                )
         if totals["rejected"]:
             md_lines.append("")
             md_lines.append(f"**Rejected cards (excluded from active table):** {totals['rejected']}")
@@ -806,10 +833,17 @@ def cmd_restore(args: argparse.Namespace) -> int:
             print(ll, file=sys.stderr)
         return 1
 
+    files_root = (bk_dir / "files").resolve()
     for entry in manifest["files"]:
         if not entry["existed"]:
             continue
-        bk_file = bk_dir / entry["backup_rel"]
+        bk_file = (bk_dir / entry["backup_rel"]).resolve()
+        if not bk_file.is_relative_to(files_root):
+            print(
+                f"ERROR: Backup manifest entry escapes snapshot files directory: {entry['backup_rel']}",
+                file=sys.stderr,
+            )
+            return 1
         if not bk_file.is_file():
             print(f"ERROR: Backup file missing: {bk_file}", file=sys.stderr)
             return 1
@@ -826,13 +860,15 @@ def cmd_restore(args: argparse.Namespace) -> int:
     for entry in manifest["files"]:
         orig = Path(entry["original_path"])
         if entry["existed"]:
-            bk_file = bk_dir / entry["backup_rel"]
+            bk_file = (bk_dir / entry["backup_rel"]).resolve()
             if not args.dry_run:
                 orig.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(bk_file, orig)
+                tmp_restore = orig.with_name(f".{orig.name}.restore.{os.getpid()}")
+                shutil.copy2(bk_file, tmp_restore)
                 orig_mode = entry.get("orig_mode")
                 if os.name != "nt" and isinstance(orig_mode, int):
-                    os.chmod(orig, orig_mode)
+                    os.chmod(tmp_restore, orig_mode)
+                os.replace(tmp_restore, orig)
             restored.append(str(orig))
         elif orig.is_file():
             if not args.dry_run:
@@ -925,8 +961,10 @@ DEFAULT_STUDIO_CONFIG: dict[str, bool] = {
 
 
 def _default_global_config_path() -> Path:
-    env_override = os.environ.get("MS_STUDIO_GLOBAL_CONFIG")
-    if env_override:
+    if "MS_STUDIO_GLOBAL_CONFIG" in os.environ:
+        env_override = os.environ["MS_STUDIO_GLOBAL_CONFIG"].strip()
+        if not env_override:
+            raise ValueError("MS_STUDIO_GLOBAL_CONFIG environment variable is set but empty.")
         return Path(os.path.abspath(env_override))
     return Path(__file__).resolve().parents[2] / "studio_config.json"
 
@@ -1303,3 +1341,206 @@ def cmd_config(args: argparse.Namespace) -> int:
     except Exception as exc:
         print(f"ERROR: Config failure: {exc}", file=sys.stderr)
         return 1
+
+
+# ---------------------------------------------------------------------------
+# Cross-Run Comparison (Multi-Agent / Multi-Model Consensus Triage)
+# ---------------------------------------------------------------------------
+
+def cmd_compare_runs(args: argparse.Namespace) -> int:
+    skip_names = {"SYNTHESIS_PLAN.md", "EXPERIMENT_LOG.md", "IMPLEMENTATION_LOG.md", "DEFERRED_BACKLOG.md"}
+    skip_subdirs = {"history", "backups", "skill_feedback"}
+    generic_targets = {"", "whole manuscript", "general", "none"}
+
+    raw_root = getattr(args, "reports_root", None)
+    raw_runs = getattr(args, "run", None) or []
+    if raw_root is not None and not str(raw_root).strip():
+        print("ERROR: --reports-root cannot be empty.", file=sys.stderr)
+        return 1
+    if not raw_root and not raw_runs:
+        print("ERROR: Provide --reports-root <manuscript_reports> and/or --run <run_dir>.", file=sys.stderr)
+        return 1
+
+    run_dirs: list[Path] = []
+    seen_dirs: set[Path] = set()
+
+    if raw_root:
+        root_p = Path(raw_root).resolve()
+        if not root_p.is_dir():
+            print(f"ERROR: --reports-root directory not found: {root_p}", file=sys.stderr)
+            return 1
+        for child in sorted(root_p.iterdir()):
+            if child.is_dir() and child.name not in skip_subdirs:
+                has_meta = (child / "run_meta.json").is_file()
+                has_md = any(p.is_file() and p.name not in skip_names for p in child.glob("*.md"))
+                has_hist = (child / "history").is_dir() and any(
+                    (r.is_dir() and any(p.is_file() and p.name not in skip_names for p in r.glob("*.md")))
+                    for r in (child / "history").iterdir()
+                )
+                if has_meta or has_md or has_hist:
+                    rc = child.resolve()
+                    if rc not in seen_dirs:
+                        seen_dirs.add(rc)
+                        run_dirs.append(rc)
+
+    for rr in raw_runs:
+        if not str(rr).strip():
+            print("ERROR: --run path cannot be empty.", file=sys.stderr)
+            return 1
+        rp = Path(rr).resolve()
+        if not rp.is_dir():
+            print(f"ERROR: Run directory not found: {rp}", file=sys.stderr)
+            return 1
+        if rp not in seen_dirs:
+            seen_dirs.add(rp)
+            run_dirs.append(rp)
+
+    active_only = bool(getattr(args, "active_only", False))
+    runs_summary: list[dict[str, Any]] = []
+    target_hits: dict[str, dict[str, list[dict[str, Any]]]] = collections.defaultdict(
+        lambda: collections.defaultdict(list)
+    )
+    all_high_cards: list[dict[str, Any]] = []
+
+    for rdir in run_dirs:
+        meta: dict[str, Any] = {}
+        mp = rdir / "run_meta.json"
+        if mp.is_file():
+            try:
+                loaded = json.loads(read_text_utf8(mp))
+                if isinstance(loaded, dict):
+                    meta = loaded
+            except Exception:
+                meta = {}
+        run_id = str(meta.get("run_id") or rdir.name)
+        agent = str(meta.get("agent") or "unknown")
+        model = str(meta.get("model") or "unknown")
+        created_at = str(meta.get("created_at") or "")
+
+        source = "active"
+        report_paths = sorted(p for p in rdir.glob("*.md") if p.is_file() and p.name not in skip_names)
+        if not report_paths and not active_only and (rdir / "history").is_dir():
+            rounds = sorted(p for p in (rdir / "history").iterdir() if p.is_dir() and p.name.startswith("round_"))
+            for cand_round in reversed(rounds):
+                cand_mds = sorted(p for p in cand_round.glob("*.md") if p.is_file() and p.name not in skip_names)
+                if cand_mds:
+                    report_paths = cand_mds
+                    source = f"archived:{cand_round.name}"
+                    break
+        if not report_paths:
+            source = "empty"
+
+        prio_counts = {"HIGH": 0, "MEDIUM": 0, "LOW": 0}
+        active_cards = 0
+        invalid_files: list[str] = []
+        for rp in report_paths:
+            parsed = parse_report(rp)
+            if not parsed["valid"]:
+                invalid_files.append(rp.name)
+            for c in parsed["cards"]:
+                flds = c["fields"]
+                st = _first_line(flds, "Status", "proposed").strip("` ").lower()
+                if st == "rejected":
+                    continue
+                pr = _first_line(flds, "Priority", "MEDIUM").strip("` ").upper()
+                tgt = _first_line(flds, "Target", "").strip("` ")
+                tkey = _normalize_target_key(tgt)
+                active_cards += 1
+                if pr in prio_counts:
+                    prio_counts[pr] += 1
+                card_rec = {
+                    "run_id": run_id,
+                    "agent": agent,
+                    "model": model,
+                    "id": c["id"],
+                    "priority": pr,
+                    "category": _first_line(flds, "Category", "").strip("` "),
+                    "target_key": tkey,
+                    "title": c["title"],
+                }
+                if tkey not in generic_targets:
+                    target_hits[tkey][run_id].append(card_rec)
+                if pr == "HIGH":
+                    all_high_cards.append(card_rec)
+
+        runs_summary.append({
+            "run_id": run_id,
+            "run_dir": str(rdir),
+            "agent": agent,
+            "model": model,
+            "created_at": created_at,
+            "source": source,
+            "report_count": len(report_paths),
+            "active_card_count": active_cards,
+            "priorities": prio_counts,
+            "invalid_reports": invalid_files,
+        })
+
+    consensus_targets: list[dict[str, Any]] = []
+    consensus_keys: set[str] = set()
+    for tkey, by_run in target_hits.items():
+        if len(by_run) >= 2:
+            consensus_keys.add(tkey)
+            high_cnt = sum(1 for cards in by_run.values() for c in cards if c["priority"] == "HIGH")
+            consensus_targets.append({
+                "target_key": tkey,
+                "run_count": len(by_run),
+                "high_count": high_cnt,
+                "runs": [
+                    {
+                        "run_id": rid,
+                        "agent": cards[0]["agent"],
+                        "model": cards[0]["model"],
+                        "ids": [c["id"] for c in cards],
+                        "priorities": [c["priority"] for c in cards],
+                        "titles": [c["title"] for c in cards],
+                    }
+                    for rid, cards in sorted(by_run.items())
+                ],
+            })
+    consensus_targets.sort(key=lambda x: (-x["run_count"], -x["high_count"], x["target_key"]))
+
+    unique_high = [c for c in all_high_cards if c["target_key"] not in consensus_keys]
+
+    data = {
+        "run_count": len(runs_summary),
+        "runs": runs_summary,
+        "consensus_targets": consensus_targets,
+        "unique_high_findings": unique_high,
+    }
+
+    lines = [
+        f"# Cross-Run Comparison ({len(runs_summary)} run(s))",
+        "",
+        "| Run ID | Agent | Model | Source | Reports | Active Cards | HIGH / MED / LOW |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for r in runs_summary:
+        p = r["priorities"]
+        lines.append(
+            f"| {_md_code_cell(r['run_id'])} | {_escape_gfm_pipes(r['agent'])} | "
+            f"{_escape_gfm_pipes(r['model'])} | {_md_code_cell(r['source'])} | "
+            f"{r['report_count']} | {r['active_card_count']} | {p['HIGH']} / {p['MEDIUM']} / {p['LOW']} |"
+        )
+    lines.append("")
+    if consensus_targets:
+        lines.append(f"## Consensus Targets (flagged by >=2 runs: {len(consensus_targets)})")
+        lines.append("")
+        lines.append("| Target | Runs | HIGH | Flagged By (IDs) |")
+        lines.append("|---|---|---|---|")
+        for ct in consensus_targets:
+            by_str = "; ".join(
+                f"{_escape_gfm_pipes(x['model'])} ({', '.join(x['ids'])})" for x in ct["runs"]
+            )
+            lines.append(f"| {_md_code_cell(ct['target_key'])} | {ct['run_count']} | {ct['high_count']} | {by_str} |")
+    else:
+        lines.append("Consensus targets (flagged by >=2 runs): 0")
+    if unique_high:
+        lines.append("")
+        lines.append(f"## Run-Unique HIGH Findings ({len(unique_high)})")
+        for u in unique_high:
+            lines.append(
+                f"- [{u['id']}] ({u['agent']}/{u['model']}) `{u['target_key'] or 'general'}`: {u['title']}"
+            )
+    emit(data, args.json, lines)
+    return 0

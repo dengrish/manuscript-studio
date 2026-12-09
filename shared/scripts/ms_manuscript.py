@@ -18,6 +18,7 @@ from ms_core import (
     MdLine,
     PANEL_CONT_RE,
     REF_HEADING_RE,
+    collect_link_ref_labels,
     emit,
     expand_panel_letters,
     extract_figure_placeholders,
@@ -173,24 +174,26 @@ DISPLAY_LABELS = {
     "supp_note": "Supplementary Note",
 }
 
-# Order matters: more specific prefixes (Extended Data / Supplementary / S-prefix) precede generic Fig./Table
+_SUPP_PFX = r"(?:Supplementary|Supplemental|Supporting)"
+
+# Order matters: more specific prefixes (Extended Data / Supplementary|Supplemental|Supporting / S-prefix) precede generic Fig./Table
 CITE_DISPLAY_PATTERNS: list[tuple[str, str]] = [
     (rf"\bExtended Data Fig(?:ure)?s\.?\s+{_plural_list(_fig_nonrange(''), _fig_range(''), _MAIN_FIG_ATOM)}", "ed_fig"),
     (rf"\bExtended Data Fig(?:ure)?\.?\s+({_MAIN_FIG_ATOM})", "ed_fig"),
     (rf"\bExtended Data Tables\s+{_plural_list(_num_nonrange(''), _num_range(''), _MAIN_NUM_ATOM)}", "ed_table"),
     (rf"\bExtended Data Table\s+({_MAIN_NUM_ATOM})", "ed_table"),
-    (rf"\bSupplementary Fig(?:ure)?s\.?\s+{_plural_list(_fig_nonrange('[sS]?'), _fig_range('[sS]?'), _SUPP_FIG_ATOM)}", "supp_fig"),
-    (rf"\bSupplementary Fig(?:ure)?\.?\s+({_SUPP_FIG_ATOM})", "supp_fig"),
+    (rf"\b{_SUPP_PFX} Fig(?:ure)?s\.?\s+{_plural_list(_fig_nonrange('[sS]?'), _fig_range('[sS]?'), _SUPP_FIG_ATOM)}", "supp_fig"),
+    (rf"\b{_SUPP_PFX} Fig(?:ure)?\.?\s+({_SUPP_FIG_ATOM})", "supp_fig"),
     (rf"\bFig(?:ure)?s\.?\s+{_plural_list(_fig_nonrange('[sS]'), _fig_range('[sS]'), _SUPP_FIG_ATOM)}", "supp_fig"),
     (rf"\bFig(?:ure)?\.?\s+({_REQ_S_FIG_ATOM})", "supp_fig"),
     (r"\bS(\d+)\s+Fig\b", "supp_fig"),
-    (rf"\bSupplementary Tables\s+{_plural_list(_num_nonrange('[sS]?'), _num_range('[sS]?'), _SUPP_NUM_ATOM)}", "supp_table"),
-    (rf"\bSupplementary Table\s+({_SUPP_NUM_ATOM})", "supp_table"),
+    (rf"\b{_SUPP_PFX} Tables\s+{_plural_list(_num_nonrange('[sS]?'), _num_range('[sS]?'), _SUPP_NUM_ATOM)}", "supp_table"),
+    (rf"\b{_SUPP_PFX} Table\s+({_SUPP_NUM_ATOM})", "supp_table"),
     (rf"\bTables\s+{_plural_list(_num_nonrange('[sS]'), _num_range('[sS]'), _SUPP_NUM_ATOM)}", "supp_table"),
     (rf"\bTable\s+({_REQ_S_NUM_ATOM})", "supp_table"),
     (r"\bS(\d+)\s+Table\b", "supp_table"),
-    (rf"\bSupplementary Notes\s+{_plural_list(_num_nonrange('[sS]?'), _num_range('[sS]?'), _SUPP_NUM_ATOM)}", "supp_note"),
-    (rf"\bSupplementary Note\s+({_SUPP_NUM_ATOM})", "supp_note"),
+    (rf"\b{_SUPP_PFX} Notes\s+{_plural_list(_num_nonrange('[sS]?'), _num_range('[sS]?'), _SUPP_NUM_ATOM)}", "supp_note"),
+    (rf"\b{_SUPP_PFX} Note\s+({_SUPP_NUM_ATOM})", "supp_note"),
     (rf"\bNotes\s+{_plural_list(_num_nonrange('[sS]'), _num_range('[sS]'), _SUPP_NUM_ATOM)}", "supp_note"),
     (rf"\bNote\s+({_REQ_S_NUM_ATOM})", "supp_note"),
     (r"\bS(\d+)\s+Text\b", "supp_note"),
@@ -202,14 +205,14 @@ CITE_DISPLAY_PATTERNS: list[tuple[str, str]] = [
 
 DEF_ANCHOR_PATTERNS: list[tuple[str, str]] = [
     (r"(?:^#+\s*|^\*\*|!\[)Extended Data Fig(?:ure)?\.?\s*(\d+)\b", "ed_fig"),
-    (r"(?:^#+\s*|^\*\*|!\[)(?:Supplementary Fig(?:ure)?\.?\s*[sS]?|Fig(?:ure)?\.?\s*[sS])(\d+)\b", "supp_fig"),
+    (rf"(?:^#+\s*|^\*\*|!\[)(?:{_SUPP_PFX} Fig(?:ure)?\.?\s*[sS]?|Fig(?:ure)?\.?\s*[sS])(\d+)\b", "supp_fig"),
     (r"(?:^#+\s*|^\*\*|!\[)[sS](\d+)\s+Fig\b", "supp_fig"),
     (r"(?:^#+\s*|^\*\*|!\[)Fig(?:ure)?\.?\s*(\d+)\b", "fig"),
     (r"(?:^#+\s*|^\*\*)Extended Data Table\s*(\d+)\b", "ed_table"),
-    (r"(?:^#+\s*|^\*\*)(?:Supplementary Table\s*[sS]?|Table\s*[sS])(\d+)\b", "supp_table"),
+    (rf"(?:^#+\s*|^\*\*)(?:{_SUPP_PFX} Table\s*[sS]?|Table\s*[sS])(\d+)\b", "supp_table"),
     (r"(?:^#+\s*|^\*\*)[sS](\d+)\s+Table\b", "supp_table"),
     (r"(?:^#+\s*|^\*\*)Table\s*(\d+)\b", "table"),
-    (r"(?:^#+\s*|^\*\*)(?:Supplementary Note\s*[sS]?|Note\s*[sS])(\d+)\b", "supp_note"),
+    (rf"(?:^#+\s*|^\*\*)(?:{_SUPP_PFX} Note\s*[sS]?|Note\s*[sS])(\d+)\b", "supp_note"),
     (r"(?:^#+\s*|^\*\*)[sS](\d+)\s+Text\b", "supp_note"),
 ]
 
@@ -233,28 +236,19 @@ def _looks_like_doc_title_h1(heading: str, role: str) -> bool:
 
 
 def _first_non_comment_idx(lines: list[MdLine]) -> int | None:
-    in_comment = False
     for i, ln in enumerate(lines):
-        s = ln.text.strip()
-        if not s:
+        if ln.in_comment:
             continue
-        if in_comment:
-            if "-->" in s:
-                after = s.split("-->", 1)[1].strip()
-                in_comment = False
-                if after:
-                    return i
-            continue
-        cleaned = re.sub(r"<!--.*?-->", "", s).strip()
-        if "<!--" in cleaned:
-            before = cleaned.split("<!--", 1)[0].strip()
-            in_comment = True
-            if before:
-                return i
-            continue
-        if cleaned:
+        if ln.clean_text.strip():
             return i
     return None
+
+
+_METHODS_SUBSEC_START_RE = re.compile(
+    r"^(?:data|sample|statistical|model|computational|experimental|sequencing|alignment|"
+    r"cohort|preprocessing|evaluation|benchmark|software|code|training|validation|simulation|protocol)\b",
+    re.IGNORECASE,
+)
 
 
 def _split_sections(scanned: list[MdLine]) -> list[dict[str, Any]]:
@@ -268,7 +262,7 @@ def _split_sections(scanned: list[MdLine]) -> list[dict[str, Any]]:
     first_is_title_h1 = False
     first_h1_role = "other"
     if first_nonempty_idx is not None and non_fm[first_nonempty_idx].heading_level == 1:
-        fh = non_fm[first_nonempty_idx].text[1:].strip()
+        fh = non_fm[first_nonempty_idx].clean_text[1:].strip()
         first_h1_role = _classify_section(fh)
         first_is_title_h1 = _looks_like_doc_title_h1(fh, first_h1_role)
 
@@ -279,7 +273,7 @@ def _split_sections(scanned: list[MdLine]) -> list[dict[str, Any]]:
     h2_roles: list[str] = []
     for i, ln in enumerate(non_fm):
         if ln.heading_level == 1:
-            r = _classify_section(ln.text[1:].strip())
+            r = _classify_section(ln.clean_text[1:].strip())
             if i != first_nonempty_idx:
                 later_h1_roles.add(r)
                 if r in core_roles:
@@ -290,7 +284,7 @@ def _split_sections(scanned: list[MdLine]) -> list[dict[str, Any]]:
                 if r in core_roles:
                     h1_core_eff += 1
         elif ln.heading_level == 2:
-            h2_roles.append(_classify_section(ln.text[2:].strip()))
+            h2_roles.append(_classify_section(ln.clean_text[2:].strip()))
 
     h2_core = sum(1 for r in h2_roles if r in core_roles)
     h1_wins_over_h2 = (
@@ -313,24 +307,45 @@ def _split_sections(scanned: list[MdLine]) -> list[dict[str, Any]]:
     cur_heading = "__PREAMBLE__"
     cur_lines: list[MdLine] = []
     in_hybrid_h1 = False
+    hybrid_pre_body = False
+    hybrid_has_later_results = False
+    seen_body_h2 = False
     for i, ln in enumerate(non_fm):
         if split_level == 2 and ln.heading_level == 1 and i != first_nonempty_idx:
-            if _classify_section(ln.text[1:].strip()) in hybrid_h1_roles:
+            h1_role = _classify_section(ln.clean_text[1:].strip())
+            if h1_role in hybrid_h1_roles:
                 sections.append({"heading": cur_heading, "lines": cur_lines})
-                cur_heading = ln.text[1:].strip()
+                cur_heading = ln.clean_text[1:].strip()
                 cur_lines = []
                 in_hybrid_h1 = True
+                hybrid_pre_body = (h1_role == "methods" and not seen_body_h2)
+                hybrid_has_later_results = hybrid_pre_body and any(
+                    non_fm[k].heading_level == 2 and _classify_section(non_fm[k].clean_text[2:].strip()) == "results"
+                    for k in range(i + 1, len(non_fm))
+                )
                 continue
             in_hybrid_h1 = False
+            hybrid_pre_body = False
         if split_level == 2 and in_hybrid_h1 and ln.heading_level == 2:
-            if _classify_section(ln.text[2:].strip()) in {"results", "discussion"}:
+            h2_txt = ln.clean_text[2:].strip()
+            h2_r = _classify_section(h2_txt)
+            if h2_r in {"results", "discussion"} or (
+                hybrid_pre_body
+                and not hybrid_has_later_results
+                and h2_r == "other"
+                and len(h2_txt.split()) >= 5
+                and not _METHODS_SUBSEC_START_RE.match(h2_txt)
+            ):
                 in_hybrid_h1 = False
+                hybrid_pre_body = False
         if ln.heading_level == split_level and not in_hybrid_h1:
             if i == first_nonempty_idx and keep_first_h1_in_preamble:
                 cur_lines.append(ln)
                 continue
             sections.append({"heading": cur_heading, "lines": cur_lines})
-            cur_heading = ln.text[split_level:].strip()
+            cur_heading = ln.clean_text[split_level:].strip()
+            if split_level == 2 and _classify_section(cur_heading) in {"results", "discussion"}:
+                seen_body_h2 = True
             cur_lines = []
         else:
             cur_lines.append(ln)
@@ -379,33 +394,18 @@ def _classify_section(heading: str) -> str:
 def _extract_prose_only(lines: list[MdLine], placeholder_lines: set[int]) -> str:
     out: list[str] = []
     in_caption = False
-    in_comment = False
     i = 0
     while i < len(lines):
         ln = lines[i]
-        if ln.in_fence or ln.in_math or ln.in_frontmatter or ln.lineno in placeholder_lines:
-            in_caption = False
+        if ln.in_fence or ln.in_math or ln.in_frontmatter or ln.in_comment or ln.lineno in placeholder_lines:
+            if not ln.in_comment:
+                in_caption = False
             i += 1
             continue
-        raw_txt = ln.text
-        if in_comment:
-            if "-->" in raw_txt:
-                raw_txt = raw_txt.split("-->", 1)[1]
-                in_comment = False
-            else:
-                i += 1
-                continue
-        if "<!--" in raw_txt:
-            raw_txt = re.sub(r"<!--.*?-->", "", raw_txt)
-            if "<!--" in raw_txt:
-                raw_txt = raw_txt.split("<!--", 1)[0]
-                in_comment = True
-            if not raw_txt.strip():
-                i += 1
-                continue
+        raw_txt = ln.clean_text
         s = raw_txt.strip()
         if not s:
-            if in_caption and i + 1 < len(lines) and PANEL_CONT_RE.match(lines[i + 1].text.strip()):
+            if in_caption and i + 1 < len(lines) and PANEL_CONT_RE.match(lines[i + 1].clean_text.strip()):
                 i += 1
                 continue
             in_caption = False
@@ -431,14 +431,14 @@ def _extract_legends(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     main_legends: list[dict[str, Any]] = []
     ed_legends: list[dict[str, Any]] = []
-    non_fenced = [ln for ln in scanned if not ln.in_fence and not ln.in_frontmatter]
+    non_fenced = [ln for ln in scanned if not ln.in_fence and not ln.in_frontmatter and not ln.in_comment]
     i = 0
     while i < len(non_fenced):
         ln = non_fenced[i]
         if ln.lineno in ph_lines:
             i += 1
             continue
-        s = ln.text.strip()
+        s = ln.clean_text.strip()
         m_main = re.match(r"^\*\*(Fig\.?\s*\d+|Figure\s*\d+)(?:\*\*)?\s*(?:\||\.|:)", s, re.IGNORECASE)
         m_ed = re.match(r"^\*\*(Extended Data Fig(?:ure)?\.?\s*\d+)(?:\*\*)?\s*(?:\||\.|:)", s, re.IGNORECASE)
         if m_main or m_ed:
@@ -447,9 +447,9 @@ def _extract_legends(
             para = [s]
             j = i + 1
             while j < len(non_fenced) and non_fenced[j].lineno not in ph_lines:
-                nxt = non_fenced[j].text.strip()
+                nxt = non_fenced[j].clean_text.strip()
                 if not nxt:
-                    if j + 1 < len(non_fenced) and PANEL_CONT_RE.match(non_fenced[j + 1].text.strip()):
+                    if j + 1 < len(non_fenced) and PANEL_CONT_RE.match(non_fenced[j + 1].clean_text.strip()):
                         j += 1
                         continue
                     break
@@ -468,9 +468,9 @@ def _extract_legends(
         if not combined:
             continue
         entry = {"label": ph["label"], "words": _count_words(combined), "line": ph["start_line"], "source": "placeholder", "text": combined}
-        if re.match(r"^(?:Fig\.?|Figure)\s*\d+$", ph["label"], re.IGNORECASE):
+        if re.match(r"^(?:Fig\.?|Figure)\s*\d+\b", ph["label"], re.IGNORECASE):
             main_legends.append(entry)
-        elif re.match(r"^Extended Data Fig(?:ure)?\.?\s*\d+$", ph["label"], re.IGNORECASE):
+        elif re.match(r"^Extended Data Fig(?:ure)?\.?\s*\d+\b", ph["label"], re.IGNORECASE):
             ed_legends.append(entry)
     return main_legends, ed_legends
 
@@ -528,18 +528,18 @@ def _split_gfm_cells(row: str) -> list[str]:
 
 def _check_gfm_tables(scanned: list[MdLine]) -> list[str]:
     issues: list[str] = []
-    lines = [ln for ln in scanned if not ln.in_fence and not ln.in_frontmatter]
+    lines = [ln for ln in scanned if not ln.in_fence and not ln.in_frontmatter and not ln.in_comment]
     i = 0
     while i < len(lines) - 1:
         ln, nxt = lines[i], lines[i + 1]
-        if "|" in ln.text and re.match(r"^\s*\|?[\s:-]+\|[\s|:-]*$", nxt.text):
-            header_cols = len(_split_gfm_cells(ln.text))
-            sep_cols = len(_split_gfm_cells(nxt.text))
+        if "|" in ln.clean_text and re.match(r"^\s*\|?[\s:-]+\|[\s|:-]*$", nxt.clean_text):
+            header_cols = len(_split_gfm_cells(ln.clean_text))
+            sep_cols = len(_split_gfm_cells(nxt.clean_text))
             if sep_cols != header_cols:
                 issues.append(f"Line {nxt.lineno}: GFM table separator has {sep_cols} columns (expected {header_cols} from line {ln.lineno}).")
             j = i + 2
-            while j < len(lines) and "|" in lines[j].text and lines[j].text.strip():
-                data_cols = len(_split_gfm_cells(lines[j].text))
+            while j < len(lines) and "|" in lines[j].clean_text and lines[j].clean_text.strip():
+                data_cols = len(_split_gfm_cells(lines[j].clean_text))
                 if data_cols != header_cols:
                     issues.append(f"Line {lines[j].lineno}: GFM table row has {data_cols} columns (expected {header_cols} from line {ln.lineno}).")
                 j += 1
@@ -609,7 +609,7 @@ def _collect_defined_anchors(
         lbl = ph["label"].strip()
         for pat, bucket in [
             (r"^Extended Data Fig(?:ure)?\.?\s*(\d+)\b", "ed_fig"),
-            (r"^(?:Supplementary Fig(?:ure)?\.?\s*[sS]?|Fig(?:ure)?\.?\s*[sS])(\d+)\b", "supp_fig"),
+            (rf"^(?:{_SUPP_PFX} Fig(?:ure)?\.?\s*[sS]?|Fig(?:ure)?\.?\s*[sS])(\d+)\b", "supp_fig"),
             (r"^[sS](\d+)\s+Fig\b", "supp_fig"),
             (r"^Fig(?:ure)?\.?\s*(\d+)\b", "fig"),
         ]:
@@ -622,9 +622,9 @@ def _collect_defined_anchors(
 
     for scanned in scanned_files:
         for ln in scanned:
-            if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter:
+            if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter or ln.in_comment:
                 continue
-            s = ln.text.strip()
+            s = ln.clean_text.strip()
             for pat, bucket in DEF_ANCHOR_PATTERNS:
                 for m in re.finditer(pat, s, re.IGNORECASE):
                     anchors[bucket].add(m.group(1))
@@ -637,17 +637,18 @@ def _collect_cited_anchors(
     cited: dict[str, set[str]] = {k: set() for k in DISPLAY_LABELS}
     cited_panels: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
     order: dict[str, list[int]] = {k: [] for k in DISPLAY_LABELS}
+    link_refs = collect_link_ref_labels(scanned)
 
     for ln in scanned:
-        if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter:
+        if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter or ln.in_comment:
             continue
         if ln.lineno in placeholder_lines and ln.lineno not in legend_lines:
             continue
-        s = ln.text.strip()
+        s = ln.clean_text.strip()
         if s.startswith(("#", "![")):
             continue
-        work = CAPTION_START_RE.sub("", ln.text)
-        masked, _ = mask_spans(work)
+        work = CAPTION_START_RE.sub("", ln.clean_text)
+        masked, _ = mask_spans(work, defined_link_refs=link_refs)
 
         # Find non-overlapping matches across all families sorted by left-to-right offset
         hits: list[tuple[int, int, str, list[tuple[str, str]]]] = []
@@ -713,21 +714,41 @@ def _is_non_citation_prefix(prefix: str, inner: str) -> bool:
     return False
 
 
-def _extract_numbered_citations(scanned: list[MdLine], ph_lines: set[int], legend_lines: set[int]) -> list[int]:
+def _is_malformed_citation_group(inner: str) -> bool:
+    """Return True if a citation group contains a reversed or invalid numeric range (e.g. [3–1] or [1–999])."""
+    for part in inner.split(","):
+        part = part.strip()
+        m_rng = re.fullmatch(r"(\d+)\s*[–-]\s*(\d+)", part)
+        if m_rng:
+            a, b = int(m_rng.group(1)), int(m_rng.group(2))
+            if a < 1 or a > b or (b - a) > 50:
+                return True
+    return False
+
+
+def _extract_numbered_citations(
+    scanned: list[MdLine], ph_lines: set[int], legend_lines: set[int]
+) -> tuple[list[int], list[tuple[int, str]]]:
     found: list[int] = []
+    malformed: list[tuple[int, str]] = []
+    link_refs = collect_link_ref_labels(scanned)
     for ln in scanned:
-        if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter:
+        if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter or ln.in_comment:
             continue
         if ln.lineno in ph_lines and ln.lineno not in legend_lines:
             continue
-        if re.match(r"^\s*\[\d+\]:", ln.text):
+        if re.match(r"^\s*\[\d+\]:", ln.clean_text):
             continue
-        masked, _ = mask_spans(ln.text)
+        masked, _ = mask_spans(ln.clean_text, defined_link_refs=link_refs)
         for m in re.finditer(r"\[(\d+(?:\s*[–-]\s*\d+)?(?:\s*,\s*\d+(?:\s*[–-]\s*\d+)?)*)\]", masked):
-            if _is_non_citation_prefix(masked[: m.start()], m.group(1)):
+            inner = m.group(1)
+            if _is_non_citation_prefix(masked[: m.start()], inner):
                 continue
-            found.extend(_expand_citation_group(m.group(1)))
-    return found
+            if _is_malformed_citation_group(inner):
+                malformed.append((ln.lineno, inner))
+                continue
+            found.extend(_expand_citation_group(inner))
+    return found, malformed
 
 
 def _extract_reference_ids(scanned_sources: list[tuple[list[MdLine], bool]]) -> set[int]:
@@ -738,15 +759,15 @@ def _extract_reference_ids(scanned_sources: list[tuple[list[MdLine], bool]]) -> 
         seen_entry = False
         in_trailing = False
         for ln in scanned:
-            if ln.in_fence or ln.in_frontmatter:
+            if ln.in_fence or ln.in_frontmatter or ln.in_comment:
                 continue
             if ln.in_refs or (is_ext_refs and not has_refs_heading):
-                if seen_entry and hr_re.match(ln.text):
+                if seen_entry and hr_re.match(ln.clean_text):
                     in_trailing = True
                     continue
                 if in_trailing:
                     continue
-                m = re.match(r"^\s*(?:\[(\d+)\]|\*\*(\d+)\.\*\*|(\d+)\.)\s+\S", ln.text)
+                m = re.match(r"^\s*(?:\[(\d+)\]|\*\*(\d+)\.\*\*|(\d+)\.)\s+\S", ln.clean_text)
                 if m:
                     seen_entry = True
                     ids.add(int(m.group(1) or m.group(2) or m.group(3)))
@@ -818,8 +839,10 @@ def _compute_style_diagnostics(prose: str) -> dict[str, Any]:
     }
 
 
-def _strip_true_citations(line: str) -> str:
-    masked, saved = mask_spans(line, mask_links=True, mask_urls=True, mask_code=True, mask_math=True)
+def _strip_true_citations(line: str, defined_link_refs: set[str] | None = None) -> str:
+    masked, saved = mask_spans(
+        line, mask_links=True, mask_urls=True, mask_code=True, mask_math=True, defined_link_refs=defined_link_refs
+    )
 
     def _blank(m: re.Match[str]) -> str:
         if _is_non_citation_prefix(masked[: m.start()], m.group(1)) or not _expand_citation_group(m.group(1)):
@@ -836,15 +859,20 @@ TEMPLATE_TOKEN_RE = re.compile(r"\{\{[A-Za-z0-9_][A-Za-z0-9_.-]*(?::[A-Za-z0-9_.
 def _extract_numeric_tokens(text: str, *, shelved_content_only: bool = False) -> collections.Counter[str]:
     scanned, _, _ = scan_markdown(text)
     _, ph_lines, legend_lines = extract_figure_placeholders(scanned, "")
+    link_refs = collect_link_ref_labels(scanned)
     tokens: collections.Counter[str] = collections.Counter()
-    in_shelved_meta = False
+    in_shelved_meta = (
+        any(re.match(r"^##\s+\[[A-Z]+-\d+\]", ln.clean_text) for ln in scanned if not ln.in_fence and not ln.in_comment)
+        if shelved_content_only
+        else False
+    )
 
     for ln in scanned:
-        if ln.in_fence or ln.in_refs or ln.in_frontmatter:
+        if ln.in_fence or ln.in_refs or ln.in_frontmatter or ln.in_comment:
             continue
         if ln.lineno in ph_lines and ln.lineno not in legend_lines:
             continue
-        line = ln.text
+        line = ln.clean_text
         if shelved_content_only:
             if re.match(r"^##\s+\[[A-Z]+-\d+\]", line):
                 in_shelved_meta = True
@@ -868,12 +896,12 @@ def _extract_numeric_tokens(text: str, *, shelved_content_only: bool = False) ->
         )
         cleaned = re.sub(r"(!?\[[^\]]*\])\([^)]+\)", r"\1", cleaned)
         cleaned = re.sub(r"https?://\S+", " ", cleaned)
-        cleaned = _strip_true_citations(cleaned)
+        cleaned = _strip_true_citations(cleaned, defined_link_refs=link_refs)
         cleaned = TEMPLATE_TOKEN_RE.sub(" ", cleaned)
         for pat, _ in CITE_DISPLAY_PATTERNS:
             cleaned = re.sub(pat, " ", cleaned, flags=re.IGNORECASE)
         for m in re.finditer(r"(?<![A-Za-z0-9_.])(-?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?%?)", cleaned):
-            tokens[m.group(1).replace(",", "")] += 1
+            tokens[m.group(1).replace(",", "").replace("E", "e")] += 1
     return tokens
 
 
@@ -882,20 +910,20 @@ def _extract_template_placeholders(text: str) -> collections.Counter[str]:
     _, ph_lines, legend_lines = extract_figure_placeholders(scanned, "")
     counts: collections.Counter[str] = collections.Counter()
     for ln in scanned:
-        if ln.in_fence or ln.in_math or ln.in_frontmatter:
+        if ln.in_fence or ln.in_math or ln.in_frontmatter or ln.in_comment:
             continue
         if ln.lineno in ph_lines and ln.lineno not in legend_lines:
             continue
-        masked, _ = mask_spans(ln.text, mask_links=False, mask_urls=False, mask_code=True, mask_math=True)
+        masked, _ = mask_spans(ln.clean_text, mask_links=False, mask_urls=False, mask_code=True, mask_math=True)
         counts.update(TEMPLATE_TOKEN_RE.findall(masked))
     return counts
 
 
 def _has_malformed_template_tokens(scanned: list[MdLine]) -> bool:
     for ln in scanned:
-        if ln.in_fence or ln.in_math or ln.in_frontmatter:
+        if ln.in_fence or ln.in_math or ln.in_frontmatter or ln.in_comment:
             continue
-        masked, _ = mask_spans(ln.text, mask_links=False, mask_urls=False, mask_code=True, mask_math=True)
+        masked, _ = mask_spans(ln.clean_text, mask_links=False, mask_urls=False, mask_code=True, mask_math=True)
         stripped = TEMPLATE_TOKEN_RE.sub("", masked)
         if "{{" in stripped or "}}" in stripped:
             return True
@@ -994,9 +1022,9 @@ def run_preflight_analysis(
         leak_sources.append((refs_path.name, refs_scan, set()))
     for fname, fscan, fph in leak_sources:
         for ln in fscan:
-            if ln.in_fence or ln.in_math or ln.in_frontmatter or ln.lineno in fph:
+            if ln.in_fence or ln.in_math or ln.in_frontmatter or ln.in_comment or ln.lineno in fph:
                 continue
-            masked, _ = mask_spans(ln.text, mask_links=False, mask_urls=True, mask_code=True, mask_math=True)
+            masked, _ = mask_spans(ln.clean_text, mask_links=False, mask_urls=True, mask_code=True, mask_math=True)
             m = PROSE_LEAK_RE.search(masked)
             if m:
                 blockers.append(f"{fname} line {ln.lineno}: Literal advisory/placeholder leak '{m.group(1)}'.")
@@ -1103,12 +1131,20 @@ def run_preflight_analysis(
             order_issues.append({"family": bucket, "label": DISPLAY_LABELS[bucket], "observed_order": seq, "suggested_remap": remap})
             warnings.append(f"{DISPLAY_LABELS[bucket]} first-appearance order is {seq} (expected {expected}; suggested remap: {remap}).")
 
-    # 6. Numbered citation integrity & sequential order
-    draft_cited_refs = _extract_numbered_citations(draft_scan, draft_ph_lines, draft_leg_lines)
+    # 6. Numbered citation integrity & sequential order (main/shared-bib + independent-bib Supplements)
+    draft_cited_refs, draft_malformed_cites = _extract_numbered_citations(draft_scan, draft_ph_lines, draft_leg_lines)
+    for m_ln, m_inner in draft_malformed_cites:
+        blockers.append(f"{draft_path.name} line {m_ln}: Malformed citation range '[{m_inner}]' (reversed or invalid span).")
     cited_refs = list(draft_cited_refs)
+    indep_supps: list[tuple[str, list[MdLine]]] = []
     for sn, _, sscan, _, _ in supp_items:
         if not any(ln.in_refs for ln in sscan):
-            cited_refs.extend(_extract_numbered_citations(sscan, *supp_ph_map[sn]))
+            s_refs, s_mal = _extract_numbered_citations(sscan, *supp_ph_map[sn])
+            for m_ln, m_inner in s_mal:
+                blockers.append(f"{sn} line {m_ln}: Malformed citation range '[{m_inner}]' (reversed or invalid span).")
+            cited_refs.extend(s_refs)
+        else:
+            indep_supps.append((sn, sscan))
     ref_sources: list[tuple[list[MdLine], bool]] = [(draft_scan, False)]
     if refs_scan is not None:
         ref_sources.append((refs_scan, True))
@@ -1133,6 +1169,29 @@ def run_preflight_analysis(
     elif cited_refs and not defined_refs:
         warnings.append("Numbered citations found in prose but no References entries were parsed (pass --refs if external).")
 
+    # Independent-bibliography Supplements (e.g. Nature / Nature Methods SI) verified against their own References
+    for sn, sscan in indep_supps:
+        si_cited, si_mal = _extract_numbered_citations(sscan, *supp_ph_map[sn])
+        for m_ln, m_inner in si_mal:
+            blockers.append(f"{sn} line {m_ln}: Malformed citation range '[{m_inner}]' (reversed or invalid span).")
+        si_defined = _extract_reference_ids([(sscan, False)])
+        if si_cited and si_defined:
+            si_missing = sorted(set(si_cited) - si_defined)
+            si_orphaned = sorted(si_defined - set(si_cited))
+            if si_missing:
+                blockers.append(f"{sn}: Cited reference number(s) missing from {sn} References: {si_missing}.")
+            if si_orphaned:
+                warnings.append(f"{sn}: Orphaned reference number(s) not cited in {sn}: {si_orphaned}.")
+            si_order: list[int] = []
+            for n in si_cited:
+                if n not in si_order:
+                    si_order.append(n)
+            if si_order and si_order != list(range(1, len(si_order) + 1)):
+                order_issues.append({"family": f"citations:{sn}", "label": f"Citations ({sn})", "observed_order": si_order})
+                warnings.append(
+                    f"{sn}: Citation first-appearance order is {si_order} (expected {list(range(1, len(si_order) + 1))})."
+                )
+
     # 7. Section word counts & active hard caps
     sections = _split_sections(draft_scan)
     abstract_words = 0
@@ -1152,7 +1211,9 @@ def run_preflight_analysis(
             if sec["heading"] != "__PREAMBLE__":
                 spelling_chunks.append(sec["heading"])
             raw_non_ref = "\n".join(
-                ln.text for ln in sec["lines"] if not ln.in_math and not ln.in_refs and ln.lineno not in draft_ph_lines and not ln.text.strip().startswith("![")
+                ln.clean_text
+                for ln in sec["lines"]
+                if not ln.in_math and not ln.in_refs and not ln.in_comment and ln.lineno not in draft_ph_lines and not ln.clean_text.strip().startswith("![")
             )
             if raw_non_ref.strip():
                 spelling_chunks.append(raw_non_ref)
@@ -1171,9 +1232,22 @@ def run_preflight_analysis(
 
         if role == "preamble":
             if not has_abstract and prose.strip():
+                def _is_preamble_meta(p: str) -> bool:
+                    if re.match(r"^\*\*(?:Authors?|Affiliations?|Correspondence|Keywords)\b", p, re.IGNORECASE):
+                        return True
+                    # Compact bare author/affiliation line without terminal sentence punctuation
+                    w = _count_words(p)
+                    if w <= 30 and not re.search(r"[.!?]\s*$", p):
+                        if re.search(r"(?:Department\s+of|University\s+of|Institute\s+of|@)", p, re.IGNORECASE):
+                            return True
+                        _aname = r"[*_]*[A-Z][A-Za-z'’-]+(?:\s+[A-Z]\.?)*\s+[A-Z][A-Za-z'’-]+(?:[*_\d^†‡]|,\d)*"
+                        if re.fullmatch(rf"{_aname}(?:\s*(?:,\s*and\s+|,\s*|\s+and\s+|\s*&\s*){_aname})*", p):
+                            return True
+                    return False
+
                 paras = [
                     p.strip() for p in re.split(r"\n\s*\n", prose)
-                    if p.strip() and not re.match(r"^\*\*(?:Authors?|Affiliations?|Correspondence|Keywords)\b", p.strip(), re.IGNORECASE)
+                    if p.strip() and not _is_preamble_meta(p.strip())
                 ]
                 if len(paras) >= 2 and not has_intro:
                     abstract_words += _count_words(paras[0])
@@ -1211,13 +1285,17 @@ def run_preflight_analysis(
                 blockers.append(f"Extended Data Legend '{leg['label']}' ({leg['words']}w, line {leg['line']}) exceeds hard cap ({max_ed_legend_words}w).")
 
     # 8. UK/US spelling consistency (blocking when explicitly locked uk/us; warning in auto mode)
+    all_link_refs = collect_link_ref_labels(draft_scan)
     for sn, _, sscan, _, _ in supp_items:
+        all_link_refs.update(collect_link_ref_labels(sscan))
         for sec in _split_sections(sscan):
             if _classify_section(sec["heading"]) != "references":
                 if sec["heading"] != "__PREAMBLE__":
                     spelling_chunks.append(sec["heading"])
                 sp_raw = "\n".join(
-                    ln.text for ln in sec["lines"] if not ln.in_math and not ln.in_refs and ln.lineno not in supp_ph_map[sn][0] and not ln.text.strip().startswith("![")
+                    ln.clean_text
+                    for ln in sec["lines"]
+                    if not ln.in_math and not ln.in_refs and not ln.in_comment and ln.lineno not in supp_ph_map[sn][0] and not ln.clean_text.strip().startswith("![")
                 )
                 if sp_raw.strip():
                     spelling_chunks.append(sp_raw)
@@ -1230,7 +1308,8 @@ def run_preflight_analysis(
     body_prose = "\n\n".join(main_prose_chunks) if main_prose_chunks else _extract_prose_only(draft_scan, draft_ph_lines)
     raw_spelling = "\n\n".join(spelling_chunks) if spelling_chunks else body_prose
     spelling_prose = "\n".join(
-        PROPER_NOUN_SPELLING_EXEMPT_RE.sub(" ", mask_spans(ln)[0]) for ln in raw_spelling.splitlines()
+        PROPER_NOUN_SPELLING_EXEMPT_RE.sub(" ", mask_spans(ln, defined_link_refs=all_link_refs)[0])
+        for ln in raw_spelling.splitlines()
     )
     uk_hits = sorted({uk for uk, _ in UK_US_PAIRS if re.search(rf"\b{uk}\b", spelling_prose, re.IGNORECASE)})
     us_hits = sorted({us for _, us in UK_US_PAIRS if re.search(rf"\b{us}\b", spelling_prose, re.IGNORECASE)})
@@ -1479,6 +1558,9 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
                 stext = read_text_utf8(shelved_path)
                 shelved_after_nums = _extract_numeric_tokens(stext, shelved_content_only=True)
                 shelved_after_tpl = _extract_template_placeholders(stext)
+                extra_warnings.append(
+                    f"'{shelved_path.name}' was not included in the pre-edit snapshot; include it in 'snapshot --files' for exact per-round numeric deltas."
+                )
             else:
                 extra_warnings.append(f"'{shelved_path.name}' pre-dates snapshot and was not snapshotted; ignored for numeric conservation.")
 
@@ -1664,19 +1746,27 @@ def _parse_ref_entries(refs_text: str) -> tuple[str, dict[int, tuple[str, str]],
     return "\n".join(header_lines), {k: (st, "\n".join(v)) for k, (st, v) in entries.items()}, link_defs, trailing_lines, errors
 
 
-def _rewrite_citations_in_prose(text: str, mapping: dict[int, int]) -> str:
+def _rewrite_citations_in_prose(
+    text: str, mapping: dict[int, int], defined_link_refs: set[str] | None = None
+) -> str:
     scanned, _, _ = scan_markdown(text)
     _, ph_lines, leg_lines = extract_figure_placeholders(scanned, "")
+    link_refs = defined_link_refs if defined_link_refs is not None else collect_link_ref_labels(scanned)
     out: list[str] = []
     for ln in scanned:
-        if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter or re.match(r"^\s*\[\d+\]:", ln.text):
+        if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter or ln.in_comment or re.match(r"^\s*\[\d+\]:", ln.clean_text):
             out.append(ln.raw)
             continue
         if ln.lineno in ph_lines and ln.lineno not in leg_lines:
             out.append(ln.raw)
             continue
         ending = ln.raw[len(ln.text) :]
-        masked, saved = mask_spans(ln.text)
+        masked, saved = mask_spans(
+            ln.text,
+            mask_comments=True,
+            starts_in_comment=ln.starts_in_comment,
+            defined_link_refs=link_refs,
+        )
 
         def _repl(m: re.Match[str]) -> str:
             if _is_non_citation_prefix(masked[: m.start()], m.group(1)):
@@ -1726,23 +1816,32 @@ def cmd_renumber(args: argparse.Namespace) -> int:
             supp_paths.append(sp)
 
     buffers: dict[Path, str] = {draft_path: read_text_utf8(draft_path)}
+    file_crlf: dict[Path, bool] = {draft_path: b"\r\n" in draft_path.read_bytes()}
     for sp in supp_paths:
         if not sp.is_file():
             print(f"ERROR: Supplement file not found: {sp}", file=sys.stderr)
             return 1
         buffers[sp] = read_text_utf8(sp)
+        file_crlf[sp] = b"\r\n" in sp.read_bytes()
     if refs_path is not None:
         if not refs_path.is_file():
             print(f"ERROR: References file not found: {refs_path}", file=sys.stderr)
             return 1
         buffers[refs_path] = read_text_utf8(refs_path)
+        file_crlf[refs_path] = b"\r\n" in refs_path.read_bytes()
     original_buffers = dict(buffers)
 
     draft_scan, _, _ = scan_markdown(buffers[draft_path])
+    draft_link_refs = collect_link_ref_labels(draft_scan)
     before_refs, inline_refs, after_refs = _split_inline_refs(draft_scan)
     _, d_ph_lines, d_leg_lines = extract_figure_placeholders(draft_scan, draft_path.name)
+    draft_cited_raw, draft_malformed = _extract_numbered_citations(draft_scan, d_ph_lines, d_leg_lines)
+    if draft_malformed:
+        for m_ln, m_inner in draft_malformed:
+            print(f"ERROR: Malformed citation range '[{m_inner}]' in {draft_path.name} line {m_ln}. Aborting.", file=sys.stderr)
+        return 1
     cited_order: list[int] = []
-    for n in _extract_numbered_citations(draft_scan, d_ph_lines, d_leg_lines):
+    for n in draft_cited_raw:
         if n not in cited_order:
             cited_order.append(n)
 
@@ -1750,6 +1849,13 @@ def cmd_renumber(args: argparse.Namespace) -> int:
         refs_header, ref_entries, link_defs, trailing_lines, parse_errs = _parse_ref_entries(buffers[refs_path])
         refs_in_draft = False
     elif inline_refs:
+        if any(ln.in_refs for ln in scan_markdown(after_refs)[0]):
+            print(
+                f"ERROR: Multiple References sections found in {draft_path.name}; "
+                "split independent Appendix bibliography into a separate file before renumbering.",
+                file=sys.stderr,
+            )
+            return 1
         refs_header, ref_entries, link_defs, trailing_lines, parse_errs = _parse_ref_entries(inline_refs)
         refs_in_draft = True
     else:
@@ -1769,8 +1875,8 @@ def cmd_renumber(args: argparse.Namespace) -> int:
     new_order = list(cited_order) + [k for k in sorted(ref_entries) if k not in cited_order]
     mapping = {old_id: new_idx for new_idx, old_id in enumerate(new_order, start=1)}
 
-    new_before = _rewrite_citations_in_prose(before_refs, mapping)
-    new_after = _rewrite_citations_in_prose(after_refs, mapping)
+    new_before = _rewrite_citations_in_prose(before_refs, mapping, defined_link_refs=draft_link_refs)
+    new_after = _rewrite_citations_in_prose(after_refs, mapping, defined_link_refs=draft_link_refs)
 
     rebuilt_lines: list[str] = []
     if refs_header.strip():
@@ -1803,18 +1909,24 @@ def cmd_renumber(args: argparse.Namespace) -> int:
             buffers.pop(sp, None)
             continue
         _, sph, sleg = extract_figure_placeholders(sscan, sp.name)
-        scited = set(_extract_numbered_citations(sscan, sph, sleg))
+        scited_raw, smal = _extract_numbered_citations(sscan, sph, sleg)
+        if smal:
+            for m_ln, m_inner in smal:
+                print(f"ERROR: Malformed citation range '[{m_inner}]' in {sp.name} line {m_ln}. Aborting.", file=sys.stderr)
+            return 1
+        scited = set(scited_raw)
         unmapped = sorted(scited - set(mapping))
         if unmapped:
             print(f"ERROR: Shared-bib supplement {sp.name} cites unmapped reference IDs: {unmapped}. Aborting.", file=sys.stderr)
             return 1
-        buffers[sp] = _rewrite_citations_in_prose(buffers[sp], mapping)
+        buffers[sp] = _rewrite_citations_in_prose(buffers[sp], mapping, defined_link_refs=collect_link_ref_labels(sscan))
         updated_supps.append(sp.name)
 
     if not args.dry_run:
         for path, content in buffers.items():
             if content != original_buffers.get(path):
-                write_text_atomic(path, content)
+                out_content = content.replace("\r\n", "\n").replace("\n", "\r\n") if file_crlf.get(path) else content
+                write_text_atomic(path, out_content)
 
     result = {
         "dry_run": bool(args.dry_run),

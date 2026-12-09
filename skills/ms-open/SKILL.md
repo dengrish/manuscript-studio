@@ -31,7 +31,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) before sta
 ## Procedure
 
 ### Step 1 — Unprimed Read of the Manuscript
-1. Locate and read `draft.md` (or `*.template.md`) and skim `SUPPLEMENTARY*.md` (plus `README.md` or high-level project context if helpful for understanding what data/results exist). Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --label ms-open` per `report_contract.md` §1) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
+1. Locate and read `draft.md` (or `*.template.md`) and skim `SUPPLEMENTARY*.md` (plus `README.md` or high-level project context if helpful for understanding what data/results exist). Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --agent "<antigravity|claude|codex>" --model "<active_model_id>" --label ms-open` per `report_contract.md` §1) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
 2. Read the draft end-to-end as a curious, skeptical scientist—not as a copyeditor—noting where your intuition perks up, where a deeper insight seems buried, or where an implicit assumption goes unchallenged.
 
 ### Step 2 — High-Altitude Open Provocations (Not a Mandatory Checklist)

@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -30,8 +31,16 @@ def read_text_utf8(path: Path) -> str:
 
 def write_text_atomic(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    orig_mode: int | None = None
+    if os.name != "nt":
+        try:
+            orig_mode = stat.S_IMODE(path.stat().st_mode)
+        except OSError:
+            orig_mode = None
     tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
-    tmp.write_text(text, encoding="utf-8", newline="\n")
+    tmp.write_text(text, encoding="utf-8", newline="")
+    if orig_mode is not None:
+        os.chmod(tmp, orig_mode)
     os.replace(tmp, path)
 
 
@@ -58,11 +67,12 @@ PLACEHOLDER_OPEN_RE = re.compile(
 )
 PLACEHOLDER_CLOSE_RE = re.compile(r"<!--\s*/FIGURE-PLACEHOLDER\s*-->", re.IGNORECASE)
 CAPTION_START_RE = re.compile(
-    r"^\*\*(?:(?:Extended Data\s+|Supplementary\s+)?(?:Fig(?:ure)?\.?|Table)\s*S?\d+|S\d+\s+(?:Fig|Table|Text))(?:\*\*)?\s*(?:\||\.|:)",
+    r"^\*\*(?:(?:Extended Data\s+|(?:Supplementary|Supplemental|Supporting)\s+)?(?:Fig(?:ure)?\.?|Table)\s*S?\d+|S\d+\s+(?:Fig|Table|Text))(?:\*\*)?\s*(?:\||\.|:)",
     re.IGNORECASE,
 )
 PANEL_CONT_RE = re.compile(r"^\*\*[a-zA-Z][.,:]?\*\*")
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+_LINK_REF_DEF_RE = re.compile(r"^\s*\[([^\]]+)\]:\s+\S")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -75,19 +85,92 @@ class MdLine:
     in_refs: bool
     heading_level: int
     in_frontmatter: bool = False
+    in_comment: bool = False
+    clean_text: str = ""
+    starts_in_comment: bool = False
+
+
+def _strip_html_comments_line(line: str, in_comment: bool) -> tuple[str, bool, bool]:
+    """Strip non-placeholder HTML comments from a single line while preserving inline code spans.
+
+    Returns (clean_text, ends_in_comment, whole_line_is_comment).
+    """
+    if not in_comment and "<!--" not in line:
+        return line, False, False
+
+    # Never strip FIGURE-PLACEHOLDER open/close tags when not inside an already-open comment
+    if not in_comment:
+        code_masked, _ = mask_spans(line, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)
+        if PLACEHOLDER_OPEN_RE.search(code_masked) or PLACEHOLDER_CLOSE_RE.search(code_masked):
+            return line, False, False
+        if "<!--" not in code_masked:
+            return line, False, False
+
+    out_parts: list[str] = []
+    i = 0
+    n = len(line)
+    cur_in_comment = in_comment
+    saw_comment = in_comment
+    code_delim_len = 0
+
+    while i < n:
+        if cur_in_comment:
+            close_idx = line.find("-->", i)
+            if close_idx == -1:
+                i = n
+                break
+            i = close_idx + 3
+            cur_in_comment = False
+            continue
+
+        if line[i] == "`":
+            j = i
+            while j < n and line[j] == "`":
+                j += 1
+            run_len = j - i
+            if code_delim_len == 0:
+                code_delim_len = run_len
+            elif run_len == code_delim_len:
+                code_delim_len = 0
+            out_parts.append(line[i:j])
+            i = j
+            continue
+
+        if code_delim_len == 0 and line.startswith("<!--", i):
+            rem = line[i:]
+            m_ph = PLACEHOLDER_OPEN_RE.match(rem) or PLACEHOLDER_CLOSE_RE.match(rem)
+            if m_ph:
+                out_parts.append(m_ph.group(0))
+                i += m_ph.end()
+                continue
+            saw_comment = True
+            close_idx = line.find("-->", i + 4)
+            if close_idx == -1:
+                cur_in_comment = True
+                break
+            i = close_idx + 3
+            continue
+
+        out_parts.append(line[i])
+        i += 1
+
+    clean = "".join(out_parts)
+    whole_comment = saw_comment and not clean.strip()
+    return clean, cur_in_comment, whole_comment
 
 
 def scan_markdown(text: str) -> tuple[list[MdLine], bool, bool]:
-    """Scan Markdown once, tracking YAML frontmatter, code fences, $$ display math, and References blocks.
+    """Scan Markdown once, tracking YAML frontmatter, code fences, HTML comments, $$ display math, and References blocks.
 
     Returns (lines, unclosed_fence, unclosed_math).
     """
     raw_lines = text.splitlines(keepends=True)
     fm_end = -1
     if raw_lines and raw_lines[0].strip() == "---":
-        yaml_key_re = re.compile(r"""^(?:[A-Za-z0-9_.-]+|"[^"]+"|'[^']+')\s*:""")
+        yaml_key_re = re.compile(r"""^(?:[A-Za-z0-9_.-]+|"[^"]+"|'[^']+')\s*:(?:\s*(.*))?$""")
         has_yaml_key = False
         valid_fm = True
+        allow_top_list = False
         for i in range(1, len(raw_lines)):
             st = raw_lines[i].strip()
             if not raw_lines[i].startswith((" ", "\t")) and st in {"---", "..."}:
@@ -96,9 +179,26 @@ def scan_markdown(text: str) -> tuple[list[MdLine], bool, bool]:
                 break
             if not st:
                 continue
-            if yaml_key_re.match(st):
+            if re.match(r"^#{2,6}\s+", st):
+                valid_fm = False
+                break
+            mk = yaml_key_re.match(st)
+            if mk and not raw_lines[i].startswith((" ", "\t")):
                 has_yaml_key = True
-            elif raw_lines[i].startswith((" ", "\t")) or st.startswith(("-", "#", "]", "}")):
+                rest_val = _strip_unquoted_comment(mk.group(1) or "").strip()
+                allow_top_list = rest_val == ""
+            elif raw_lines[i].startswith((" ", "\t")):
+                continue
+            elif st.startswith("#"):
+                # Single-# comment inside YAML, reject '# Abstract'/'# Results'/'# Methods' Markdown headings
+                if re.match(r"^#\s+(?:Abstract|Summary|Introduction|Results?|Discussion|Methods|References)\b", st, re.IGNORECASE):
+                    valid_fm = False
+                    break
+                continue
+            elif st.startswith("- ") and allow_top_list:
+                continue
+            elif st.startswith(("]", "}")):
+                allow_top_list = False
                 continue
             else:
                 valid_fm = False
@@ -109,6 +209,7 @@ def scan_markdown(text: str) -> tuple[list[MdLine], bool, bool]:
     fence_char = ""
     fence_len = 0
     in_math = False
+    in_comment = False
     in_refs = False
     ref_level = 0
 
@@ -116,42 +217,55 @@ def scan_markdown(text: str) -> tuple[list[MdLine], bool, bool]:
         lineno = idx0 + 1
         line = raw.rstrip("\r\n")
         if idx0 <= fm_end:
-            out.append(MdLine(lineno, line, raw, False, False, False, 0, True))
+            out.append(MdLine(lineno, line, raw, False, False, False, 0, True, False, line))
             continue
 
-        mf = _FENCE_RE.match(line)
+        line_starts_in_comment = in_comment
+        if not in_fence and not in_math:
+            clean_line, next_in_comment, whole_comment = _strip_html_comments_line(line, in_comment)
+            if whole_comment:
+                in_comment = next_in_comment
+                out.append(MdLine(lineno, line, raw, False, False, in_refs, 0, False, True, "", line_starts_in_comment))
+                continue
+        else:
+            clean_line, next_in_comment = line, in_comment
+
+        mf = _FENCE_RE.match(clean_line)
         if mf:
             tok, rest = mf.group(1), mf.group(2)
             ch = tok[0]
             if not in_fence and not in_math:
                 if not (ch == "`" and "`" in rest):
                     in_fence, fence_char, fence_len = True, ch, len(tok)
-                    out.append(MdLine(lineno, line, raw, True, False, in_refs, 0))
+                    in_comment = False
+                    out.append(MdLine(lineno, line, raw, True, False, in_refs, 0, False, False, line))
                     continue
             elif in_fence and ch == fence_char and len(tok) >= fence_len and not rest.strip():
                 in_fence, fence_char, fence_len = False, "", 0
-                out.append(MdLine(lineno, line, raw, True, False, in_refs, 0))
+                out.append(MdLine(lineno, line, raw, True, False, in_refs, 0, False, False, line))
                 continue
 
         if in_fence:
-            out.append(MdLine(lineno, line, raw, True, False, in_refs, 0))
+            out.append(MdLine(lineno, line, raw, True, False, in_refs, 0, False, False, line))
             continue
 
         # Detect multi-line $$ display math (including $$\begin{aligned} ... \end{aligned}$$)
-        # while ignoring $$ inside inline backtick code spans
-        code_masked, _ = mask_spans(line, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)
+        # while ignoring $$ inside inline backtick code spans and HTML comments
+        code_masked, _ = mask_spans(clean_line, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)
         dd_count = len(re.findall(r"(?<!\\)(?:\\\\)*\$\$", code_masked))
         if dd_count % 2 == 1:
             in_math = not in_math
-            out.append(MdLine(lineno, line, raw, False, True, in_refs, 0))
+            in_comment = next_in_comment
+            out.append(MdLine(lineno, line, raw, False, True, in_refs, 0, False, False, clean_line))
             continue
 
         if in_math:
-            out.append(MdLine(lineno, line, raw, False, True, in_refs, 0))
+            out.append(MdLine(lineno, line, raw, False, True, in_refs, 0, False, False, line))
             continue
 
-        hl = heading_level(line)
-        m_ref = REF_HEADING_RE.match(line)
+        in_comment = next_in_comment
+        hl = heading_level(clean_line)
+        m_ref = REF_HEADING_RE.match(clean_line)
         if m_ref:
             in_refs = True
             ref_level = len(m_ref.group(1))
@@ -159,14 +273,29 @@ def scan_markdown(text: str) -> tuple[list[MdLine], bool, bool]:
             in_refs = False
             ref_level = 0
 
-        out.append(MdLine(lineno, line, raw, False, False, in_refs, hl))
+        out.append(MdLine(lineno, line, raw, False, False, in_refs, hl, False, False, clean_line, line_starts_in_comment))
 
     return out, in_fence, in_math
+
+
+def collect_link_ref_labels(scanned: list[MdLine]) -> set[str]:
+    """Collect lowercase Markdown link reference definition labels ([label]: url) in a scanned document."""
+    labels: set[str] = set()
+    for ln in scanned:
+        if ln.in_fence or ln.in_math or ln.in_frontmatter or ln.in_comment:
+            continue
+        m = _LINK_REF_DEF_RE.match(ln.clean_text)
+        if m:
+            labels.add(m.group(1).strip().lower())
+    return labels
 
 
 # ---------------------------------------------------------------------------
 # Inline span masking (code, inline math, links, URLs)
 # ---------------------------------------------------------------------------
+
+_PURE_NUM_CITE_RE = re.compile(r"^\d+(?:\s*[–-]\s*\d+)?(?:\s*,\s*\d+(?:\s*[–-]\s*\d+)?)*$")
+
 
 def mask_spans(
     line: str,
@@ -175,8 +304,11 @@ def mask_spans(
     mask_urls: bool = True,
     mask_code: bool = True,
     mask_math: bool = True,
+    mask_comments: bool = False,
+    starts_in_comment: bool = False,
+    defined_link_refs: set[str] | None = None,
 ) -> tuple[str, list[str]]:
-    """Temporarily replace code, math, links, and URLs with sentinel tokens."""
+    """Temporarily replace code, HTML comments, math, links, and URLs with sentinel tokens."""
     saved: list[str] = []
 
     def _save(m: re.Match[str]) -> str:
@@ -185,26 +317,49 @@ def mask_spans(
 
     def _save_inline_math(m: re.Match[str]) -> str:
         inner = m.group(1)
-        # Preserve currency prose ("$5 per run ... $10", "$50/sample ... $100", "$5–10 [1] ... $20", "$5M [2] ... $10M", "($500), see [1] ($1,000)", "$500[1]–$1,000[2]")
+        # Preserve currency prose ("$5 per run ... $10", "$50/sample ... $100", "$5–10 [1] ... $20", "$50M, [2] ... $100M", "($500), see [1] ($1,000)", "$500[1]–$1,000[2]")
         if re.match(
             r"^\d[\d,.]*(?:[–-]\d[\d,.]*)?(?:[kKmMbB](?!\w))?"
-            r"(?:\s+[a-zA-Z]|/[a-zA-Z]|\s+[\[(]|\)(?:[\s,;.]|\[)|;\s+(?:[a-zA-Z]|[\[(])|\[\d+(?:\s*[–-]\s*\d+)?(?:\s*,\s*\d+)*\]|[–-]$)",
+            r"(?:\s+[a-zA-Z]|/[a-zA-Z]|\s+[\[(]|\)(?:[\s,;.]|\[)|[;,]\s+(?:[a-zA-Z]|[\[(])|\[\d+(?:\s*[–-]\s*\d+)?(?:\s*,\s*\d+)*\]|[–-]$)",
             inner,
-        ) or re.search(r"\b(?:Fig|Table|Note|Supplementary)\b", inner):
+        ) or re.search(r"\b(?:Fig|Table|Note|Supplementary|Supplemental|Supporting)\b", inner):
             return m.group(0)
+        saved.append(m.group(0))
+        return f"\x00MSK{len(saved) - 1}\x00"
+
+    def _save_ref_link(m: re.Match[str]) -> str:
+        ref_lbl = m.group(2).strip()
+        if defined_link_refs is not None and _PURE_NUM_CITE_RE.match(ref_lbl):
+            if ref_lbl.lower() not in defined_link_refs:
+                return m.group(0)
         saved.append(m.group(0))
         return f"\x00MSK{len(saved) - 1}\x00"
 
     res = line
     if mask_code:
         res = re.sub(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)", _save, res)
+    if mask_comments:
+        # Mask non-placeholder inline HTML comments plus partial multi-line edges on mixed lines
+        def _save_cmt(m: re.Match[str]) -> str:
+            txt = m.group(0)
+            if PLACEHOLDER_OPEN_RE.match(txt) or PLACEHOLDER_CLOSE_RE.match(txt):
+                return txt
+            saved.append(txt)
+            return f"\x00MSK{len(saved) - 1}\x00"
+
+        if starts_in_comment and "-->" in res:
+            res = re.sub(r"^.*?-->", _save, res, count=1)
+        res = re.sub(r"<!--.*?-->", _save_cmt, res)
+        if "<!--" in res:
+            res = re.sub(r"<!--.*$", _save_cmt, res)
     if mask_math:
         res = re.sub(r"(?<!\\)(?:\\\\)*\$\$(.+?)(?<!\\)(?:\\\\)*\$\$", _save, res)
         res = re.sub(r"(?<!\\)(?:\\\\)*\$(?!\s)([^$\n]+?)(?<!\s)(?<!\\)(?:\\\\)*\$", _save_inline_math, res)
     if mask_links:
         res = re.sub(r"!?\[[^\]]*\]\([^)]+\)", _save, res)
         # Mask Markdown reference links [label][ref], but NOT adjacent numeric citations [1][2]
-        res = re.sub(r"\[(?![\d,\s–-]+\])[^\]]+\]\[[^\]]+\]", _save, res)
+        # and NOT biochemistry/editorial bracket notation like [ATP][2] unless [2]: is actually defined.
+        res = re.sub(r"\[(?![\d,\s–-]+\])([^\]]+)\]\[([^\]]+)\]", _save_ref_link, res)
     if mask_urls:
         res = re.sub(r"https?://\S+", _save, res)
     return res, saved
@@ -255,9 +410,9 @@ def extract_figure_placeholders(
     )
 
     for ln in scanned:
-        if ln.in_fence or ln.in_math or ln.in_frontmatter:
+        if ln.in_fence or ln.in_math or ln.in_frontmatter or ln.in_comment:
             continue
-        line = ln.text
+        line = ln.clean_text
         code_masked, _ = mask_spans(line, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)
         if active is None:
             m_open = PLACEHOLDER_OPEN_RE.search(code_masked)
@@ -377,6 +532,39 @@ def _split_yaml_kv(line: str) -> tuple[str, str] | None:
     return None
 
 
+def _split_yaml_flow(inner: str) -> list[str]:
+    """Split a YAML flow sequence/mapping body on top-level commas outside quotes."""
+    parts: list[str] = []
+    cur: list[str] = []
+    in_s = False
+    in_d = False
+    i = 0
+    while i < len(inner):
+        ch = inner[i]
+        if in_d and ch == "\\" and i + 1 < len(inner):
+            cur.append(inner[i : i + 2])
+            i += 2
+            continue
+        if ch == "'" and not in_d:
+            in_s = not in_s
+            cur.append(ch)
+        elif ch == '"' and not in_s:
+            in_d = not in_d
+            cur.append(ch)
+        elif ch == "," and not in_s and not in_d:
+            seg = "".join(cur).strip()
+            if seg:
+                parts.append(seg)
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    seg = "".join(cur).strip()
+    if seg:
+        parts.append(seg)
+    return parts
+
+
 def parse_frontmatter(text: str) -> tuple[dict[str, Any] | None, str, int]:
     """Parse simple YAML frontmatter (scalars, lists, 1-level maps).
 
@@ -437,11 +625,21 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any] | None, str, int]:
             rest_clean = _strip_unquoted_comment(rest)
             if rest_clean == "":
                 current_key, current_mode, data[key] = key, None, None
-            elif rest_clean == "{}":
-                current_key, current_mode, data[key] = None, None, {}
+            elif rest_clean.startswith("{") and rest_clean.endswith("}"):
+                inner = rest_clean[1:-1].strip()
+                if not inner:
+                    data[key] = {}
+                else:
+                    parsed_map: dict[str, Any] = {}
+                    for item in _split_yaml_flow(inner):
+                        ikv = _split_yaml_kv(item)
+                        if ikv is not None:
+                            parsed_map[ikv[0]] = _clean_scalar(ikv[1])
+                    data[key] = parsed_map
+                current_key, current_mode = None, None
             elif rest_clean.startswith("[") and rest_clean.endswith("]"):
                 inner = rest_clean[1:-1].strip()
-                data[key] = [_clean_scalar(x) for x in inner.split(",") if x.strip()] if inner else []
+                data[key] = [_clean_scalar(x) for x in _split_yaml_flow(inner)] if inner else []
                 current_key, current_mode = None, None
             else:
                 data[key] = _clean_scalar(rest_clean)

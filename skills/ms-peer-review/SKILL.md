@@ -32,7 +32,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) and [venue
 ## Procedure (Simulated Panel Mode)
 
 ### Step 1 — Read Full Bundle & Archive Context
-1. Read `draft.md`, `SUPPLEMENTARY*.md`, `REFERENCES*.md`, `COVER_LETTER.md` (if present), and `SHELVED_RESULTS.md` (if present, solely to map which held-back `REVIEWER_RESERVE` analyses already answer predicted reviewer questions!). Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --label ms-peer-review` per `report_contract.md` §1) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
+1. Read `draft.md`, `SUPPLEMENTARY*.md`, `REFERENCES*.md`, `COVER_LETTER.md` (if present), and `SHELVED_RESULTS.md` (if present, solely to map which held-back `REVIEWER_RESERVE` analyses already answer predicted reviewer questions!). Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --agent "<antigravity|claude|codex>" --model "<active_model_id>" --label ms-peer-review` per `report_contract.md` §1) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
 2. Lock the target journal and paper archetype (`venue_guides.md`).
 
 ### Step 2 — Run 4 Independent Perspectives

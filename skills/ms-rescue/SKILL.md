@@ -26,13 +26,13 @@ Read [report_contract.md](../../shared/references/report_contract.md) before sta
 ## Procedure
 
 ### Step 1 — Understand Current Manuscript State & Open Needs
-1. Read `draft.md`, `SUPPLEMENTARY*.md`, and `DEFERRED_BACKLOG.md` (if present). Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --label ms-rescue` per `report_contract.md` §1). When invoked standalone, optionally skim existing `01_lit_novelty.md`, `03_prune_cut.md`, `04_analysis_audit.md`, or `09_peer_review.md` if present; **when invoked inside `/ms-review` Wave 1, stay strictly blind to sibling specialist reports in `<run_dir>`**. Generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
+1. Read `draft.md`, `SUPPLEMENTARY*.md`, and root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` (plus legacy `<run_dir>/DEFERRED_BACKLOG.md` if present). Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --agent "<antigravity|claude|codex>" --model "<active_model_id>" --label ms-rescue` per `report_contract.md` §1). When invoked standalone, optionally skim existing `01_lit_novelty.md`, `03_prune_cut.md`, `04_analysis_audit.md`, or `09_peer_review.md` if present; **when invoked inside `/ms-review` Wave 1, stay strictly blind to sibling specialist reports in `<run_dir>`**. Generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
 2. List the top 3–6 active narrative or evidentiary needs where a past analysis could help.
 
 ### Step 2 — Audit All Archival & Past-Work Sources
 Systematically inspect every available historical source:
 1. **`SHELVED_RESULTS.md`** (and legacy **`CUT_FINDINGS.md`** if present) — every previously cut result, figure, or reviewer-reserve entry.
-2. **`manuscript_reports/history/` and `manuscript_reports/*/history/`** — past synthesis logs (`EXPERIMENT_LOG.md`, `IMPLEMENTATION_LOG.md`, prior `03_prune_cut.md` / `05_analysis_expand.md`) across both legacy flat and timestamped run folders.
+2. **`manuscript_reports/DEFERRED_BACKLOG.md`, `manuscript_reports/history/`, and `manuscript_reports/*/history/` (plus any `manuscript_reports/*/DEFERRED_BACKLOG.md`)** — past synthesis logs (`EXPERIMENT_LOG.md`, `IMPLEMENTATION_LOG.md`, deferred backlogs, prior `03_prune_cut.md` / `05_analysis_expand.md`) across both legacy flat and timestamped run folders.
 3. **Project `docs/`, `results/`, `scripts/`, and experiment notebooks** — analyses completed earlier in the project that never made it into the current draft.
 4. **Bounded `git log`** (when inside a git repo) — check recent commits that removed or superseded analysis scripts or draft sections (`git log -n 30 --stat -- <project_dir>`).
 

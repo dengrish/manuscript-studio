@@ -6,7 +6,7 @@ Loaded by `/ms-synthesize` (Stage 4 and zero-report polish mode) and referenced 
 
 ## 1. Companion Skill Delegation & Built-In Fallback
 
-1. **When `/sciwrite` and `/humanizer` are installed** (e.g., `~/.gemini/config/skills/sciwrite/SKILL.md` and `~/.gemini/config/plugins/humanizer/skills/humanizer/SKILL.md`), read and apply their full checklists under the **Conflict Precedence Table** and **Semantic Locks** below.
+1. **When `/sciwrite` and `/humanizer` are installed** (e.g., Antigravity `~/.gemini/config/skills/sciwrite/SKILL.md` / `~/.gemini/config/plugins/humanizer/skills/humanizer/SKILL.md`, Claude Code `~/.claude/skills/...`, or OpenAI Codex `~/.codex/skills/...`), read and apply their full checklists under the **Conflict Precedence Table** and **Semantic Locks** below.
 2. **When either companion is absent**, apply the self-contained checklists in §§2–5 below directly.
 
 ---
@@ -22,7 +22,7 @@ Where guidelines pull in opposite directions, enforce these explicit resolutions
 | **Methods passive voice** | **`/sciwrite` Pass 2 exception wins:** Use active voice in Abstract/Intro/Results/Discussion where the authors acted; keep standard passive voice in Methods when journal conventions favor it. | Preserves idiomatic scientific Methods register. |
 | **Substantive contrasts & domain verbs** | **Scientific register overrides `/humanizer` §1, §12, §14, §15, §18:** Keep genuine falsification contrasts (`not X, but Y` when testing rival hypotheses), non-causal verbs (`associated with`, `correlated with`), technical uses (`robust`, `key`, `gating`, `functions as`), and literal visual-cue `"highlighting"` in legends referring to shaded bands/callouts. | Prevents voice sweeps from distorting scientific precision or turning association into causation. |
 | **Archival `SUPPLEMENTARY*.md` protection** | **Hard ban on stylistic `/humanizer` sweeps on archival Supplements:** Never stylistically smooth methodological/statistical Supplementary Notes or Tables (risks re-binding `*P*`-values or estimator provenance). Restrict Supplement edits to approved factual/structural updates, clarity fixes on broken prose, and table footnote/heading hygiene. | Protects complex statistical provenance in archival SI. |
-| **Formatting, math & template tokens** | Preserve functional bold (`**a**,`, `**Fig. 1 |**`), math spans, backticked identifiers, `{{placeholder}}` tokens in `*.template.md`, and `<!-- FIGURE-PLACEHOLDER -->` blocks verbatim. | Prevents formatting/build regressions. |
+| **Formatting, math & template tokens** | Preserve functional bold (`**a**,`, `**Fig. 1 |**`), math spans, backticked identifiers, `{{placeholder}}` tokens in `*.template.md` (keep `{{key}}` outside `$...$` math spans so `preflight --numbers` verifies them cleanly without colliding with LaTeX `\text{{...}}`), and `<!-- FIGURE-PLACEHOLDER -->` blocks verbatim. | Prevents formatting/build regressions. |
 
 ---
 

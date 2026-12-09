@@ -2,17 +2,18 @@
 name: ms-evolve
 description: >-
   Opt-in plugin self-improvement skill for manuscript-studio. Reads friction
-  notes written to manuscript_reports/skill_feedback/*.md (and/or direct user
-  feedback) after a review or synthesis run, filters out one-off paper-specific
-  overfitting and prompt creep, proposes minimal generalizable improvements to
-  SKILL.md contracts, shared references, or shared/scripts/*.py, applies
-  user-approved patches under a mandatory unittest + fresh diff-audit gate, and
-  archives processed feedback. Never edits manuscript files.
+  notes written to manuscript_reports/*/skill_feedback/*.md (and legacy flat
+  manuscript_reports/skill_feedback/*.md, plus direct user feedback) after a
+  review or synthesis run, filters out one-off paper-specific overfitting and
+  prompt creep, proposes minimal generalizable improvements to SKILL.md
+  contracts, shared references, or shared/scripts/*.py, applies user-approved
+  patches under a mandatory unittest + fresh diff-audit gate, and archives
+  processed feedback. Never edits manuscript files.
 ---
 
 # `/ms-evolve` — Gated Self-Improvement for `manuscript-studio`
 
-Review real-world friction captured during manuscript reviews or synthesis runs (`<manuscript_dir>/manuscript_reports/skill_feedback/*.md`, or direct user feedback) and apply **minimal, generalizable, test-verified improvements** to the `manuscript-studio` plugin itself. **Strictly read-only on manuscript files; the sole skill authorized to edit `<plugin_dir>`.**
+Review real-world friction captured during manuscript reviews or synthesis runs (`<manuscript_dir>/manuscript_reports/*/skill_feedback/*.md`, legacy flat `manuscript_reports/skill_feedback/*.md`, or direct user feedback) and apply **minimal, generalizable, test-verified improvements** to the `manuscript-studio` plugin itself. **Strictly read-only on manuscript files; the sole skill authorized to edit `<plugin_dir>`.**
 
 *(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
 
