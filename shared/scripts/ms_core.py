@@ -38,7 +38,8 @@ def write_text_atomic(path: Path, text: str) -> None:
         except OSError:
             orig_mode = None
     tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
-    tmp.write_text(text, encoding="utf-8", newline="")
+    with tmp.open("w", encoding="utf-8", newline="") as fh:
+        fh.write(text)
     if orig_mode is not None:
         os.chmod(tmp, orig_mode)
     os.replace(tmp, path)
@@ -583,7 +584,7 @@ def extract_figure_placeholders(
             in_draft_legend = False
             continue
 
-        m_leg = re.match(r"^\s*-\s+\*\*Draft legend\s*:?\*\*\s*(.*)$", line, re.IGNORECASE)
+        m_leg = re.match(r"^\s*-\s+\*\*Draft legend(?:\s*\([^)]*\))?\s*:?\*\*\s*(.*)$", line, re.IGNORECASE)
         if m_leg:
             active["draft_legend"] = m_leg.group(1).strip()
             legend_lines.add(ln.lineno)

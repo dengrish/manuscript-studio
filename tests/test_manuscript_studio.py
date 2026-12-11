@@ -3215,7 +3215,7 @@ recommendation_count: 1
             )
             cp_chk = run_cli("config", "check", "--action", "manuscript", "--reports-dir", str(run_dir), "--global-config", str(gcfg))
             self.assertEqual(cp_chk.returncode, 1)
-            self.assertIn(f'--reports-dir "{reports_root}"', cp_chk.stdout)
+            self.assertIn(f'--reports-dir "{reports_root.resolve()}"', cp_chk.stdout)
 
             # renumber AND restore inside <run_dir>/backups/snap1 BOTH respect parent lock!
             bk = run_dir / "backups" / "snap1"
@@ -5780,6 +5780,139 @@ class TestV0102AuditHardening(unittest.TestCase):
             self.assertIn("hybrid_m3.md:3", fws_m3)
             self.assertIn("## Summary", fws_m3)
             self.assertNotIn("Pandoc all-H1", fws_m3)
+
+
+class TestEvolutionM1M2Hardening(unittest.TestCase):
+    def test_evolve_1_write_text_atomic_newlines_and_8_draft_legend_parens(self) -> None:
+        sys.path.insert(0, str(PLUGIN_ROOT / "shared" / "scripts"))
+        import ms_core
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            p_lf = root / "lf.txt"
+            p_crlf = root / "crlf.txt"
+            ms_core.write_text_atomic(p_lf, "a\nb\n")
+            ms_core.write_text_atomic(p_crlf, "a\r\nb\r\n")
+            self.assertEqual(p_lf.read_bytes(), b"a\nb\n")
+            self.assertEqual(p_crlf.read_bytes(), b"a\r\nb\r\n")
+
+            # #8: - **Draft legend (290w <= 350w):** parsed identically to - **Draft legend:**
+            d = root / "draft.md"
+            d.write_text(
+                "# Study\n\n## Results\nSee Fig. 1a.\n\n"
+                "<!-- FIGURE-PLACEHOLDER: Fig. 1 | status: pending-render -->\n"
+                "**Fig. 1 | Title here.**\n"
+                "- **Panel a:** Bar chart.\n"
+                "- **Draft legend (12w <= 350w):** **a**, Comparison across cohorts.\n"
+                "<!-- /FIGURE-PLACEHOLDER -->\n",
+                encoding="utf-8",
+            )
+            cp = run_cli("preflight", "--draft", str(d), "--max-legend-words", "350", "--json")
+            self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+            legs = json.loads(cp.stdout)["word_counts"]["legends"]
+            self.assertEqual(len(legs), 1)
+            self.assertEqual(legs[0]["source"], "placeholder")
+            self.assertGreater(legs[0]["words"], 3)
+
+    def test_evolve_2_3_integer_cis_bracketed_years_and_placeholder_renumber(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            d = root / "draft.md"
+            s = root / "supp.md"
+            d.write_text(
+                "# Study\n\n## Results\n"
+                "Phase 1 [2], Fig. 1 [1, 2], and Borzoi-4 [1, 2] improved AUROC 88 [82, 94] and median 2 [0–5] (He et al., [2026]).\n"
+                "See Fig. 1a and Extended Data Fig. 2 [1–2].\n\n"
+                "<!-- FIGURE-PLACEHOLDER: Fig. 1 | status: pending-render -->\n"
+                "**Fig. 1 | Summary.**\n"
+                "- **Panel a:** Flat accuracy (reconciling ref. [2]; code `ref[2]` and `axes[2]`; interval `[2.1%, 37.5%]`; bare [2]).\n"
+                "- **Draft legend:** **a**, Summary [2].\n"
+                "<!-- /FIGURE-PLACEHOLDER -->\n\n"
+                "**Extended Data Fig. 2 | ED.** Legend.\n\n"
+                "## References\n\n"
+                "1. First ref.\n"
+                "2. Second ref.\n",
+                encoding="utf-8",
+            )
+            s.write_text(
+                "# Supplement\n\n"
+                "| Metric | Value |\n| --- | --- |\n| Score | **32 [21, 50]** |\n\n"
+                "Prior work (He et al. [2026]) reported 92 [86, 97].\n",
+                encoding="utf-8",
+            )
+            cp = run_cli("preflight", "--draft", str(d), "--supp", str(s), "--json")
+            self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+            res = json.loads(cp.stdout)
+            self.assertTrue(res["HARD_INVARIANTS"]["passed"], res["HARD_INVARIANTS"]["blockers"])
+            warns = " ".join(res["HARD_INVARIANTS"]["warnings"])
+            self.assertIn("Possible bracketed publication year '[2026]'", warns)
+
+            # #3 + #2: renumber remaps `ref. [2]` in placeholder prose, leaves inline code `ref[2]`/`axes[2]` intact,
+            # remaps `Fig. 1 [1, 2]` & `Extended Data Fig. 2 [1–2]`, preserves CIs, warns on bare [2], respects --no-supp-citations
+            cp_ren = run_cli("renumber", "--draft", str(d), "--supp", str(s), "--citations", "--no-supp-citations", "--json")
+            self.assertEqual(cp_ren.returncode, 0, cp_ren.stdout + cp_ren.stderr)
+            ren_data = json.loads(cp_ren.stdout)["citations"]
+            self.assertEqual(ren_data["mapping"], {"2": 1, "1": 2})
+            self.assertEqual(ren_data["skipped_optout_supplements"], ["supp.md"])
+            self.assertEqual(len(ren_data["placeholder_citation_warnings"]), 1)
+            self.assertIn("unremapped bracketed number '[2]'", ren_data["placeholder_citation_warnings"][0])
+            new_d = d.read_text(encoding="utf-8")
+            self.assertIn("Phase 1 [1], Fig. 1 [1, 2], and Borzoi-4 [1, 2]", new_d)
+            self.assertIn("AUROC 88 [82, 94] and median 2 [0–5]", new_d)
+            self.assertIn("reconciling ref. [1]; code `ref[2]` and `axes[2]`; interval `[2.1%, 37.5%]`", new_d)
+            self.assertIn("**Draft legend:** **a**, Summary [1].", new_d)
+            self.assertIn("**32 [21, 50]**", s.read_text(encoding="utf-8"))
+
+    def test_evolve_4_5_6_7_pandoc_divs_author_placeholders_spelling_and_external_xrefs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "ok 1.png").write_bytes(b"PNG")
+            d = root / "draft.md"
+            d.write_text(
+                "# Study\n\n## Results\n"
+                "We analyzed eQTL Catalogue and MyCustom Catalogue variants [1] (see [AUTHOR TO INSERT: Zenodo DOI]).\n"
+                "Unlike Gayoso et al.'s Supplementary Fig. 5b, Fig. S5b of Gayoso et al., external Supplementary Fig. 6, "
+                "and Fig. 9a in ref. [1], our Fig. 1 replicates cleanly (inline code `![Fake](not_on_disk.png)` ignored).\n\n"
+                ':::figure {#fig1 src="missing_fig.png" width="800" alt="Twenty extra words inside a Pandoc fenced figure attribute line mentioning Fig. 9 and colour"}\n'
+                "**Fig. 1 | Main finding.** Legend text.\n"
+                ":::\n\n"
+                "![Valid image](<ok 1.png>)\n\n"
+                "## References\n\n1. Ref A.\n",
+                encoding="utf-8",
+            )
+            cp = run_cli(
+                "preflight", "--draft", str(d),
+                "--max-main-words", "50",
+                "--spelling", "us",
+                "--allow-spelling", "MyCustom Catalogue",
+                "--strict-crossrefs",
+                "--json",
+            )
+            self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+            res = json.loads(cp.stdout)
+            self.assertTrue(res["HARD_INVARIANTS"]["passed"], res["HARD_INVARIANTS"]["blockers"])
+            self.assertLessEqual(res["word_counts"]["main_body_words"], 50)
+            self.assertEqual(res["word_counts"]["legends"][0]["words"], 6)
+            warns = " ".join(res["HARD_INVARIANTS"]["warnings"])
+            fws = " ".join(res["HARD_INVARIANTS"]["format_warnings"])
+            self.assertIn("Unfilled author placeholder '[AUTHOR TO INSERT: Zenodo DOI]'", warns)
+            self.assertIn("Pandoc ':::figure'", fws)
+            self.assertIn("missing_fig.png", warns)
+            self.assertNotIn("ok 1.png", warns)
+            self.assertNotIn("not_on_disk.png", warns)
+
+            # Confirm internal unanchored Supplementary Fig. 7 (with --supp) and unanchored Fig. 7 STILL fail --strict-crossrefs
+            s_ext = root / "supp.md"
+            s_ext.write_text("# Supplement\n\n**Supplementary Fig. 1 | Valid.** Legend.\n", encoding="utf-8")
+            d.write_text(d.read_text(encoding="utf-8").replace("our Fig. 1", "our Fig. 1, Fig. 7, and Supplementary Fig. 7"), encoding="utf-8")
+            cp_bad = run_cli(
+                "preflight", "--draft", str(d), "--supp", str(s_ext),
+                "--spelling", "us", "--allow-spelling", "MyCustom Catalogue", "--strict-crossrefs", "--json",
+            )
+            self.assertEqual(cp_bad.returncode, 1)
+            bad_blockers = " ".join(json.loads(cp_bad.stdout)["HARD_INVARIANTS"]["blockers"])
+            self.assertIn("Fig. 7", bad_blockers)
+            self.assertIn("Supplementary Fig. 7", bad_blockers)
 
 
 if __name__ == "__main__":
