@@ -1,7 +1,7 @@
 {
   "name": "manuscript-studio",
   "displayName": "Manuscript Studio",
-  "version": "0.10.3",
+  "version": "0.11.0",
   "description": "Modular scientific manuscript review, formatting, analysis, and synthesis suite for Markdown papers (Antigravity, Claude Code & OpenAI Codex compatible): single-command /ms-studio staged loop, 11 focused read-only specialist skills (incl. /ms-open), read-only 2-wave /ms-review, opt-in mechanical /ms-format normalizer, single writer /ms-synthesize, and opt-in /ms-evolve—with timestamped agent/model-labeled run folders and toggleable read-only locks.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

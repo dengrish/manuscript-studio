@@ -131,14 +131,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_ren = sub.add_parser(
         "renumber",
-        help="Transactional bijection-verified sequential renumbering of numbered citations (figures/tables/notes are verified read-only via preflight).",
+        help="Transactional bijection-verified sequential renumbering of citations, Supplementary Notes, and Supplementary Tables (all three by default; main/ED figures stay read-only via preflight).",
     )
     p_ren.add_argument("--draft", required=True)
     p_ren.add_argument("--supp", action="append", default=[])
     p_ren.add_argument("--refs")
     p_ren.add_argument("--reports-dir", help="Optional manuscript_reports dir for local write-lock check.")
     p_ren.add_argument("--global-config", help="Optional override path for global studio_config.json.")
-    p_ren.add_argument("--citations", action="store_true", default=True, help="Renumber numbered citations (default).")
+    p_ren.add_argument("--citations", action="store_true", help="Renumber numbered citations (if no family flag is given, citations + supp-notes + supp-tables all run by default).")
+    p_ren.add_argument("--supp-notes", action="store_true", help="Renumber and reorder Supplementary Notes (enabled by default when no family flag is given).")
+    p_ren.add_argument("--supp-tables", action="store_true", help="Renumber and reorder Supplementary Tables (enabled by default when no family flag is given).")
+    p_ren.add_argument("--no-citations", action="store_true", help="Skip numbered citations in default mode.")
+    p_ren.add_argument("--no-supp-notes", action="store_true", help="Skip Supplementary Notes in default mode.")
+    p_ren.add_argument("--no-supp-tables", action="store_true", help="Skip Supplementary Tables in default mode.")
+    p_ren.add_argument("--no-reorder-sections", action="store_true", help="Rewrite Supplementary Note/Table labels without physically reordering blocks or TOC/index rows.")
     p_ren.add_argument("--no-supp-citations", action="store_true", help="Skip rewriting numbered citations inside --supp files (e.g., author-year Supplements containing numeric brackets).")
     p_ren.add_argument("--dry-run", action="store_true")
     p_ren.add_argument("--json", action="store_true")

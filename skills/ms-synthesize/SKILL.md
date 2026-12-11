@@ -62,7 +62,7 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
      - Confirm target files, active spelling/venue caps, and whether high-density Results stats (if flagged in `STYLE_DIAGNOSTICS`) should be polished in-place only (`--strict-no-numeric-change`) or also offloaded losslessly to Supplement (`scidedense` Rule 2).
      - Initialize a labeled `<run_dir>` via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --agent "<antigravity|claude|codex>" --model "<active_model_id>" --label polish` (if not already inside a run folder), take a pre-edit `snapshot` into `<run_dir>/backups/`, then jump directly to **Stage 4** (full Main Body polish following `writing_contract.md`) and **Stage 5** (`audit-diff --strict-no-numeric-change` unless Supplement offloads were approved + fresh diff-auditor subagent comparing edited files against the pre-edit snapshot and `writing_contract.md`). Do **not** write an unarchived `IMPLEMENTATION_LOG.md` or run `archive-round` in polish-only mode.
 5. **Report Synthesis Mode (`>= 1` report present):**
-   - **Staged Wave-1 Pass (`--skip-polish`):** When invoked with `--skip-polish` (typically after `/ms-review --wave 1` and before `/ms-review --wave 2`), run Gate 1, Stage 1 compute/tool fixes + Gate 2, Stage 2 (if any cuts), Stage 3 substantive edits, and Stage 5 `audit-diff` + diff audit + `archive-round --label wave1`—while **skipping Stage 4 full prose polish, Stage 5 Step 1 citation renumbering, and `--render-figures`** so polishing and renumbering happen once after Wave 2. If `<run_dir>` contains **only Wave-1 reports** (zero `02`/`03`/`05`/`07` reports) and the user did not specify `--skip-polish`, ask at Gate 1 whether to run in `--skip-polish` mode before `/ms-review --wave 2` or run the full polish pass now.
+   - **Staged Wave-1 Pass (`--skip-polish`):** When invoked with `--skip-polish` (typically after `/ms-review --wave 1` and before `/ms-review --wave 2`), run Gate 1, Stage 1 compute/tool fixes + Gate 2, Stage 2 (if any cuts), Stage 3 substantive edits, and Stage 5 `audit-diff` + diff audit + `archive-round --label wave1`—while **skipping Stage 4 full prose polish, Stage 5 Step 1 sequential renumbering, and `--render-figures`** so polishing and renumbering happen once after Wave 2. If `<run_dir>` contains **only Wave-1 reports** (zero `02`/`03`/`05`/`07` reports) and the user did not specify `--skip-polish`, ask at Gate 1 whether to run in `--skip-polish` mode before `/ms-review --wave 2` or run the full polish pass now.
    - Read every report in `<run_dir>` (plus root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` and legacy `<run_dir>/DEFERRED_BACKLOG.md` if present). Respect every `approved` / `rejected` status the user already marked in the Markdown cards.
    - Flag any **stale** (`manuscript_sha256` drift, or `tool_git_head` drift on `10_tool_audit.md`) or **`[INVALID]`** reports and verify affected targets against current files.
    - Build `<run_dir>/SYNTHESIS_PLAN.md` containing:
@@ -71,7 +71,7 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
         - `CUT-*` vs. `LIT-*` / `EXP-*` / `RES-*` / `FIG-*` / `REV-*` / `CON-*` / `TOOL-*` / `OPEN-*` -> Recommend a clear winner with rationale and let the user override at Gate 1;
         - `STR-*` Option A vs. Option B -> Recommend one clearly and ask the user to confirm.
      2. **Ordered Execution Plan:** Map every proposed/approved `Rec-ID` across Stages 1–5 (including `REV-*`, `TOOL-*`, `OPEN-*`, and any `adjacent_insight` cards routed by action type to Stage 1 compute, Stage 2 prune, Stage 3 structure/tool/figures, or Stage 4 prose; noting `render_figures: OFF` unless `--render-figures` was explicitly requested).
-     3. **Compute, Snapshot & Cap Budget:** List all Stage 1 scripts/experiments and any tool source files to patch, every file to include in the Gate-1 snapshot (`draft`, supplements, refs, active shelved archive—`SHELVED_RESULTS.md` or legacy `CUT_FINDINGS.md`, `numbers.json`, companion docs, and modified scripts/tool files), active venue hard caps, locked spelling variety, and sequential renumbering policy (deterministic `--citations` renumbering via `report_tools.py renumber`, plus explicit `edit_file` updates verified read-only by `preflight` for any shifted figures, tables, or Supplementary Notes).
+     3. **Compute, Snapshot & Cap Budget:** List all Stage 1 scripts/experiments and any tool source files to patch, every file to include in the Gate-1 snapshot (`draft`, supplements, refs, active shelved archive—`SHELVED_RESULTS.md` or legacy `CUT_FINDINGS.md`, `numbers.json`, companion docs, and modified scripts/tool files), active venue hard caps, locked spelling variety, and sequential renumbering policy (default transactional renumbering of numbered citations, Supplementary Notes, and Supplementary Tables via `report_tools.py renumber`—pass `--no-supp-tables`/`--no-supp-notes` to keep archival workbook numbers frozen—plus explicit `edit_file` updates verified read-only by `preflight` for any shifted main/Extended Data figures or main tables).
 
 ### Gate 1 — User Approval & Pre-Edit Safety Snapshot
 Present a concise summary of `SYNTHESIS_PLAN.md` (linking the file, highlighting conflicts, template-source selection, major rewrites/cuts, and Stage 1 compute) and **wait for user approval**.
@@ -138,16 +138,16 @@ Load [writing_contract.md](../../shared/references/writing_contract.md) (plus in
 
 ### Stage 5 — Final Verification, Renumbering & Optional Figure Rendering
 1. **Sequential Numbering Alignment (skip under `--skip-polish`; otherwise run if citations, figures, tables, or Supplementary Notes shifted and alignment was approved at Gate 1):**
-   - **Numbered Citations:** Preview with `--dry-run`, then run deterministic transactional citation renumbering:
+   - **Numbered Citations, Supplementary Notes & Supplementary Tables:** Preview with `--dry-run`, then run deterministic transactional renumbering (runs citations + `--supp-notes` + `--supp-tables` by default, with fail-closed bijection/subsection guards and `EXTERNAL_SYNC_REQUIRED` workbook reminders; pass `--no-supp-tables` or `--no-supp-notes` if external Excel/CSV numbering must stay frozen, or `--citations` for citations only):
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" renumber \
   --draft "<draft_path>" [--supp "<supp_path>" ...] [--refs "<refs_path>"] \
-  --reports-dir "<run_dir>" --citations --dry-run
+  --reports-dir "<run_dir>" --dry-run
 python3 "<plugin_dir>/shared/scripts/report_tools.py" renumber \
   --draft "<draft_path>" [--supp "<supp_path>" ...] [--refs "<refs_path>"] \
-  --reports-dir "<run_dir>" --citations
+  --reports-dir "<run_dir>"
 ```
-   - **Figures, Tables & Supplementary Notes:** Inspect `HARD_INVARIANTS.sequential_order_issues` from `preflight` / `audit-diff` (which reports exact first-appearance order and suggested remaps read-only), apply label/caption/section-order/image-path updates cleanly via explicit `edit_file` calls, and re-verify zero missing anchors and zero out-of-order warnings in Step 2.
+   - **Main & Extended Data Figures / Main Tables:** Inspect `HARD_INVARIANTS.sequential_order_issues` from `preflight` / `audit-diff` (read-only), apply label/caption/image-path updates cleanly via explicit `edit_file` calls, and re-verify zero missing anchors and zero out-of-order warnings in Step 2.
 2. **Deterministic Diff Audit (`report_tools.py audit-diff`) + Local Verifiers:**
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" audit-diff \

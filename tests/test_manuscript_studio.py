@@ -159,7 +159,8 @@ class TestPluginPackaging(unittest.TestCase):
             self.assertTrue((scripts_dir / mod).is_file(), f"Missing modular script {mod}")
         self.assertIn("sequential_order_issues", syn)
         self.assertNotIn("--figures", syn)
-        self.assertNotIn("--supp-notes", syn)
+        self.assertIn("--supp-notes", syn)
+        self.assertIn("--supp-tables", syn)
         # v0.5.0 2-wave /ms-review orchestrator & Wave-2 context-awareness guards
         rev_orch = (PLUGIN_ROOT / "skills" / "ms-review" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("Wave 1", rev_orch)
@@ -5913,6 +5914,248 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
             bad_blockers = " ".join(json.loads(cp_bad.stdout)["HARD_INVARIANTS"]["blockers"])
             self.assertIn("Fig. 7", bad_blockers)
             self.assertIn("Supplementary Fig. 7", bad_blockers)
+
+    def test_evolve_11_default_guarded_supp_notes_and_supp_tables_renumber(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "Supplementary_Tables_Study.xlsx").write_bytes(b"PK")
+            d = root / "draft.md"
+            s = root / "supp.md"
+            d.write_text(
+                "# Study\n\n## Results\n"
+                "First finding cites [2], Supplementary Note 2 (Supplementary Note 2.1; Section 2.1), "
+                "and Supplementary Table 2 (`Table_2_raw.csv`; unlike Gayoso et al.'s Supplementary Table 2).\n"
+                "Second finding cites [1], Supplementary Note 1, Supplementary Notes 1–2, and Supplementary Table 1.\n\n"
+                "## References\n\n1. Ref One.\n2. Ref Two.\n",
+                encoding="utf-8",
+            )
+            s.write_text(
+                "# Supplementary Information\n\n"
+                "## Contents\n\n"
+                "- **Supplementary Note 1 |** Alpha note (Supplementary Table 1)\n"
+                "- **Supplementary Note 2 |** Beta note (Supplementary Table 2)\n\n"
+                "## Index of Supplementary Tables\n\n"
+                "See `Supplementary_Tables_Study.xlsx`.\n\n"
+                "| Table | Title |\n"
+                "| --- | --- |\n"
+                "| **Supplementary Table 1** | Alpha metrics |\n"
+                "| **Supplementary Table 2** | Beta metrics |\n\n"
+                "**Supplementary Table 1 | Alpha metrics.** Alpha caption (Supplementary Note 1).\n\n"
+                "| Col | Val |\n| --- | --- |\n| A | 10 |\n\n"
+                "**Supplementary Table 2 | Beta metrics.** Beta caption (Supplementary Note 2).\n\n"
+                "| Col | Val |\n| --- | --- |\n| B | 20 |\n\n"
+                "## Supplementary Note 1 | Alpha note\n\n"
+                "Alpha details in Supplementary Table 1.\n\n"
+                "## Supplementary Note 2 | Beta note\n\n"
+                "### 2.1 Beta sub-analysis\n\n"
+                "Beta details in Section 2.1 and Supplementary Table 2.\n",
+                encoding="utf-8",
+            )
+
+            # 1. Dry run leaves files untouched and reports all 3 families + EXTERNAL_SYNC_REQUIRED
+            orig_d, orig_s = d.read_text(encoding="utf-8"), s.read_text(encoding="utf-8")
+            cp_dry = run_cli("renumber", "--draft", str(d), "--supp", str(s), "--dry-run", "--json")
+            self.assertEqual(cp_dry.returncode, 0, cp_dry.stdout + cp_dry.stderr)
+            dry_res = json.loads(cp_dry.stdout)
+            self.assertEqual(dry_res["citations"]["mapping"], {"2": 1, "1": 2})
+            self.assertEqual(dry_res["supp_notes"]["changed"], {"2": 1, "1": 2})
+            self.assertEqual(dry_res["supp_tables"]["changed"], {"2": 1, "1": 2})
+            self.assertTrue(any("EXTERNAL_SYNC_REQUIRED" in w and "Supplementary_Tables_Study.xlsx" in w for w in dry_res["external_sync_warnings"]))
+            self.assertEqual(d.read_text(encoding="utf-8"), orig_d)
+            self.assertEqual(s.read_text(encoding="utf-8"), orig_s)
+
+            # 2. Live default renumber (no family flags) rewrites & reorders all 3 atomically
+            cp_live = run_cli("renumber", "--draft", str(d), "--supp", str(s), "--json")
+            self.assertEqual(cp_live.returncode, 0, cp_live.stdout + cp_live.stderr)
+            new_d = d.read_text(encoding="utf-8")
+            new_s = s.read_text(encoding="utf-8")
+            self.assertIn("cites [1], Supplementary Note 1 (Supplementary Note 1.1; Section 1.1)", new_d)
+            self.assertIn("Supplementary Table 1 (`Table_2_raw.csv`; unlike Gayoso et al.'s Supplementary Table 2)", new_d)
+            self.assertIn("Supplementary Notes 1–2", new_d)
+            self.assertIn("### 1.1 Beta sub-analysis", new_s)
+            self.assertIn("Beta details in Section 1.1 and Supplementary Table 1.", new_s)
+            # Reordered TOC, GFM index rows, table captions+attached tables, and Note blocks!
+            self.assertLess(new_s.index("- **Supplementary Note 1 |** Beta note"), new_s.index("- **Supplementary Note 2 |** Alpha note"))
+            self.assertLess(new_s.index("| **Supplementary Table 1** | Beta metrics |"), new_s.index("| **Supplementary Table 2** | Alpha metrics |"))
+            self.assertLess(new_s.index("**Supplementary Table 1 | Beta metrics.**"), new_s.index("**Supplementary Table 2 | Alpha metrics.**"))
+            self.assertLess(new_s.index("| B | 20 |"), new_s.index("| A | 10 |"))
+            self.assertLess(new_s.index("## Supplementary Note 1 | Beta note"), new_s.index("## Supplementary Note 2 | Alpha note"))
+
+            # 3. Preflight reports ZERO sequential-order warnings & strict-crossrefs passes!
+            cp_pf = run_cli("preflight", "--draft", str(d), "--supp", str(s), "--strict-crossrefs", "--json")
+            self.assertEqual(cp_pf.returncode, 0, cp_pf.stdout + cp_pf.stderr)
+            self.assertEqual(json.loads(cp_pf.stdout)["HARD_INVARIANTS"]["sequential_order_issues"], [])
+
+            # 4. Re-running default renumber is 100% idempotent
+            cp_idem = run_cli("renumber", "--draft", str(d), "--supp", str(s), "--json")
+            self.assertEqual(cp_idem.returncode, 0, cp_idem.stdout + cp_idem.stderr)
+            idem_res = json.loads(cp_idem.stdout)
+            self.assertEqual(idem_res["supp_notes"]["status"], "already_sequential")
+            self.assertEqual(idem_res["supp_tables"]["status"], "already_sequential")
+            self.assertEqual(d.read_text(encoding="utf-8"), new_d)
+            self.assertEqual(s.read_text(encoding="utf-8"), new_s)
+
+    def test_evolve_11_fail_closed_guards_and_opt_outs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # A. Ambiguous bare `Section 2.9` (not a defined Note subsection) fails closed with zero mutation
+            d_amb = root / "amb_draft.md"
+            s_amb = root / "amb_supp.md"
+            d_amb.write_text("# Study\n\n## Results\nSee Supplementary Note 2, Section 2.9, and Supplementary Note 1.\n", encoding="utf-8")
+            s_amb.write_text("# SI\n\n## Supplementary Note 1 | A\nText.\n\n## Supplementary Note 2 | B\nText.\n", encoding="utf-8")
+            cp_amb = run_cli("renumber", "--draft", str(d_amb), "--supp", str(s_amb))
+            self.assertEqual(cp_amb.returncode, 1)
+            self.assertIn("Ambiguous bare 'Section 2.9'", cp_amb.stderr)
+            self.assertIn("See Supplementary Note 2", d_amb.read_text(encoding="utf-8"))
+
+            # B. Non-contiguous Note blocks fail closed by default, but succeed with --no-reorder-sections
+            d_nc = root / "nc_draft.md"
+            s_nc = root / "nc_supp.md"
+            d_nc.write_text("# Study\n\n## Results\nSee Supplementary Note 2 then Supplementary Note 1.\n", encoding="utf-8")
+            s_nc.write_text(
+                "# SI\n\n## Supplementary Note 1 | A\nText.\n\n"
+                "## Unrelated Appendix\nMiddle.\n\n"
+                "## Supplementary Note 2 | B\nText.\n",
+                encoding="utf-8",
+            )
+            cp_nc_fail = run_cli("renumber", "--draft", str(d_nc), "--supp", str(s_nc))
+            self.assertEqual(cp_nc_fail.returncode, 1)
+            self.assertIn("Non-contiguous Supplementary Note blocks", cp_nc_fail.stderr)
+            cp_nc_ok = run_cli("renumber", "--draft", str(d_nc), "--supp", str(s_nc), "--no-reorder-sections")
+            self.assertEqual(cp_nc_ok.returncode, 0, cp_nc_ok.stdout + cp_nc_ok.stderr)
+            self.assertIn("See Supplementary Note 1 then Supplementary Note 2.", d_nc.read_text(encoding="utf-8"))
+
+            # C. --no-supp-tables freezes Supplementary Tables while still renumbering Supplementary Notes
+            d_opt = root / "opt_draft.md"
+            s_opt = root / "opt_supp.md"
+            d_opt.write_text(
+                "# Study\n\n## Results\nSee Supplementary Note 2, Supplementary Table 2, Supplementary Note 1, Supplementary Table 1.\n",
+                encoding="utf-8",
+            )
+            s_opt.write_text(
+                "# SI\n\n**Supplementary Table 1 | T1.** A.\n\n**Supplementary Table 2 | T2.** B.\n\n"
+                "## Supplementary Note 1 | N1\nA.\n\n## Supplementary Note 2 | N2\nB.\n",
+                encoding="utf-8",
+            )
+            cp_opt = run_cli("renumber", "--draft", str(d_opt), "--supp", str(s_opt), "--no-supp-tables", "--json")
+            self.assertEqual(cp_opt.returncode, 0, cp_opt.stdout + cp_opt.stderr)
+            opt_res = json.loads(cp_opt.stdout)
+            self.assertEqual(opt_res["supp_notes"]["changed"], {"2": 1, "1": 2})
+            self.assertIsNone(opt_res["supp_tables"])
+            self.assertIn("Supplementary Note 1, Supplementary Table 2, Supplementary Note 2, Supplementary Table 1", d_opt.read_text(encoding="utf-8"))
+
+            # D. Duplicate Note heading fails closed
+            s_dup = root / "dup_supp.md"
+            d_dup = root / "dup_draft.md"
+            d_dup.write_text("# Study\n\n## Results\nSee Supplementary Note 2 then Supplementary Note 1.\n", encoding="utf-8")
+            s_dup.write_text("# SI\n\n## Supplementary Note 1 | A\nX.\n\n## Supplementary Note 2 | B\nY.\n\n## Supplementary Note 2 | Dup\nZ.\n", encoding="utf-8")
+            cp_dup = run_cli("renumber", "--draft", str(d_dup), "--supp", str(s_dup))
+            self.assertEqual(cp_dup.returncode, 1)
+            self.assertIn("Duplicate Supplementary Note 2", cp_dup.stderr)
+
+    def test_evolve_11_adversarial_edge_cases(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 1. Ranges, S-prefixes, link/image paths, internal slugs, plural subsections, external Sections,
+            #    HTML comment preservation, fenced-code preservation, missing EOF newline, and author-year References
+            d = root / "draft.md"
+            s = root / "supp.md"
+            d.write_text(
+                "# Study\n\n## Results\n"
+                "See [Supplementary Note 2](#supplementary-note-2), Supplementary Notes 2.1 and 2.2, Sections 2.1 and 2.2, "
+                "and Gayoso et al.'s Section 2.1 alongside Supplementary Note 1.\n"
+                "Also see [Table S3](tables/Table S3.csv), ![img](figs/Table S2.png), "
+                "Supplementary Tables 3 and 1, Tables S3, S2, and S1, and Supplementary Tables 2–3 show effects.\n\n"
+                "## References\n\n"
+                "Author, A. (2025). Unnumbered author-year entry.\n",
+                encoding="utf-8",
+            )
+            s.write_text(
+                "# SI\n\n"
+                "```markdown\n"
+                "- **Supplementary Note 2 |** Fenced demo B\n"
+                "- **Supplementary Note 1 |** Fenced demo A\n"
+                "```\n\n"
+                "**Supplementary Table 1 | T1.** First.\n\n"
+                "<!-- keep-between-comment -->\n\n"
+                "**Supplementary Table 2 | T2.** Second.\n\n"
+                "**Supplementary Table 3 | T3.** Third.\n\n"
+                "<!-- keep-trailing-comment -->\n\n"
+                "## Supplementary Note 1 | Alpha\nText.\n\n"
+                "## Supplementary Note 2 | Beta\n\n"
+                "### 2.1 Sub A\nA.\n\n"
+                "### 2.2 Sub B\nB.\n\n"
+                "| Table | Name |\n"
+                "| --- | --- |\n"
+                "| **Supplementary Table 1** | One |\n"
+                "| **Supplementary Table 2** | Two |\n"
+                "| **Supplementary Table 3** | Three |",  # intentionally missing EOF newline
+                encoding="utf-8",
+            )
+            cp = run_cli("renumber", "--draft", str(d), "--supp", str(s), "--json")
+            self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+            res = json.loads(cp.stdout)
+            self.assertIsNone(res["citations"])  # author-year unnumbered refs untouched
+            nd = d.read_text(encoding="utf-8")
+            ns = s.read_text(encoding="utf-8")
+            self.assertIn("[Supplementary Note 1](#supplementary-note-1)", nd)
+            self.assertIn("Supplementary Notes 1.1 and 1.2, Sections 1.1 and 1.2, and Gayoso et al.'s Section 2.1", nd)
+            self.assertIn("[Table S1](tables/Table S3.csv)", nd)
+            self.assertIn("![img](figs/Table S2.png)", nd)
+            self.assertIn("Tables S1–S3", nd)
+            self.assertIn("Supplementary Tables 1 and 3 show effects.", nd)
+            # Fenced code block NOT reordered; HTML comments preserved; GFM rows reordered cleanly without gluing lines!
+            self.assertIn("```markdown\n- **Supplementary Note 2 |** Fenced demo B\n- **Supplementary Note 1 |** Fenced demo A\n```", ns)
+            self.assertIn("<!-- keep-between-comment -->", ns)
+            self.assertIn("<!-- keep-trailing-comment -->", ns)
+            self.assertIn(
+                "| **Supplementary Table 1** | Three |\n| **Supplementary Table 2** | One |\n| **Supplementary Table 3** | Two |",
+                ns,
+            )
+
+            # Explicit EOF missing-newline test for _reorder_contiguous_lines_by_key (no block move at EOF)
+            d_eof = root / "eof_d.md"
+            s_eof = root / "eof_s.md"
+            d_eof.write_text("# S\n\n## Results\nSee Supplementary Note 2 then Supplementary Note 1.\n", encoding="utf-8")
+            s_eof.write_text(
+                "# SI\n\n## Supplementary Note 1 | A\nX.\n\n## Supplementary Note 2 | B\nY.\n\n"
+                "## Index\n\n- **Supplementary Note 1 |** A\n- **Supplementary Note 2 |** B",
+                encoding="utf-8",
+            )
+            cp_eof = run_cli("renumber", "--draft", str(d_eof), "--supp", str(s_eof))
+            self.assertEqual(cp_eof.returncode, 0, cp_eof.stdout + cp_eof.stderr)
+            ns_eof = s_eof.read_text(encoding="utf-8")
+            self.assertIn("- **Supplementary Note 1 |** B\n- **Supplementary Note 2 |** A", ns_eof)
+            self.assertFalse(ns_eof.endswith("\n"))
+
+            # Re-parsed draft+SI passes preflight --strict-crossrefs with ZERO sequential_order_issues
+            cp_pf = run_cli("preflight", "--draft", str(d), "--supp", str(s), "--strict-crossrefs", "--json")
+            self.assertEqual(cp_pf.returncode, 0, cp_pf.stdout + cp_pf.stderr)
+            self.assertEqual(json.loads(cp_pf.stdout)["HARD_INVARIANTS"]["sequential_order_issues"], [])
+
+            # 2. Mixed Note heading levels (## vs ###) fail closed
+            d_mix = root / "mix_d.md"
+            s_mix = root / "mix_s.md"
+            d_mix.write_text("# S\n\n## Results\nSee Supplementary Note 2 then Supplementary Note 1.\n", encoding="utf-8")
+            s_mix.write_text("# SI\n\n## Supplementary Note 1 | A\nX.\n\n### Supplementary Note 2 | B\nY.\n", encoding="utf-8")
+            cp_mix = run_cli("renumber", "--draft", str(d_mix), "--supp", str(s_mix))
+            self.assertEqual(cp_mix.returncode, 1)
+            self.assertIn("Mixed heading levels", cp_mix.stderr)
+
+            # 3. Heading-based Supplementary Tables reorder cleanly with their multi-paragraph bodies
+            d_ht = root / "ht_d.md"
+            s_ht = root / "ht_s.md"
+            d_ht.write_text("# S\n\n## Results\nSee Supplementary Table 2 then Supplementary Table 1.\n", encoding="utf-8")
+            s_ht.write_text(
+                "# SI\n\n### Supplementary Table 1 | First\n\nCaption one.\n\n"
+                "### Supplementary Table 2 | Second\n\nCaption two.\n",
+                encoding="utf-8",
+            )
+            cp_ht = run_cli("renumber", "--draft", str(d_ht), "--supp", str(s_ht), "--json")
+            self.assertEqual(cp_ht.returncode, 0, cp_ht.stdout + cp_ht.stderr)
+            ns_ht = s_ht.read_text(encoding="utf-8")
+            self.assertTrue(json.loads(cp_ht.stdout)["supp_tables"]["reordered_sections"])
+            self.assertLess(ns_ht.index("### Supplementary Table 1 | Second\n\nCaption two."), ns_ht.index("### Supplementary Table 2 | First\n\nCaption one."))
 
 
 if __name__ == "__main__":
