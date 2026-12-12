@@ -6,7 +6,7 @@ description: >-
   parallel blind audits (/ms-review --wave 1), intermediate science/tool/rescue
   synthesis (/ms-synthesize --skip-polish), Wave 2 parallel design, pruning,
   expansion, and figure audits (/ms-review --wave 2) on the updated draft, final
-  full synthesis (/ms-synthesize) with prose polish, citation renumbering, and
+  full synthesis (/ms-synthesize) with prose polish, sequential renumbering, and
   diff audit, and optional /ms-evolve closeout. Automatically degrades to
   strictly read-only 2-wave /ms-review when manuscript edits are disabled or
   --review-only is passed.
@@ -14,7 +14,7 @@ description: >-
 
 # `/ms-studio` — Single-Command End-to-End Manuscript Revision Loop
 
-Run the complete, staged **Science-First → Design & Polish** cycle in one command so Wave 2 (`/ms-structure`, `/ms-prune`, `/ms-expand`, `/ms-figures`) operates on settled science, verified numbers, and real post-experiment word counts while final prose polishing and citation renumbering happen only once.
+Run the complete, staged **Science-First → Design & Polish** cycle in one command so Wave 2 (`/ms-structure`, `/ms-prune`, `/ms-expand`, `/ms-figures`) operates on settled science, verified numbers, and real post-experiment word counts while final prose polishing and sequential renumbering happen only once.
 
 *(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
 
@@ -67,14 +67,14 @@ Follow [ms-review](../ms-review/SKILL.md) with `--wave 1` (forwarding target ven
 - If Wave 1 emitted `0` total recommendation cards, skip Phase 2 cleanly without writing `SYNTHESIS_PLAN.md` and proceed to Step 3.
 - Otherwise, follow [ms-synthesize](../ms-synthesize/SKILL.md) in `--skip-polish` mode:
   - Build `<run_dir>/SYNTHESIS_PLAN.md` and confirm approved Wave-1 cards at Gate 1. If the user rejects/defers **all** Wave-1 cards at Gate 1, write `<run_dir>/IMPLEMENTATION_LOG.md` (and root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` for deferred cards) and run `archive-round --label wave1` with **zero manuscript edits** so Wave 2 respects those rejections and Phase 4 never re-proposes rejected cards (leave Wave-1 reports active *only* if the user explicitly asks to merge Wave-1 triage into Phase 4, deleting Phase 2's draft `SYNTHESIS_PLAN.md`).
-  - Take pre-edit `snapshot`, execute Stage 1 tool fixes & compute + adversarial diagnostics (`EXPERIMENT_LOG.md`, Gate 2), apply Stage 2/3 substantive edits, run Stage 5 `audit-diff` + fresh diff review, write `IMPLEMENTATION_LOG.md`, and archive with `archive-round --label wave1`—skipping Stage 4 full prose polish, Stage 5 citation renumbering, and figure rendering.
+  - Take pre-edit `snapshot`, execute Stage 1 tool fixes & compute + adversarial diagnostics (`EXPERIMENT_LOG.md`, Gate 2), apply Stage 2/3 substantive edits, run Stage 5 `audit-diff` + fresh diff review, write `IMPLEMENTATION_LOG.md`, and archive with `archive-round --label wave1`—skipping Stage 4 full prose polish, Stage 5 sequential renumbering, and figure rendering.
 
 ### Step 3 — Phase 3: Wave 2 Design, Pruning, Expansion & Figures on the Updated Draft
 Follow [ms-review](../ms-review/SKILL.md) with `--wave 2` on the **edited manuscript** (automatically passing the latest archived Wave-1 `IMPLEMENTATION_LOG.md` & `EXPERIMENT_LOG.md`—or active Wave-1 reports if Phase 2 was skipped—plus root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` as read-only context). Present the Wave-2 triage summary.
 
 ### Step 4 — Phase 4: Final Synthesis, Polish, Renumbering & Optional Rendering
 Follow [ms-synthesize](../ms-synthesize/SKILL.md) (full pass, forwarding `--render-figures` ONLY if explicitly requested):
-- Confirm approved Wave-2 cards at Gate 1 (if Phase 2 ran with `--skip-polish` and the user rejects/defers **all** Wave-2 cards at Gate 1, explicitly ask whether to still execute the deferred Stage 4 prose polish + Stage 5 citation renumbering on the edited manuscript or archive Wave-2 rejections and skip straight to closeout), take a fresh pre-edit `snapshot`, run any approved `/ms-expand` compute (Stage 1 + Gate 2), prune to exact venue caps (`SHELVED_RESULTS.md`, Stage 2), apply structural/figure-placeholder edits (Stage 3), run the **single** final Stage 4 prose polish (`/sciwrite` + `/humanizer`), and complete Stage 5 citation renumbering, `audit-diff`, optional figure rendering, fresh diff audit, `IMPLEMENTATION_LOG.md`, and `archive-round`.
+- Confirm approved Wave-2 cards at Gate 1 (if Phase 2 ran with `--skip-polish` and the user rejects/defers **all** Wave-2 cards at Gate 1, explicitly ask whether to still execute the deferred Stage 4 prose polish + Stage 5 sequential renumbering on the edited manuscript or archive Wave-2 rejections and skip straight to closeout), take a fresh pre-edit `snapshot`, run any approved `/ms-expand` compute (Stage 1 + Gate 2), prune to exact venue caps (`SHELVED_RESULTS.md`, Stage 2), apply structural/figure-placeholder edits (Stage 3), run the **single** final Stage 4 prose polish (`/sciwrite` + `/humanizer`), and complete Stage 5 sequential renumbering, `audit-diff`, optional figure rendering, fresh diff audit, `IMPLEMENTATION_LOG.md`, and `archive-round`.
 
 ### Step 5 — Studio Closeout & Optional Plugin Evolution
 1. Deliver a concise end-to-end summary covering Phase 1–2 science/tool outcomes, Phase 3–4 structure/pruning/expansion/figure/prose outcomes, archived history directories, final `audit-diff` & verifier verdicts, pending figure placeholders, and exact `report_tools.py restore` rollback commands.

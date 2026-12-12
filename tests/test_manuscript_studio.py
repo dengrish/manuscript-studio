@@ -155,7 +155,7 @@ class TestPluginPackaging(unittest.TestCase):
         self.assertIn("tool_git_head", syn)
         # v0.4.0 modular architecture & read-only display-item verification guards
         scripts_dir = PLUGIN_ROOT / "shared" / "scripts"
-        for mod in ("report_tools.py", "ms_core.py", "ms_reports.py", "ms_manuscript.py"):
+        for mod in ("report_tools.py", "ms_core.py", "ms_reports.py", "ms_manuscript.py", "ms_renumber.py"):
             self.assertTrue((scripts_dir / mod).is_file(), f"Missing modular script {mod}")
         self.assertIn("sequential_order_issues", syn)
         self.assertNotIn("--figures", syn)
@@ -5952,7 +5952,35 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # 1. Dry run leaves files untouched and reports all 3 families + EXTERNAL_SYNC_REQUIRED
+            # 1. Preflight emits auto-align hint for out-of-order Supplementary Notes/Tables (and NOT for Main Figs),
+            #    while dry run leaves files untouched and reports all 3 families + EXTERNAL_SYNC_REQUIRED
+            cp_pf0 = run_cli("preflight", "--draft", str(d), "--supp", str(s), "--json")
+            self.assertEqual(cp_pf0.returncode, 0, cp_pf0.stdout + cp_pf0.stderr)
+            pf0_warns = json.loads(cp_pf0.stdout)["HARD_INVARIANTS"]["warnings"]
+            self.assertTrue(any(
+                "Supplementary Note first-appearance order is [2, 1]" in w
+                and "Run 'report_tools.py renumber' to align." in w
+                for w in pf0_warns
+            ), pf0_warns)
+            self.assertTrue(any(
+                "Supplementary Table first-appearance order is [2, 1]" in w
+                and "Run 'report_tools.py renumber' to align." in w
+                for w in pf0_warns
+            ), pf0_warns)
+
+            # Negative check: out-of-order Main Fig. must NOT get the renumber auto-align hint
+            d_fig = root / "fig_order.md"
+            d_fig.write_text(
+                "# Study\n\n## Results\nSee Fig. 2 then Fig. 1.\n\n"
+                "**Figure 1 | One.** A.\n\n**Figure 2 | Two.** B.\n",
+                encoding="utf-8",
+            )
+            cp_pff = run_cli("preflight", "--draft", str(d_fig), "--json")
+            self.assertEqual(cp_pff.returncode, 0, cp_pff.stdout + cp_pff.stderr)
+            pff_warns = json.loads(cp_pff.stdout)["HARD_INVARIANTS"]["warnings"]
+            self.assertTrue(any("Fig. first-appearance order is [2, 1]" in w for w in pff_warns), pff_warns)
+            self.assertFalse(any("Run 'report_tools.py renumber' to align." in w for w in pff_warns), pff_warns)
+
             orig_d, orig_s = d.read_text(encoding="utf-8"), s.read_text(encoding="utf-8")
             cp_dry = run_cli("renumber", "--draft", str(d), "--supp", str(s), "--dry-run", "--json")
             self.assertEqual(cp_dry.returncode, 0, cp_dry.stdout + cp_dry.stderr)

@@ -42,7 +42,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) before sta
   1. Run `/ms-review --wave 1` (executes Step 1 only).
   2. Run `/ms-synthesize --skip-polish` to settle science, tool fixes, rescues, contradictions, citations, and reframings without premature prose polish/renumbering (archiving Wave 1 as `history/round_<ts>_wave1/`).
   3. Run `/ms-review --wave 2` on the **edited** manuscript (executes Step 2 only, passing the latest archived Wave-1 `IMPLEMENTATION_LOG.md` & `EXPERIMENT_LOG.md` as context so Wave 2 designs on settled science and real word counts without re-proposing rejected/falsified items).
-  4. Run `/ms-synthesize` (full final pass with Stage 4 prose polish + Stage 5 citation renumbering).
+  4. Run `/ms-synthesize` (full final pass with Stage 4 prose polish + Stage 5 sequential renumbering).
 - **Single-Wave Override (`--one-wave`):** Launch all selected skills concurrently in one wave.
 
 ---

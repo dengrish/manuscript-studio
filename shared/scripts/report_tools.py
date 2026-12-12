@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """report_tools.py — Zero-dependency deterministic CLI for manuscript-studio.
 
-Thin CLI dispatcher backed by three focused modules in this directory:
+Thin CLI dispatcher backed by four focused modules in this directory:
   - ms_core.py       : I/O, single-pass Markdown scanner, span masking, YAML frontmatter
   - ms_reports.py    : init-run, hash, validate, inventory, compare-runs, snapshot, restore, archive-round, config
-  - ms_manuscript.py : read-only preflight & audit-diff (incl. sequential order checks),
-                       plus transactional citations-only renumber
+  - ms_manuscript.py : strictly read-only preflight & audit-diff (incl. sequential order checks)
+  - ms_renumber.py   : transactional sequential renumbering (citations, Supplementary Notes, Supplementary Tables)
 """
 
 from __future__ import annotations
@@ -18,7 +18,8 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
-from ms_manuscript import cmd_audit_diff, cmd_preflight, cmd_renumber  # noqa: E402
+from ms_manuscript import cmd_audit_diff, cmd_preflight  # noqa: E402
+from ms_renumber import cmd_renumber  # noqa: E402
 from ms_reports import (  # noqa: E402
     cmd_archive_round,
     cmd_compare_runs,
