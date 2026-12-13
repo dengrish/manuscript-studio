@@ -6615,13 +6615,33 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
         struct = (PLUGIN_ROOT / "skills" / "ms-structure" / "SKILL.md").read_text(encoding="utf-8")
         synth = (PLUGIN_ROOT / "skills" / "ms-synthesize" / "SKILL.md").read_text(encoding="utf-8")
         for txt in (wc, prune, struct, synth):
-            self.assertIn("nums/sent >= 4.5", txt)
+            self.assertIn("nums/sent >= 3.5", txt)
+            self.assertIn(">= 8", txt)
         self.assertIn("--strict-no-numeric-change", wc)
         self.assertIn("never editing archival Supplements unapproved", wc)
         self.assertIn("count_reduced_dropped_tokens", wc)
         self.assertIn("count_reduced_dropped_tokens", synth)
         self.assertIn("[writing_contract.md](../../shared/references/writing_contract.md)", prune)
         self.assertIn("[writing_contract.md](../../shared/references/writing_contract.md)", struct)
+
+    def test_style_diagnostics_excludes_display_refs_from_nums_per_sentence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            draft = Path(td) / "draft.md"
+            draft.write_text(
+                "# Title\n\n## Results\n"
+                "Model accuracy improved by 12.5% (Fig. 1a; Extended Data Fig. 2b; "
+                "Table 1; Supplementary Tables 3, 4; Supplementary Notes 5 and 6; "
+                "Supplementary Note 1.2; Eqs. 1 and 2) [1–3]. "
+                "In Table 1, 120 genomes exceeded 0.05 while we note 3 caveats in each table 12 rows.\n\n"
+                "## References\n1. A.\n2. B.\n3. C.\n",
+                encoding="utf-8",
+            )
+            cp = run_cli("preflight", "--draft", str(draft), "--json")
+            self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+            sd = json.loads(cp.stdout)["STYLE_DIAGNOSTICS"]
+            # Sent 1 has 1 data number (12.5%); Sent 2 has 4 data numbers (120, 0.05, 3, 12) -> mean = 2.5
+            self.assertEqual(sd["sentence_count"], 2)
+            self.assertEqual(sd["nums_per_sentence"], 2.5)
 
 
 if __name__ == "__main__":

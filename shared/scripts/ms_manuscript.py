@@ -1209,7 +1209,7 @@ def _compute_style_diagnostics(prose: str) -> dict[str, Any]:
         if not block:
             continue
         protected = re.sub(
-            r"\b(Fig|Figs|Eq|Ref|al|vs|e\.g|i\.e|Dr|Mr|Ms|No|St|spp|sp|approx|Ext|Suppl|Supplementary Fig)\.",
+            r"\b(Fig|Figs|Eq|Eqs|Ref|al|vs|e\.g|i\.e|Dr|Mr|Ms|No|St|spp|sp|approx|Ext|Suppl|Supplementary Fig)\.",
             r"\1<DOT>",
             block,
         )
@@ -1220,7 +1220,15 @@ def _compute_style_diagnostics(prose: str) -> dict[str, Any]:
                 continue
             sent_lengths.append(w)
             s_no_cite = re.sub(r"\[\d+(?:\s*[–-]\s*\d+)?(?:\s*,\s*\d+(?:\s*[–-]\s*\d+)?)*\]", " ", s)
-            nums = re.findall(r"(?<![A-Za-z0-9_])\d+(?:,\d{3})*(?:\.\d+)?(?:%|×\s*10\^?-?\d+|e[+-]?\d+)?", s_no_cite)
+            s_no_refs = _SUPP_NOTE_SUBSEC_RE.sub(" ", s_no_cite)
+            for pat, bucket in CITE_DISPLAY_PATTERNS:
+                s_no_refs = re.sub(pat, " ", s_no_refs, flags=0 if bucket in {"fig", "table"} else re.IGNORECASE)
+            s_no_refs = re.sub(
+                r"\b(?:Eqs?\.|Equations?)\s*\(?\d+\)?(?:\s*(?:[–-]|and)\s*\(?\d+\)?)*",
+                " ",
+                s_no_refs,
+            )
+            nums = re.findall(r"(?<![A-Za-z0-9_])\d+(?:,\d{3})*(?:\.\d+)?(?:%|×\s*10\^?-?\d+|e[+-]?\d+)?", s_no_refs)
             num_counts.append(len(nums))
             if len(re.findall(r"\([^)]{3,}\)", s)) >= 3:
                 high_paren_sents += 1
