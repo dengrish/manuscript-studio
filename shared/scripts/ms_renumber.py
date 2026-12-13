@@ -1112,6 +1112,31 @@ def _scan_external_artifact_refs(
     return warnings
 
 
+def _format_int_remap(changed: dict[int, int]) -> str:
+    """Render an integer old->new mapping compactly by collapsing constant-offset consecutive runs."""
+    items = sorted(changed.items())
+    if not items:
+        return ""
+    parts: list[str] = []
+    run_start_old, run_start_new = items[0]
+    prev_old, prev_new = items[0]
+    for old, new in items[1:]:
+        if old == prev_old + 1 and new == prev_new + 1:
+            prev_old, prev_new = old, new
+        else:
+            if run_start_old == prev_old:
+                parts.append(f"{run_start_old}->{run_start_new}")
+            else:
+                parts.append(f"{run_start_old}-{prev_old}->{run_start_new}-{prev_new}")
+            run_start_old, run_start_new = old, new
+            prev_old, prev_new = old, new
+    if run_start_old == prev_old:
+        parts.append(f"{run_start_old}->{run_start_new}")
+    else:
+        parts.append(f"{run_start_old}-{prev_old}->{run_start_new}-{prev_new}")
+    return ", ".join(parts)
+
+
 def cmd_renumber(args: argparse.Namespace) -> int:
     try:
         draft_path = resolve_path(args.draft, "--draft")
@@ -1454,7 +1479,9 @@ def cmd_renumber(args: argparse.Namespace) -> int:
         elif cites_result["status"] == "normalized":
             lines.append(f"  Citations: normalized ({len(mapping)} entries, 0 ID changes).")
         elif changed_cites:
-            lines.append(f"  Citations remapped: {len(changed_cites)}/{len(mapping)} entries changed.")
+            lines.append(
+                f"  Citations remapped: {len(changed_cites)}/{len(mapping)} entries changed ({_format_int_remap(changed_cites)})."
+            )
         else:
             lines.append(f"  Citations: reordered bibliography ({len(mapping)} entries, 0 ID changes).")
         if updated_supps:

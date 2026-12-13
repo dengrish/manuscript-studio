@@ -6533,6 +6533,66 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
             self.assertEqual(cp_exp.returncode, 0)
             self.assertEqual(json.loads(cp_exp.stdout)["run_count"], 1)
 
+    def test_renumber_prints_compact_citation_remap(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            draft.write_text(
+                "# Title\n\n## Introduction\n"
+                "First [1], then moved [5], then block [2, 3, 4], then tail [7, 8, 9].\n\n"
+                "## References\n"
+                "1. Ref one.\n"
+                "2. Ref two.\n"
+                "3. Ref three.\n"
+                "4. Ref four.\n"
+                "5. Ref five.\n"
+                "7. Ref seven.\n"
+                "8. Ref eight.\n"
+                "9. Ref nine.\n",
+                encoding="utf-8",
+            )
+            cp = run_cli("renumber", "--draft", str(draft), "--citations", "--dry-run")
+            self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+            self.assertIn("Citations remapped: 7/8 entries changed (2-4->3-5, 5->2, 7-9->6-8).", cp.stdout)
+
+    def test_audit_diff_separates_vanished_vs_count_reduced_numbers(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            bk = root / "bk"
+            draft.write_text(
+                "# Title\n\n## Results\n"
+                "Repeated effect 0.842 and vanished value 0.193.\n\n"
+                "## Methods\n"
+                "Echoed effect 0.842 in methods.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(run_cli("snapshot", "--files", str(draft), "--out", str(bk)).returncode, 0)
+            # Prune the duplicate 0.842 (still present in Results) and drop 0.193 completely
+            draft.write_text(
+                "# Title\n\n## Results\n"
+                "Repeated effect 0.842.\n\n"
+                "## Methods\n"
+                "Methods without echoed metric.\n",
+                encoding="utf-8",
+            )
+            cp_json = run_cli("audit-diff", "--before", str(bk), "--draft", str(draft), "--json")
+            self.assertEqual(cp_json.returncode, 0, cp_json.stdout + cp_json.stderr)
+            nd = json.loads(cp_json.stdout)["numeric_diff"]
+            self.assertEqual(nd["unaccounted_dropped_tokens"], {"0.842": 1, "0.193": 1})
+            self.assertEqual(nd["vanished_dropped_tokens"], {"0.193": 1})
+            self.assertEqual(nd["count_reduced_dropped_tokens"], {"0.842": 1})
+
+            cp_txt = run_cli("audit-diff", "--before", str(bk), "--draft", str(draft))
+            self.assertEqual(cp_txt.returncode, 0, cp_txt.stdout + cp_txt.stderr)
+            self.assertIn("unaccounted_drops=2 (vanished=1, still_present_dedup=1)", cp_txt.stdout)
+            self.assertIn("Vanished numbers (0 remaining in draft/supp): {'0.193': 1}", cp_txt.stdout)
+            self.assertIn("Count-reduced numbers (still present elsewhere): {'0.842': 1}", cp_txt.stdout)
+
+            # --strict-no-numeric-change still blocks on BOTH vanished and count-reduced drops
+            cp_strict = run_cli("audit-diff", "--before", str(bk), "--draft", str(draft), "--strict-no-numeric-change")
+            self.assertEqual(cp_strict.returncode, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

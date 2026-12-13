@@ -2409,6 +2409,8 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
     dropped_from_ms = before_nums - after_nums
     moved_to_shelved = dropped_from_ms & newly_shelved_nums
     unaccounted_drops = dropped_from_ms - newly_shelved_nums
+    vanished_drops = collections.Counter({k: v for k, v in unaccounted_drops.items() if after_nums.get(k, 0) == 0})
+    count_reduced_drops = collections.Counter({k: v for k, v in unaccounted_drops.items() if after_nums.get(k, 0) > 0})
     added_in_after = after_nums - before_nums
 
     newly_shelved_tpl = shelved_after_tpl - shelved_before_tpl
@@ -2504,6 +2506,8 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
         },
         "numeric_diff": {
             "unaccounted_dropped_tokens": dict(unaccounted_drops),
+            "vanished_dropped_tokens": dict(vanished_drops),
+            "count_reduced_dropped_tokens": dict(count_reduced_drops),
             "moved_to_shelved_tokens": dict(moved_to_shelved),
             "added_tokens": dict(added_in_after),
         },
@@ -2529,11 +2533,14 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
     if moved_tpl_to_shelved:
         lines.append(f"  - Template placeholders moved to shelved: {dict(moved_tpl_to_shelved)}")
     lines.append(
-        f"Numeric diff: unaccounted_drops={sum(unaccounted_drops.values())}, "
+        f"Numeric diff: unaccounted_drops={sum(unaccounted_drops.values())} "
+        f"(vanished={sum(vanished_drops.values())}, still_present_dedup={sum(count_reduced_drops.values())}), "
         f"moved_to_shelved={sum(moved_to_shelved.values())}, added={sum(added_in_after.values())}"
     )
-    if unaccounted_drops:
-        lines.append(f"  - Unaccounted dropped numbers: {dict(unaccounted_drops)}")
+    if vanished_drops:
+        lines.append(f"  - Vanished numbers (0 remaining in draft/supp): {dict(vanished_drops)}")
+    if count_reduced_drops:
+        lines.append(f"  - Count-reduced numbers (still present elsewhere): {dict(count_reduced_drops)}")
     if added_in_after:
         lines.append(f"  - Added numbers (verify against EXPERIMENT_LOG.md): {dict(added_in_after)}")
     emit(result, args.json, lines)
