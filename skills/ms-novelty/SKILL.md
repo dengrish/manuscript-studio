@@ -15,7 +15,7 @@ Evaluate whether the manuscript's claims have been reported before, identify mis
 
 *(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
 
-Read [report_contract.md](../../shared/references/report_contract.md) and [venue_guides.md](../../shared/references/venue_guides.md) before starting.
+Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2, §5) and [venue_guides.md](../../shared/references/venue_guides.md) before starting.
 
 ## Guardrails
 
@@ -26,7 +26,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) and [venue
 ## Procedure
 
 ### Step 1 — Extract Claims, Methods & Current Bibliography
-1. Discover the manuscript bundle (`draft.md` or `*.template.md`, `SUPPLEMENTARY*.md`, `REFERENCES*.md`), resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --agent "<antigravity|claude|codex>" --model "<active_model_id>" --label ms-novelty` per `report_contract.md` §1), and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
+1. Discover the manuscript bundle (`draft.md` or `*.template.md`, `SUPPLEMENTARY*.md`, `REFERENCES*.md`, plus root `manuscript_reports/DEFERRED_BACKLOG.md` if present so already-settled `INTENTIONALLY_DEFERRED_R1` baselines aren't re-flagged as pre-submission blockers), resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --agent "<antigravity|claude|codex>" --model "<active_model_id>" --label ms-novelty` per `report_contract.md` §1), and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
 2. Extract:
    - Core thesis and headline claims (numbered `C1..Ck`);
    - Named datasets, organisms/systems, algorithms, statistical models, and benchmarks;

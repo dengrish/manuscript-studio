@@ -16,7 +16,7 @@ Stress-test the manuscript through the eyes of a target-journal **Handling Edito
 
 *(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
 
-Read [report_contract.md](../../shared/references/report_contract.md) and [venue_guides.md](../../shared/references/venue_guides.md) before starting.
+Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2, §4–5) and [venue_guides.md](../../shared/references/venue_guides.md) before starting.
 
 ## Guardrails
 
@@ -32,7 +32,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) and [venue
 ## Procedure (Simulated Panel Mode)
 
 ### Step 1 — Read Full Bundle & Archive Context
-1. Read `draft.md`, `SUPPLEMENTARY*.md`, `REFERENCES*.md`, `COVER_LETTER.md` (if present), and `SHELVED_RESULTS.md` (if present, solely to map which held-back `REVIEWER_RESERVE` analyses already answer predicted reviewer questions!). Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --agent "<antigravity|claude|codex>" --model "<active_model_id>" --label ms-peer-review` per `report_contract.md` §1) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
+1. Read `draft.md`, `SUPPLEMENTARY*.md`, `REFERENCES*.md`, `COVER_LETTER*.md` (if present), `REPORTING_SUMMARY*.md` (if present), `SHELVED_RESULTS.md` (if present, solely to map which held-back `REVIEWER_RESERVE` analyses already answer predicted reviewer questions!), and root `manuscript_reports/DEFERRED_BACKLOG.md` (if present, so `INTENTIONALLY_DEFERRED_R1`, `PRE_FREEZE_RENDER_LOCK`, and `AUTHOR_SIGNOFF_ONLY` items are noted in the editorial summary rather than re-emitted as redundant `HIGH` pre-submission blockers). Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --agent "<antigravity|claude|codex>" --model "<active_model_id>" --label ms-peer-review` per `report_contract.md` §1) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
 2. Lock the target journal and paper archetype (`venue_guides.md`).
 
 ### Step 2 — Run 4 Independent Perspectives

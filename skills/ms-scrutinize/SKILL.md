@@ -20,7 +20,7 @@ Adversarially scrutinize every analysis, statistical test, control, **falsificat
 
 *(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
 
-Read [report_contract.md](../../shared/references/report_contract.md) before starting.
+Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2, §5) before starting.
 
 ## Guardrails
 
@@ -32,7 +32,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) before sta
 
 ### Step 1 — Map Claims to Underlying Scripts & Outputs
 1. Discover the manuscript bundle (`draft.md`, `SUPPLEMENTARY*.md`, `numbers.json`) and locate the corresponding analysis scripts, notebooks, and output tables in the workspace. Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --agent "<antigravity|claude|codex>" --model "<active_model_id>" --label ms-scrutinize` per `report_contract.md` §1) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
-2. Build an **Analysis Traceability Table** mapping every major Results claim to its script(s), raw output file(s), statistical test, sample size/unit, and reported values. Flag any headline number or test that has no traceable script/output on disk.
+2. Build an **Analysis Traceability Table** mapping every major Results claim to its script(s), raw output file(s), statistical test, sample size/unit, and reported values. Flag any headline number or test that has no traceable script/output on disk. On large repositories (`>15` analysis scripts), shard read-only code inspection cleanly by analysis domain (via bounded read-only subagents or domain batches) and write long reports in `<=8–10 KB` chunks (`Append: true`) to avoid transport timeouts or stream EOFs.
 
 ### Step 2 — Adversarial Statistical, Code & Falsification Diagnostics Checklist
 Inspect the actual code and outputs for every analysis (plus any negative/falsified results in the manuscript, Supplement, or `SHELVED_RESULTS.md`) against all 9 diagnostic axes:

@@ -15,7 +15,7 @@ Review `SHELVED_RESULTS.md` (and legacy `CUT_FINDINGS.md`), past revision histor
 
 *(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
 
-Read [report_contract.md](../../shared/references/report_contract.md) before starting.
+Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2, §4–5) before starting.
 
 ## Guardrails
 

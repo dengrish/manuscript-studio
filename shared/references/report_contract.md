@@ -6,7 +6,7 @@ All 11 specialist skills in `manuscript-studio` are **read-only on manuscript an
 
 ## 0. Cross-Agent Runtime Mapping (Antigravity, Claude Code & OpenAI Codex)
 
-`manuscript-studio` uses abstract tool verbs in its `SKILL.md` files—map them cleanly to your active host runtime:
+`manuscript-studio` uses Antigravity-style tool names (`invoke_subagent`, `read_file`, `edit_file`, `send_message`, `search_web`) as canonical placeholders in its `SKILL.md` files—map them cleanly to your active host runtime:
 
 | Operation in `SKILL.md` | Google Antigravity | Claude Code | OpenAI Codex CLI |
 |---|---|---|---|
@@ -54,7 +54,7 @@ Because every specialist owns a distinct filename inside `<run_dir>`, any subset
 | `08_consistency_audit.md` | `/ms-consistency` | Wave 1 (blind) | `CON-NN` | Cross-doc numbers, claims, citations, placeholders, caps & reporting checks |
 | `09_peer_review.md` | `/ms-peer-review` | Wave 1 (blind) | `REV-NN` | Simulated multi-referee + editor panel (or external rebuttal plan) |
 | `10_tool_audit.md` | `/ms-tool` | Wave 1 (blind) | `TOOL-NN` | Released computational tool bugs, packaging, reproducibility & manuscript alignment |
-| `11_open_review.md` | `/ms-open` | Wave 1 (blind) | `OPEN-NN` | Unconstrained first-principles senior-colleague review (3–7 big-picture leaps) |
+| `11_open_review.md` | `/ms-open` | Wave 1 (blind) | `OPEN-NN` | Unconstrained first-principles senior-colleague review (0–7 big-picture leaps) |
 
 **Two-Wave Execution (`/ms-studio` & `/ms-review`):** `/ms-studio` is the default single-command end-to-end entry point running the **staged science-first loop** (`/ms-review --wave 1` → `/ms-synthesize --skip-polish` → `/ms-review --wave 2` on the updated draft + archived Wave-1 `IMPLEMENTATION_LOG.md` / `EXPERIMENT_LOG.md` → final `/ms-synthesize`, automatically degrading to strictly read-only `/ms-review` when `allow_manuscript_edits` is disabled or `--review-only` is passed). `/ms-review` stays strictly read-only, running **Wave 1** (`01`, `04`, `06`, `08`, `09`, `10`, `11`) blind in parallel followed by **Wave 2** (`02`, `03`, `05`, `07`) in parallel with read-only Wave-1 context (or `--wave 1` / `--wave 2` individually). Every Wave-2 skill remains 100% standalone-safe when invoked directly without Wave 1.
 
@@ -62,7 +62,7 @@ Files written ONLY by `/ms-synthesize`:
 - `SYNTHESIS_PLAN.md` — Conflict Resolution Table + causality-ordered execution plan (presented at Gate 1).
 - `EXPERIMENT_LOG.md` — Exact outcomes, metrics, caveats, and adversarial audit verdicts from Stage 1 compute (presented at Gate 2).
 - `IMPLEMENTATION_LOG.md` — Final mapping of every `Rec-ID` to `IMPLEMENTED`, `REJECTED`, `DEFERRED`, or `BLOCKED` plus diff & audit summary.
-- `DEFERRED_BACKLOG.md` — Optional persistent carry-forward list of `DEFERRED` / `BLOCKED` recommendations stored at root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` (mirroring root `studio_config.json` so deferred items persist across timestamped agent/model runs; retain `report_tools.py archive-round --keep-file DEFERRED_BACKLOG.md` for legacy flat layouts).
+- `DEFERRED_BACKLOG.md` — Optional persistent carry-forward list stored at root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` (mirroring root `studio_config.json` so decisions persist across timestamped agent/model runs; retain `report_tools.py archive-round --keep-file DEFERRED_BACKLOG.md` for legacy flat layouts). Organize entries into four lightweight buckets (recognizing semantically equivalent headings in pre-existing backlogs) so repeat runs converge cleanly without re-flagging settled choices: `INTENTIONALLY_DEFERRED_R1` (external/gated/wet-lab scope), `PRE_FREEZE_RENDER_LOCK` (figure placeholders & `EXTERNAL_SYNC_REQUIRED` workbooks awaiting `/ms-figures render`), `AUTHOR_SIGNOFF_ONLY` (`[AUTHOR TO INSERT: ...]` slots & licensing confirmations), and `SETTLED_DECISIONS` (accepted architectures and explicitly rejected proposals). Pass root `DEFERRED_BACKLOG.md` (and latest prior completed run's archived `IMPLEMENTATION_LOG.md`, if any) to repeat reviews while preserving current-run Wave-1 blind sibling independence.
 - `backups/<timestamp>/` — Pre-edit SHA-256-verified snapshot created via `report_tools.py snapshot`.
 - `history/round_<YYYYMMDD_HHMMSS>/` — Processed reports archived by `report_tools.py archive-round` at the end of a completed synthesis round so the next iteration starts clean.
 
@@ -172,7 +172,7 @@ Use `Extended Data Fig. N` or `Supplementary Fig. SN` in place of `Fig. N` when 
 
 Substantive results cut during `/ms-synthesize` Stage 2 are archived verbatim in `<manuscript_dir>/SHELVED_RESULTS.md` (if a legacy `CUT_FINDINGS.md` already exists in the project, honor or migrate it rather than losing history). Delete pure prose filler (`GENERAL_BLOAT` with zero unique empirical findings) cleanly unless it holds reusable framing or citations worth shelving.
 
-Every archived entry in `SHELVED_RESULTS.md` uses this structured header so `/ms-rescue` and R1 rebuttal prep can search and revive items cleanly:
+Every archived entry in `SHELVED_RESULTS.md` uses this structured header so `/ms-rescue` and R1 rebuttal prep can search and revive items cleanly (keep the exact `### Verbatim Shelved Content` subheading, which `report_tools.py audit-diff` keys on for numeric conservation):
 
 ```markdown
 ## [CUT-01] Short title of shelved result

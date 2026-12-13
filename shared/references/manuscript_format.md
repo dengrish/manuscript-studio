@@ -8,7 +8,7 @@ All `report_tools.py` checks remain tolerant of real-world drafts (non-canonical
 
 ## 1. File Bundle & Source-of-Truth Rule
 - **Main draft:** `draft.md` (or `draft.template.md` when compiled from `numbers.json`—always edit and format the `*.template.md` source, never the generated `.md`).
-- **Companions (optional):** `SUPPLEMENTARY.md`, `REFERENCES.md`, `numbers.json`, `SHELVED_RESULTS.md`, `COVER_LETTER.md`, `FIGURE_SPEC.md`, `RESPONSE_TO_REVIEWERS.md`.
+- **Companions (optional):** `SUPPLEMENTARY.md`, `REFERENCES.md`, `numbers.json`, `SHELVED_RESULTS.md`, `COVER_LETTER.md`, `REPORTING_SUMMARY.md`, `FIGURE_SPEC.md`, `RESPONSE_TO_REVIEWERS.md`.
 
 ## 2. Title, Section Hierarchy & Abstract Delimiter
 - **Title:** Single `# <Manuscript Title>` at the top (optional Pandoc/Quarto `---` YAML frontmatter above it).
@@ -69,4 +69,4 @@ Always use explicit, unambiguous prefixes matching the anchor family:
 | Category | Status | Examples |
 |---|---|---|
 | **Deterministic Hard Blockers** (`HARD_INVARIANTS.passed == false`) | Blocking (exit `1`) | Unclosed fences/math/comments/placeholders; `audit-diff --strict-no-numeric-change` numeric drift or dropped `{{template}}` tokens; missing/null `numbers.json` keys or malformed `{{...}}`; unresolved prose leaks (`[AUTHOR ADVISORY...]`, `[TODO...]`, `[CITE]`, `[REF]`, `TODO:`, `FIXME`, `TBD`); GFM table column mismatches; malformed citation ranges (`[3–1]`) or missing numeric citation IDs; explicitly passed `--spelling uk\|us` or `--max-*-words` caps; write-lock or manifest integrity errors. |
-| **Advisory Warnings** (`[WARN]`, non-blocking by default) | Advisory (exit `0`; pass `--strict-crossrefs` to block on cross-refs) | Display-item cross-reference & placeholder-panel mismatches (verified semantically by `/ms-consistency`); sequential first-appearance order issues; orphaned references; `--spelling auto` mix notices; **format-conformance notices** with `file:line` hits (Pandoc all-H1 sections, heading/bullet/standalone captions, `ED Fig.` shorthand, trailing ATX hashes, multi-paragraph `## Abstract` missing `<!-- END-ABSTRACT -->`) recommending `/ms-format`. |
+| **Advisory Warnings** (`[WARN]`, non-blocking by default) | Advisory (exit `0`; pass `--strict-crossrefs` to block on cross-refs) | Display-item cross-reference & placeholder-panel mismatches (verified semantically by `/ms-consistency`); sequential first-appearance order issues; orphaned references; `--spelling auto` mix notices; unfilled `[AUTHOR TO INSERT: ...]` pre-submission sign-off markers; missing local figure asset links; **format-conformance notices** with `file:line` hits (Pandoc all-H1 sections, Pandoc `:::figure` fenced divs, heading/bullet/standalone captions, `ED Fig.` shorthand, trailing ATX hashes, multi-paragraph `## Abstract` missing `<!-- END-ABSTRACT -->`) recommending `/ms-format`. |

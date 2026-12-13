@@ -52,8 +52,9 @@ Read [report_contract.md](../../shared/references/report_contract.md) before sta
 ### Step 0 — Shared Discovery, Provenance Hashing & Skill Selection
 1. Locate the manuscript bundle once:
    - Main draft (`draft.md`, or sibling `*.template.md` source when a build-compiled `.md` exists);
-   - Companion files (`SUPPLEMENTARY*.md`, `REFERENCES*.md`, `numbers.json`, `SHELVED_RESULTS.md` or legacy `CUT_FINDINGS.md`, `FIGURE_SPEC.md`, `COVER_LETTER.md`);
+   - Companion files (`SUPPLEMENTARY*.md`, `REFERENCES*.md`, `numbers.json`, `SHELVED_RESULTS.md` or legacy `CUT_FINDINGS.md`, `FIGURE_SPEC.md`, `COVER_LETTER*.md`, `REPORTING_SUMMARY*.md`);
    - Accompanying computational tool repository/package directory (if any).
+   - **Prior-run convergence context (when present):** Locate root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` and the latest prior completed run's archived `IMPLEMENTATION_LOG.md` (under `<manuscript_dir>/manuscript_reports/*/history/round_*/`) so repeat runs honor settled architectures, rejected items, `PRE_FREEZE_RENDER_LOCK` placeholders, and `INTENTIONALLY_DEFERRED_R1` scope without oscillating or re-flagging resolved decisions.
 2. Resolve or initialize the run folder `<run_dir>` under `<manuscript_dir>/manuscript_reports/`:
    - **If invoked by `/ms-studio` or given an explicit `--reports-dir <run_dir>`:** use that `<run_dir>` directly.
    - **Fresh standalone review or `--wave 1`:** create a fresh timestamped, agent/model-labeled run folder so multiple same-day/multi-agent runs stay cleanly separated:
@@ -79,10 +80,18 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" config show --reports-dir 
      - `writing`: Wave 1 (`ms-consistency`, `ms-peer-review`, `ms-open`) → Wave 2 (`ms-structure`, `ms-prune`, `ms-figures`)
      - Or any explicit subset named by the user.
 
+### Shared Subagent Prompt Contract & Failure Recovery (Used by Steps 1 & 2)
+Include in every specialist subagent prompt:
+- Exact `<plugin_dir>/skills/<skill>/SKILL.md` path ("Read and follow every step verbatim, including its mandatory independent self-review subagent and final `report_tools.py validate` command; if nested subagent spawning is blocked by host depth limits, save the draft report without fabricating `## Self-Review Audit Log`, **skip `validate` until top-level verification finishes**, and return `NEEDS_TOP_LEVEL_SELF_REVIEW`"; for `ms-figures`, always enforce **Mode 1 `spec-and-review` ONLY — NEVER render images**);
+- Exact manuscript/companion paths, target venue, `<run_dir>` output path, precomputed `manuscript_files` / `manuscript_sha256` + `agent`/`model`/`run_id` provenance block (plus tool repo path for `ms-tool`), and any prior-run root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` + latest prior-run archived `IMPLEMENTATION_LOG.md` (respect `INTENTIONALLY_DEFERRED_R1`, `PRE_FREEZE_RENDER_LOCK`, `AUTHOR_SIGNOFF_ONLY`, and `SETTLED_DECISIONS`—or semantically equivalent sections in pre-existing backlogs—unless new evidence invalidates them);
+- Explicit guardrails: **"Strictly read-only on all manuscript, Supplement, codebase, tool, and figure files—write ONLY your assigned report file inside `<run_dir>` [ONLY if `allow_plugin_edits` is `true`: plus optional `<run_dir>/skill_feedback/<skill>.md` ONLY on genuine plugin/tooling friction, per `report_contract.md` §5]. Emit `0` cards if the manuscript is already clean/converged on your axis (`report_contract.md` §2C), and 0–3 `adjacent_insight` cards only for genuine cross-cutting blind spots from your vantage point. On large codebases (`>15` scripts) or long reports, shard reads and write in `<=8–10 KB` chunks (`Append: true`)."**
+- Return summary required: report path, validation status, recommendation count (`HIGH`/`MEDIUM`/`LOW`), and top 3 findings.
+- **EOF / Timeout Recovery:** If a parallel specialist errors before validating (e.g., stream EOF or timeout), inspect any partial output on disk and retry that single skill **once** with a sharded/chunked brief; if a core Wave-1 ground-truth skill (`ms-scrutinize` or `ms-consistency`) still fails after 1 retry, report the gap and confirm with the user before launching Wave 2.
+
 ### Step 1 — Launch Wave 1 in Parallel (Blind Evidence Audits)
 *(Skip straight to Step 2 if no Wave-1 skills were selected.)*
 
-In a **single turn**, invoke one `invoke_subagent` (`TypeName: self`) per selected Wave-1 skill with a distinct `Role`:
+In a **single turn**, invoke one `invoke_subagent` (`TypeName: self`) per selected Wave-1 skill with a distinct `Role` using the **Shared Subagent Prompt Contract** above plus the **Wave-1 Blind Rule** (*"Do NOT read sibling specialist reports inside the current `<run_dir>`"*):
 - `ms-novelty` → Role `Novelty & Literature Auditor`
 - `ms-scrutinize` → Role `Statistical & Code Scrutiny Auditor`
 - `ms-rescue` → Role `Archive & Shelved-Results Auditor`
@@ -91,31 +100,18 @@ In a **single turn**, invoke one `invoke_subagent` (`TypeName: self`) per select
 - `ms-tool` → Role `Computational Tool Auditor`
 - `ms-open` → Role `Unconstrained Senior-Colleague Reviewer`
 
-Include in every Wave-1 subagent prompt:
-- Exact path to `<plugin_dir>/skills/<skill>/SKILL.md` ("Read and follow every step verbatim, including its mandatory independent self-review subagent and final `report_tools.py validate` command; if nested subagent spawning is blocked by host depth limits, save the draft report without fabricating `## Self-Review Audit Log` and return `NEEDS_TOP_LEVEL_SELF_REVIEW`");
-- Exact manuscript file paths, target venue, `<run_dir>` output path, and the precomputed `manuscript_files` / `manuscript_sha256` + `agent`/`model`/`run_id` YAML provenance block (plus the tool repo path for `ms-tool`);
-- Explicit guardrails: **"Strictly read-only on all manuscript, Supplement, codebase, and tool files—write ONLY your assigned report file inside `<run_dir>` (plus an optional `<run_dir>/skill_feedback/<skill>.md` ONLY if you hit genuine plugin/tooling friction, per `report_contract.md` §5). Include 0–3 `adjacent_insight` cards if your vantage point surfaces a genuine cross-cutting blind spot outside your checklist (`report_contract.md` §2C). Do NOT read other specialist reports in `<run_dir>`."**
-- Return summary required: report path, validation status, recommendation count (`HIGH`/`MEDIUM`/`LOW`), and top 3 findings.
-
-Wait for all Wave-1 subagents to complete. If any returned `NEEDS_TOP_LEVEL_SELF_REVIEW`, run its independent verifier subagent from the top level and resume that specialist via `send_message` to apply verifier edits, append `## Self-Review Audit Log`, and pass `report_tools.py validate` **before starting Wave 2**. Record which Wave-1 reports succeeded and flag any failed/blocked skill clearly.
+Wait for all Wave-1 subagents to complete (applying 1-retry EOF recovery if needed). If any returned `NEEDS_TOP_LEVEL_SELF_REVIEW`, run its independent verifier subagent from the top level and resume that specialist via `send_message` to apply verifier edits, append `## Self-Review Audit Log`, and pass `report_tools.py validate` **before starting Wave 2**. Record which Wave-1 reports succeeded and flag any failed/blocked skill clearly.
 
 ### Step 2 — Launch Wave 2 in Parallel (Wave-1-Informed Design & Strategy)
 *(Skip straight to Step 3 if no Wave-2 skills were selected.)*
 
-In a **single turn**, invoke one `invoke_subagent` (`TypeName: self`) per selected Wave-2 skill with a distinct `Role`:
+In a **single turn**, invoke one `invoke_subagent` (`TypeName: self`) per selected Wave-2 skill with a distinct `Role` using the **Shared Subagent Prompt Contract** above plus exact **Wave-1 Context Paths** (active Wave-1 reports in `<run_dir>`, OR—after `/ms-synthesize --skip-polish`—the latest archived `IMPLEMENTATION_LOG.md` & `EXPERIMENT_LOG.md` in `<run_dir>/history/`, plus root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` / legacy `<run_dir>/DEFERRED_BACKLOG.md`) and the **Wave-2 Informed Rule** (*"Read the listed Wave-1 reports or logs to avoid duplicating proposals, respect rejected items and falsification outcomes, link exact active Wave-1 IDs in `Depends On` / `Potential Conflicts`, verify every manuscript quote directly, and never treat unexecuted Wave-1 proposals as settled facts"*):
 - `ms-structure` → Role `Structure & Cohesion Architect`
 - `ms-prune` → Role `Scope & Pruning Auditor`
 - `ms-expand` → Role `Analysis Expansion Strategist`
 - `ms-figures` → Role `Figure Studio Designer`
 
-Include in every Wave-2 subagent prompt:
-- Exact path to `<plugin_dir>/skills/<skill>/SKILL.md` ("Read and follow every step verbatim, including its mandatory independent self-review subagent and final `report_tools.py validate` command; if nested subagent spawning is blocked by host depth limits, save the draft report without fabricating `## Self-Review Audit Log` and return `NEEDS_TOP_LEVEL_SELF_REVIEW`"; for `ms-figures`, specify **Mode 1 `spec-and-review` ONLY — NEVER render images**);
-- Exact manuscript file paths, target venue, `<run_dir>` output path, and the precomputed `manuscript_files` / `manuscript_sha256` + `agent`/`model`/`run_id` YAML provenance block;
-- Exact list of Wave-1 context paths: either the completed active Wave-1 reports in `<run_dir>`, OR—when running `--wave 2` after a Wave-1 `/ms-synthesize --skip-polish` pass—the latest archived `IMPLEMENTATION_LOG.md` and `EXPERIMENT_LOG.md` in `<run_dir>/history/` (plus root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` or legacy `<run_dir>/DEFERRED_BACKLOG.md` if present);
-- Explicit guardrails: **"Strictly read-only on all manuscript, Supplement, codebase, and figure files—write ONLY your assigned report file inside `<run_dir>` (plus an optional `<run_dir>/skill_feedback/<skill>.md` ONLY if you hit genuine plugin/tooling friction, per `report_contract.md` §5). Include 0–3 `adjacent_insight` cards if your vantage point surfaces a genuine cross-cutting blind spot outside your checklist (`report_contract.md` §2C). Read the listed Wave-1 reports or Wave-1 synthesis logs to avoid duplicating proposals, respect already-rejected items and falsification outcomes, ground your recommendations in verified facts, link exact active Wave-1 IDs in `Depends On` / `Potential Conflicts` where relevant, verify every manuscript quote directly, and never treat unexecuted Wave-1 proposals as settled facts."**
-- Return summary required: report path, validation status, recommendation count (`HIGH`/`MEDIUM`/`LOW`), and top 3 findings.
-
-Wait for all Wave-2 subagents to complete (completing any `NEEDS_TOP_LEVEL_SELF_REVIEW` verification + specialist revision before Step 3).
+Wait for all Wave-2 subagents to complete (applying 1-retry EOF recovery and completing any `NEEDS_TOP_LEVEL_SELF_REVIEW` verification + specialist revision before Step 3).
 
 ### Step 3 — Strict Inventory, Repair & Unified Triage Dashboard
 1. Run strict inventory across the blackboard directory:
@@ -132,5 +128,5 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" inventory \
    - **Cross-Report Conflicts & Dependencies:** Summarize all conflicts detected by `inventory` and key Wave-2 → Wave-1 `Depends On` chains.
    - **Next Step:** If `allow_plugin_edits` is enabled and `/ms-review` itself hit real orchestration friction, optionally log it to `<run_dir>/skill_feedback/ms-review.md` per `report_contract.md` §5. Report active write-lock status from `config show`:
      - If `allow_manuscript_edits` is `true` and `--wave 1` ran alone: invite the user to triage Wave-1 cards and either run `/ms-synthesize --skip-polish` followed by `/ms-review --wave 2` (staged science-first loop) or run `/ms-review --wave 2` directly before a single synthesis pass.
-     - If `allow_manuscript_edits` is `true` after a full or `--wave 2` run: invite the user to triage card statuses and run `/ms-synthesize` (mentioning optional `/ms-format` if `08_consistency_audit.md` noted format-conformance warnings, and `/ms-evolve` only when `allow_plugin_edits` is `true` and feedback notes exist).
+     - If `allow_manuscript_edits` is `true` after a full or `--wave 2` run: invite the user to triage card statuses and run `/ms-synthesize` (mentioning optional `/ms-format` if `08_consistency_audit.md` noted format-conformance warnings—noting that post-review `/ms-format` causes expected `manuscript_sha256` drift reconciled at `/ms-synthesize` Stage 0—and `/ms-evolve` only when `allow_plugin_edits` is `true` and feedback notes exist).
      - If edits are disabled: state clearly that the studio is in read-only review mode and omit `/ms-format` / `/ms-synthesize` / `/ms-evolve` write prompts (noting any format-conformance warnings strictly as read-only observations).

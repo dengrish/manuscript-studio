@@ -1462,6 +1462,7 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
         print("ERROR: Provide --reports-root <manuscript_reports> and/or --run <run_dir>.", file=sys.stderr)
         return 1
 
+    active_only = bool(getattr(args, "active_only", False))
     run_dirs: list[Path] = []
     seen_dirs: set[Path] = set()
 
@@ -1478,6 +1479,8 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
             if child.is_dir() and child.name not in skip_subdirs:
                 has_meta = (child / "run_meta.json").is_file()
                 has_md = any(p.is_file() and p.name not in skip_names for p in child.glob("*.md"))
+                if active_only and not has_md:
+                    continue
                 has_hist = (child / "history").is_dir() and any(
                     (r.is_dir() and r.name.startswith("round_") and any(p.is_file() and p.name not in skip_names for p in r.glob("*.md")))
                     for r in (child / "history").iterdir()
@@ -1514,7 +1517,6 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
             seen_dirs.add(rp)
             run_dirs.append(rp)
 
-    active_only = bool(getattr(args, "active_only", False))
     runs_summary: list[dict[str, Any]] = []
     target_hits: dict[str, dict[str, list[dict[str, Any]]]] = collections.defaultdict(
         lambda: collections.defaultdict(list)

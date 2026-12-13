@@ -28,10 +28,15 @@ from ms_manuscript import (
     CITE_DISPLAY_PATTERNS,
     DISPLAY_LABELS,
     _BOLD_DEF_TAIL,
+    _DOTTED_SUB_ATOM,
+    _DOTTED_SUB_ITEM,
+    _DOTTED_SUB_LIST,
     _EXT_XREF_PREFIX_RE,
     _EXT_XREF_SUFFIX_RE,
+    _LIST_ITEM_GUARD,
     _PANDOC_DIV_RE,
     _STANDALONE_BOLD_ANCHOR_RE,
+    _SUPP_NOTE_SUBSEC_RE,
     _SUPP_PFX,
     _classify_supp_bib,
     _collect_cited_anchors,
@@ -79,6 +84,39 @@ def _split_inline_refs(scanned: list[MdLine]) -> tuple[str, str, str]:
     )
 
 
+_MASK_TOKEN_RE = re.compile(r"\x00MSK(\d+)\x00")
+
+
+def _is_comment_mask(idx: int, saved: list[str], starts_in_comment: bool) -> bool:
+    if idx < 0 or idx >= len(saved):
+        return False
+    return (starts_in_comment and idx == 0) or saved[idx].startswith("<!--")
+
+
+def _strip_comment_masks(segment: str, saved: list[str], *, starts_in_comment: bool = False) -> str:
+    if "\x00MSK" not in segment:
+        return segment
+    return _MASK_TOKEN_RE.sub(
+        lambda m: "" if _is_comment_mask(int(m.group(1)), saved, starts_in_comment) else m.group(0),
+        segment,
+    )
+
+
+def _leading_ws_comment_end(line: str, saved: list[str], *, starts_in_comment: bool = False) -> int:
+    pos = 0
+    n = len(line)
+    while pos < n:
+        if line[pos] in " \t":
+            pos += 1
+            continue
+        m = _MASK_TOKEN_RE.match(line, pos)
+        if m and _is_comment_mask(int(m.group(1)), saved, starts_in_comment):
+            pos = m.end()
+            continue
+        break
+    return pos
+
+
 def _parse_ref_entries(refs_text: str) -> tuple[str, dict[int, tuple[str, str]], list[str], list[str], list[str]]:
     header_lines: list[str] = []
     entries: dict[int, tuple[str, list[str]]] = {}
@@ -101,16 +139,30 @@ def _parse_ref_entries(refs_text: str) -> tuple[str, dict[int, tuple[str, str]],
     errors.extend(check_unclosed_blocks(scanned_refs, r_unc_f, r_unc_m, "References"))
     seen_first_entry = False
     last_entry_idx = -1
+    scan_base_indent: int | None = None
+    scan_saw_blank = False
     for i, l in enumerate(all_lines):
         if i < len(scanned_refs) and (scanned_refs[i].in_comment or scanned_refs[i].in_frontmatter or scanned_refs[i].in_fence):
             continue
         clean_i = scanned_refs[i].clean_text if i < len(scanned_refs) else l
         if seen_first_entry and hr_re.match(clean_i):
             break
+        if not clean_i.strip():
+            scan_saw_blank = True
+            continue
+        indent_i = len(clean_i) - len(clean_i.lstrip(" \t"))
+        if seen_first_entry and not scan_saw_blank and scan_base_indent is not None and indent_i > scan_base_indent:
+            continue
         if ref_entry_re.match(clean_i):
+            if scan_base_indent is None:
+                scan_base_indent = indent_i
             seen_first_entry = True
+            scan_saw_blank = False
             last_entry_idx = i
+        else:
+            scan_saw_blank = False
 
+    base_indent: int | None = None
     for idx, ln in enumerate(all_lines):
         if idx < len(scanned_refs) and scanned_refs[idx].in_frontmatter:
             header_lines.append(ln)
@@ -142,8 +194,16 @@ def _parse_ref_entries(refs_text: str) -> tuple[str, dict[int, tuple[str, str]],
             in_trailing = True
             trailing_lines.append(ln)
             continue
-        m_raw = ref_entry_re.match(ln)
-        m_clean = ref_entry_re.match(clean_ln) if not is_full_cmt else None
+        indent_ln = len(ln) - len(ln.lstrip(" \t"))
+        is_indented_cont = (
+            cur_id is not None
+            and not saw_blank_after_entry
+            and base_indent is not None
+            and bool(ln.strip())
+            and indent_ln > base_indent
+        )
+        m_raw = None if is_indented_cont else ref_entry_re.match(ln)
+        m_clean = None if (is_indented_cont or is_full_cmt) else ref_entry_re.match(clean_ln)
         if has_cmt_here and (cur_id is not None or m_raw is not None or m_clean is not None):
             errors.append(
                 f"HTML comment found inside References entries (line {idx + 1} of References block); "
@@ -158,6 +218,8 @@ def _parse_ref_entries(refs_text: str) -> tuple[str, dict[int, tuple[str, str]],
             if num in entries:
                 errors.append(f"Duplicate reference number '{num}' in bibliography.")
                 continue
+            if base_indent is None:
+                base_indent = indent_ln
             style = "bracket" if m_raw.group(2) else ("bold_dot" if m_raw.group(3) else "dot")
             entries[num] = (style, [m_raw.group(5)])
             cur_id = num
@@ -196,7 +258,15 @@ def _rewrite_citations_in_prose(
     link_refs = defined_link_refs if defined_link_refs is not None else collect_link_ref_labels(scanned)
     out: list[str] = []
     for ln in scanned:
-        if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter or ln.in_comment or re.match(r"^\s*\[\d+\]:", ln.clean_text):
+        if (
+            ln.in_fence
+            or ln.in_math
+            or ln.in_refs
+            or ln.in_frontmatter
+            or ln.in_comment
+            or _PANDOC_DIV_RE.match(ln.clean_text.strip())
+            or re.match(r"^\s*\[\d+\]:", ln.clean_text)
+        ):
             out.append(ln.raw)
             continue
         ending = ln.raw[len(ln.text) :]
@@ -224,7 +294,8 @@ def _rewrite_citations_in_prose(
                 for m_bare in re.finditer(r"\[(\d+(?:\s*[–-]\s*\d+)?(?:\s*,\s*\d+(?:\s*[–-]\s*\d+)?)*)\]", ph_masked):
                     if any(s <= m_bare.start() and m_bare.end() <= e for s, e in remapped_spans):
                         continue
-                    if _is_non_citation_prefix(ph_masked[: m_bare.start()], m_bare.group(1)):
+                    ph_pfx = _strip_comment_masks(ph_masked[: m_bare.start()], ph_saved, starts_in_comment=ln.starts_in_comment)
+                    if _is_non_citation_prefix(ph_pfx, m_bare.group(1)):
                         continue
                     nums_b = _expand_citation_group(m_bare.group(1))
                     if nums_b and all(n in mapping for n in nums_b) and any(mapping[n] != n for n in nums_b):
@@ -244,7 +315,8 @@ def _rewrite_citations_in_prose(
         )
 
         def _repl(m: re.Match[str]) -> str:
-            if _is_non_citation_prefix(masked[: m.start()], m.group(1)):
+            pfx = _strip_comment_masks(masked[: m.start()], saved, starts_in_comment=ln.starts_in_comment)
+            if _is_non_citation_prefix(pfx, m.group(1)):
                 return m.group(0)
             old_nums = _expand_citation_group(m.group(1))
             if not old_nums or any(n not in mapping for n in old_nums):
@@ -264,17 +336,9 @@ _SUPP_NOTE_DEF_BOLD_RE = re.compile(
     rf"^\*\*(?:{_SUPP_PFX}\s+Note\s*[sS]?|Note\s*[sS]|(?P<stext>[sS]))(?P<num>\d+)(?(stext)\s+Text|){_BOLD_DEF_TAIL}",
     re.IGNORECASE,
 )
-_DOTTED_SUB_ATOM = r"\d+\.\d+(?:\.\d+)*"
-_DOTTED_SUB_ITEM = rf"{_DOTTED_SUB_ATOM}(?:\s*[–-]\s*{_DOTTED_SUB_ATOM})?"
-_DOTTED_SUB_LIST = (
-    rf"({_DOTTED_SUB_ITEM}(?:(?:\s*,\s*{_DOTTED_SUB_ITEM})*(?:\s*,\s*and\s+|\s+and\s+|\s*&\s*){_DOTTED_SUB_ITEM}"
-    rf"|(?:\s*,\s*{_DOTTED_SUB_ITEM})+)?)"
+_BARE_SECTION_SUBSEC_RE = re.compile(
+    rf"(?:(\bSections\s+|§§\s*){_DOTTED_SUB_LIST}|(\bSection\s+|§\s*)({_DOTTED_SUB_ITEM}{_LIST_ITEM_GUARD}))\b"
 )
-_SUPP_NOTE_SUBSEC_RE = re.compile(
-    rf"\b((?:{_SUPP_PFX}\s+Notes?\s+[sS]?|Notes?\s+[sS])){_DOTTED_SUB_LIST}\b",
-    re.IGNORECASE,
-)
-_BARE_SECTION_SUBSEC_RE = re.compile(rf"\b(Sections?\s+){_DOTTED_SUB_LIST}\b")
 _SUPP_TABLE_DEF_HEADING_RE = re.compile(
     rf"^(?P<hashes>#{{1,6}})\s+(?:{_SUPP_PFX}\s+Table\s*[sS]?|Table\s*[sS]|(?P<stab>[sS]))(?P<num>\d+)(?(stab)\s+Table\b|(?!\.\d)\b)",
     re.IGNORECASE,
@@ -402,7 +466,7 @@ def _find_heading_blocks(
                 break
         blk["end_idx"] = end_idx
         if collect_subsecs:
-            sub_re = re.compile(rf"^#{{{lvl + 1},6}}\s+({blk['num']}\.\d+(?:\.\d+)*)\b")
+            sub_re = re.compile(rf"^#{{{lvl + 1},6}}\s+(?:Section\s+|§\s*)?({blk['num']}\.\d+(?:\.\d+)*)\b", re.IGNORECASE)
             for j in range(blk["start_idx"] + 1, end_idx):
                 ln = scanned[j]
                 if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter or ln.in_comment:
@@ -458,8 +522,16 @@ def _plan_display_family_renumber(
 
     full = list(obs_order) + [n for n in def_ints if n not in obs_order]
     mapping = {old: new for new, old in enumerate(full, start=1)}
+    needs_reorder = False
     if all(k == v for k, v in mapping.items()):
-        return {"status": "already_sequential", "mapping": mapping, "errors": [], "safe_section_map": {}}
+        if not no_reorder:
+            for p in all_paths:
+                reord, did_reord = _reorder_family_blocks_in_text(buffers[p], family)
+                if did_reord:
+                    needs_reorder = True
+                    break
+        if not needs_reorder:
+            return {"status": "already_sequential", "mapping": mapping, "errors": [], "safe_section_map": {}, "needs_reorder": False}
 
     errors: list[str] = []
     all_cited_ints: set[int] = {int(x) for x in d_cited[family] if x.isdigit()}
@@ -538,7 +610,7 @@ def _plan_display_family_renumber(
                 if idx in owned or ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter or ln.in_comment:
                     continue
                 if ln.heading_level > 0:
-                    m_dh = re.match(r"^#+\s+(?:Section\s+)?(\d+)(?:\.\d+)*\b", ln.clean_text.strip(), re.IGNORECASE)
+                    m_dh = re.match(r"^#+\s+(?:Section\s+|§\s*)?(\d+)(?:\.\d+)*\b", ln.clean_text.strip(), re.IGNORECASE)
                     if m_dh:
                         non_note_numbered_roots.add(int(m_dh.group(1)))
 
@@ -550,21 +622,24 @@ def _plan_display_family_renumber(
                     continue
                 if _PANDOC_DIV_RE.match(ln.clean_text.strip()):
                     continue
-                masked, saved = mask_spans(ln.clean_text, mask_links=False, defined_link_refs=lrefs)
+                masked, saved = mask_spans(ln.clean_text, mask_links=False, mask_urls=False, defined_link_refs=lrefs)
                 masked = _mask_md_links_and_images_for_display(masked, saved, family)
                 for m_sec in _BARE_SECTION_SUBSEC_RE.finditer(masked):
                     st, en = m_sec.start(), m_sec.end()
                     if _EXT_XREF_PREFIX_RE.search(masked[:st]) or _EXT_XREF_SUFFIX_RE.search(masked[en:]):
                         continue
-                    for m_id in re.finditer(_DOTTED_SUB_ATOM, m_sec.group(2)):
-                        sec_id = m_id.group(0)
+                    sec_pfx = m_sec.group(1) if m_sec.group(1) is not None else m_sec.group(3)
+                    sec_spec = m_sec.group(2) if m_sec.group(2) is not None else m_sec.group(4)
+                    for m_id in re.finditer(_DOTTED_SUB_ATOM, sec_spec):
+                        sec_id = m_id.group(0).lstrip("sS")
                         root_n = int(sec_id.split(".", 1)[0])
                         if mapping.get(root_n, root_n) != root_n:
                             if sec_id in all_subsecs.get(root_n, set()) and root_n not in non_note_numbered_roots:
                                 safe_section_map[sec_id] = f"{mapping[root_n]}.{sec_id.split('.', 1)[1]}"
                             else:
+                                ref_lbl = sec_pfx.strip()
                                 errors.append(
-                                    f"{p.name} line {ln.lineno}: Ambiguous bare 'Section {sec_id}' while remapping "
+                                    f"{p.name} line {ln.lineno}: Ambiguous bare '{ref_lbl} {sec_id}' while remapping "
                                     f"{label} {root_n} -> {mapping[root_n]}; qualify as '{label} {sec_id}' or pass --no-supp-notes."
                                 )
     elif family == "supp_table":
@@ -609,6 +684,7 @@ def _plan_display_family_renumber(
         "obs_count": len(obs_order),
         "errors": errors,
         "safe_section_map": safe_section_map,
+        "needs_reorder": needs_reorder,
     }
 
 
@@ -646,8 +722,16 @@ def _reorder_contiguous_lines_by_key(text: str, key_re: re.Pattern[str]) -> str:
             items.append((int(mj.group("num")), j, raw_lines[j]))
             j += 1
         if len(items) >= 2:
+            # Safety check: if a deeper-indented continuation or sub-bullet follows the last line in this run,
+            # skip reordering so child content is never detached onto the wrong item.
+            has_trailing_child = (
+                j < n
+                and not scanned[j].in_comment
+                and bool(scanned[j].raw.strip())
+                and (len(scanned[j].raw) - len(scanned[j].raw.lstrip(" \t"))) > base_indent
+            )
             keys = [k for k, _, _ in items]
-            if len(set(keys)) == len(keys) and keys != sorted(keys):
+            if not has_trailing_child and len(set(keys)) == len(keys) and keys != sorted(keys):
                 changed = True
                 missing_eof_nl = (j == n) and (not raw_lines[j - 1].endswith(("\n", "\r\n")))
                 sorted_lines = [line if line.endswith(("\n", "\r\n")) else (line + "\n") for _, _, line in sorted(items, key=lambda t: t[0])]
@@ -756,8 +840,8 @@ def _reorder_bold_caption_blocks_in_text(text: str, bold_def_re: re.Pattern[str]
         nums = [b["num"] for b in run]
         if len(run) < 2 or len(set(nums)) != len(nums) or nums == sorted(nums):
             continue
-        # Safety check: if a non-heading/non-comment/non-table prose paragraph immediately follows the last block
-        # in this run, skip reordering so we never detach a multi-paragraph body onto the wrong item.
+        # Safety check: if a non-heading/non-comment attached block (prose, unattached table, image, or fence)
+        # immediately follows the last block in this run, skip reordering so we never detach content onto the wrong item.
         probe = run[-1]["end"]
         while probe < n and (not scanned[probe].in_comment) and (not scanned[probe].raw.strip()):
             probe += 1
@@ -766,9 +850,7 @@ def _reorder_bold_caption_blocks_in_text(text: str, bold_def_re: re.Pattern[str]
             ps = pl.clean_text.strip()
             if (
                 not pl.in_comment
-                and not pl.in_fence
                 and pl.heading_level == 0
-                and not ps.startswith(("|", "!["))
                 and not _PANDOC_DIV_RE.match(ps)
                 and not CAPTION_START_RE.match(ps)
                 and not _STANDALONE_BOLD_ANCHOR_RE.match(ps)
@@ -788,6 +870,20 @@ def _reorder_bold_caption_blocks_in_text(text: str, bold_def_re: re.Pattern[str]
         return text
     pieces.append("".join(raw_lines[cursor:]))
     return "".join(pieces)
+
+
+def _reorder_family_blocks_in_text(text: str, family: str) -> tuple[str, bool]:
+    result_text = text
+    if family == "supp_note":
+        result_text = _reorder_heading_blocks_in_text(result_text, _SUPP_NOTE_HEADING_RE)
+        result_text = _reorder_bold_caption_blocks_in_text(result_text, _SUPP_NOTE_DEF_BOLD_RE)
+        result_text = _reorder_contiguous_lines_by_key(result_text, _SUPP_NOTE_TOC_BULLET_RE)
+    elif family == "supp_table":
+        result_text = _reorder_contiguous_lines_by_key(result_text, _SUPP_TABLE_GFM_ROW_RE)
+        result_text = _reorder_contiguous_lines_by_key(result_text, _SUPP_TABLE_TOC_BULLET_RE)
+        result_text = _reorder_heading_blocks_in_text(result_text, _SUPP_TABLE_DEF_HEADING_RE)
+        result_text = _reorder_bold_caption_blocks_in_text(result_text, _SUPP_TABLE_DEF_BOLD_RE)
+    return result_text, (result_text != text)
 
 
 def _rewrite_display_family_in_text(
@@ -818,14 +914,14 @@ def _rewrite_display_family_in_text(
         if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter or ln.in_comment:
             out_lines.append(ln.raw)
             continue
-        if _PANDOC_DIV_RE.match(ln.clean_text.strip()) or re.match(r"^\s*\[[^\]]+\]:\s+\S", ln.clean_text):
+        if _PANDOC_DIV_RE.match(ln.clean_text.strip()) or re.match(r"^\s*\[(?!\^)[^\]]+\]:\s+\S", ln.clean_text):
             out_lines.append(ln.raw)
             continue
         ending = ln.raw[len(ln.text) :]
         masked, saved = mask_spans(
             ln.text,
             mask_links=False,
-            mask_urls=True,
+            mask_urls=False,
             mask_code=True,
             mask_math=True,
             mask_comments=True,
@@ -842,41 +938,55 @@ def _rewrite_display_family_in_text(
                 not (en <= es or st >= ee) for es, ee in excluded
             )
 
-        # 0. Explicit definition headers/captions (handles whitespace variations like `Note2` or `Supplementary  Note 2`)
+        def _is_ext_xref(st: int, en: int) -> bool:
+            pfx_c = _strip_comment_masks(masked[:st], saved, starts_in_comment=ln.starts_in_comment)
+            sfx_c = _strip_comment_masks(masked[en:], saved, starts_in_comment=ln.starts_in_comment)
+            return bool(_EXT_XREF_PREFIX_RE.search(pfx_c) or _EXT_XREF_SUFFIX_RE.search(sfx_c))
+
+        # 0. Explicit definition headers/captions (tolerates leading spaces/HTML comments and `Note2` spacing)
+        lead_off = _leading_ws_comment_end(masked, saved, starts_in_comment=ln.starts_in_comment)
+        trimmed = masked[lead_off:]
         if family == "supp_note":
-            m_def = (_SUPP_NOTE_HEADING_RE.match(masked) if ln.heading_level > 0 else None) or _SUPP_NOTE_DEF_BOLD_RE.match(masked)
+            m_def = (_SUPP_NOTE_HEADING_RE.match(trimmed) if ln.heading_level > 0 else None) or _SUPP_NOTE_DEF_BOLD_RE.match(trimmed)
         else:
-            m_def = (_SUPP_TABLE_DEF_HEADING_RE.match(masked) if ln.heading_level > 0 else None) or _SUPP_TABLE_DEF_BOLD_RE.match(masked)
+            m_def = (_SUPP_TABLE_DEF_HEADING_RE.match(trimmed) if ln.heading_level > 0 else None) or _SUPP_TABLE_DEF_BOLD_RE.match(trimmed)
         if m_def:
             old_d = int(m_def.group("num"))
             if old_d in mapping:
-                nst, nen = m_def.start("num"), m_def.end("num")
+                nst, nen = lead_off + m_def.start("num"), lead_off + m_def.end("num")
                 repls.append((nst, nen, str(mapping[old_d])))
 
-        # 1. Child subsection heading inside a Note block (e.g. `### 7.2 Sub-analysis`)
+        # 1. Child subsection heading inside a Note block (e.g. `### 7.2 Sub-analysis` or `### Section 7.2`)
         if family == "supp_note" and idx in note_owner_by_idx and ln.heading_level > note_owner_by_idx[idx][1]:
             owner_n, _ = note_owner_by_idx[idx]
-            m_ch = re.match(rf"^(#+\s+)({owner_n})(\.\d+(?:\.\d+)*\b)", masked)
-            if m_ch and owner_n in mapping and not _overlaps(m_ch.start(), m_ch.end()):
-                repls.append((m_ch.start(), m_ch.end(), f"{m_ch.group(1)}{mapping[owner_n]}{m_ch.group(3)}"))
+            m_ch = re.match(rf"^(#+\s+(?:Section\s+|§\s*)?)({owner_n})(\.\d+(?:\.\d+)*\b)", trimmed, re.IGNORECASE)
+            if m_ch and owner_n in mapping:
+                cst, cen = lead_off + m_ch.start(), lead_off + m_ch.end()
+                if not _overlaps(cst, cen):
+                    repls.append((cst, cen, f"{m_ch.group(1)}{mapping[owner_n]}{m_ch.group(3)}"))
 
-        # 2. Explicit `Supplementary Note(s) 7.2` / `2.1 and 2.2` / `2.1–2.3` subsection references
+        # 2. Explicit `Supplementary Note(s) 7.2` / `Notes S2.1 and S3.1` / `2.1–2.3` subsection references
         if family == "supp_note":
             for m_sub in _SUPP_NOTE_SUBSEC_RE.finditer(masked):
                 st, en = m_sub.start(), m_sub.end()
                 if _overlaps(st, en):
                     continue
-                if _EXT_XREF_PREFIX_RE.search(masked[:st]) or _EXT_XREF_SUFFIX_RE.search(masked[en:]):
+                if _is_ext_xref(st, en):
                     excluded.append((st, en))
                     continue
 
                 def _sub_atom_repl(ma: re.Match[str]) -> str:
-                    root_s, tail_s = ma.group(0).split(".", 1)
+                    raw_atom = ma.group(0)
+                    s_lead = raw_atom[0] if raw_atom and raw_atom[0] in "sS" else ""
+                    core = raw_atom[1:] if s_lead else raw_atom
+                    root_s, tail_s = core.split(".", 1)
                     rn = int(root_s)
-                    return f"{mapping[rn]}.{tail_s}" if rn in mapping else ma.group(0)
+                    return f"{s_lead}{mapping[rn]}.{tail_s}" if rn in mapping else raw_atom
 
-                new_list = re.sub(_DOTTED_SUB_ATOM, _sub_atom_repl, m_sub.group(2))
-                repls.append((st, en, f"{m_sub.group(1)}{new_list}"))
+                sub_pfx = m_sub.group(1) if m_sub.group(1) is not None else m_sub.group(3)
+                sub_spec = m_sub.group(2) if m_sub.group(2) is not None else m_sub.group(4)
+                new_list = re.sub(_DOTTED_SUB_ATOM, _sub_atom_repl, sub_spec)
+                repls.append((st, en, f"{sub_pfx}{new_list}"))
 
         # 3. Standard plural & singular Supplementary Note / Table patterns (single-pass non-overlapping)
         for pat in fam_patterns:
@@ -884,7 +994,7 @@ def _rewrite_display_family_in_text(
                 st, en = m.start(), m.end()
                 if _overlaps(st, en):
                     continue
-                if _EXT_XREF_PREFIX_RE.search(masked[:st]) or _EXT_XREF_SUFFIX_RE.search(masked[en:]):
+                if _is_ext_xref(st, en):
                     excluded.append((st, en))
                     continue
                 g_st, g_en = m.start(1), m.end(1)
@@ -898,18 +1008,27 @@ def _rewrite_display_family_in_text(
                         sfx = re.sub(r"^(\s+)(Table|Text)\b", r"\1\2s", sfx, flags=re.IGNORECASE)
                     repls.append((st, en, pfx + new_spec + sfx))
 
-        # 4. Safe unambiguous bare `Section(s) 7.2` / `2.1 and 2.2` references (supp_note prose only, never headings)
+        # 4. Safe unambiguous bare `Section(s) 7.2` / `§7.2` references (supp_note prose only, never headings)
         if family == "supp_note" and safe_section_map and ln.heading_level == 0:
             for m_sec in _BARE_SECTION_SUBSEC_RE.finditer(masked):
                 st, en = m_sec.start(), m_sec.end()
                 if _overlaps(st, en):
                     continue
-                if _EXT_XREF_PREFIX_RE.search(masked[:st]) or _EXT_XREF_SUFFIX_RE.search(masked[en:]):
+                if _is_ext_xref(st, en):
                     excluded.append((st, en))
                     continue
-                new_list = re.sub(_DOTTED_SUB_ATOM, lambda ma: safe_section_map.get(ma.group(0), ma.group(0)), m_sec.group(2))
-                if new_list != m_sec.group(2):
-                    repls.append((st, en, f"{m_sec.group(1)}{new_list}"))
+
+                def _sec_atom_repl(ma: re.Match[str]) -> str:
+                    raw_atom = ma.group(0)
+                    s_lead = raw_atom[0] if raw_atom and raw_atom[0] in "sS" else ""
+                    core = raw_atom[1:] if s_lead else raw_atom
+                    return f"{s_lead}{safe_section_map[core]}" if core in safe_section_map else raw_atom
+
+                sec_pfx = m_sec.group(1) if m_sec.group(1) is not None else m_sec.group(3)
+                sec_spec = m_sec.group(2) if m_sec.group(2) is not None else m_sec.group(4)
+                new_list = re.sub(_DOTTED_SUB_ATOM, _sec_atom_repl, sec_spec)
+                if new_list != sec_spec:
+                    repls.append((st, en, f"{sec_pfx}{new_list}"))
 
         if repls:
             repls.sort(key=lambda t: t[0])
@@ -928,18 +1047,7 @@ def _rewrite_display_family_in_text(
     before_reorder = "".join(out_lines)
     if not reorder_sections:
         return before_reorder, False
-
-    result_text = before_reorder
-    if family == "supp_note":
-        result_text = _reorder_heading_blocks_in_text(result_text, _SUPP_NOTE_HEADING_RE)
-        result_text = _reorder_bold_caption_blocks_in_text(result_text, _SUPP_NOTE_DEF_BOLD_RE)
-        result_text = _reorder_contiguous_lines_by_key(result_text, _SUPP_NOTE_TOC_BULLET_RE)
-    elif family == "supp_table":
-        result_text = _reorder_contiguous_lines_by_key(result_text, _SUPP_TABLE_GFM_ROW_RE)
-        result_text = _reorder_contiguous_lines_by_key(result_text, _SUPP_TABLE_TOC_BULLET_RE)
-        result_text = _reorder_heading_blocks_in_text(result_text, _SUPP_TABLE_DEF_HEADING_RE)
-        result_text = _reorder_bold_caption_blocks_in_text(result_text, _SUPP_TABLE_DEF_BOLD_RE)
-    return result_text, (result_text != before_reorder)
+    return _reorder_family_blocks_in_text(before_reorder, family)
 
 
 def _scan_external_artifact_refs(
@@ -1082,6 +1190,7 @@ def cmd_renumber(args: argparse.Namespace) -> int:
     # --- 1. Numbered citations ---
     cites_result: dict[str, Any] | None = None
     mapping: dict[int, int] = {}
+    changed_cites: dict[int, int] = {}
     updated_supps: list[str] = []
     skipped_indep_supps: list[str] = []
     skipped_optout_supps: list[str] = []
@@ -1159,27 +1268,31 @@ def cmd_renumber(args: argparse.Namespace) -> int:
                     line_offset=after_offset,
                 )
 
-                rebuilt_lines: list[str] = []
-                if refs_header.strip():
-                    rebuilt_lines.append(refs_header)
-                    rebuilt_lines.append("")
-                for new_idx, old_id in enumerate(new_order, start=1):
-                    style, body_txt = ref_entries[old_id]
-                    prefix = f"[{new_idx}] " if style == "bracket" else (f"**{new_idx}.** " if style == "bold_dot" else f"{new_idx}. ")
-                    rebuilt_lines.append(f"{prefix}{body_txt}")
-                if link_defs:
-                    rebuilt_lines.append("")
-                    rebuilt_lines.extend(link_defs)
-                if trailing_lines:
-                    rebuilt_lines.append("")
-                    rebuilt_lines.extend(trailing_lines)
-                new_refs_block = "\n".join(rebuilt_lines).rstrip() + "\n"
-
-                if refs_in_draft:
-                    buffers[draft_path] = new_before + new_refs_block + ("\n" + new_after if new_after.strip() else "")
+                changed_cites = {k: v for k, v in mapping.items() if k != v}
+                refs_reordered = list(ref_entries.keys()) != new_order
+                if changed_cites or refs_reordered:
+                    rebuilt_lines: list[str] = []
+                    if refs_header.strip():
+                        rebuilt_lines.append(refs_header)
+                        rebuilt_lines.append("")
+                    for new_idx, old_id in enumerate(new_order, start=1):
+                        style, body_txt = ref_entries[old_id]
+                        prefix = f"[{new_idx}] " if style == "bracket" else (f"**{new_idx}.** " if style == "bold_dot" else f"{new_idx}. ")
+                        rebuilt_lines.append(f"{prefix}{body_txt}")
+                    if link_defs:
+                        rebuilt_lines.append("")
+                        rebuilt_lines.extend(link_defs)
+                    if trailing_lines:
+                        rebuilt_lines.append("")
+                        rebuilt_lines.extend(trailing_lines)
+                    new_refs_block = "\n".join(rebuilt_lines).rstrip() + "\n"
+                    if refs_in_draft:
+                        buffers[draft_path] = new_before + new_refs_block + ("\n" + new_after if new_after.strip() else "")
+                    else:
+                        buffers[draft_path] = new_before + inline_refs + new_after
+                        buffers[refs_path] = new_refs_block
                 else:
                     buffers[draft_path] = new_before + inline_refs + new_after
-                    buffers[refs_path] = new_refs_block
 
                 no_supp_cites = bool(getattr(args, "no_supp_citations", False))
                 for sp in supp_paths:
@@ -1218,13 +1331,27 @@ def cmd_renumber(args: argparse.Namespace) -> int:
                     if unmapped:
                         print(f"ERROR: Shared-bib supplement {sp.name} cites unmapped reference IDs: {unmapped}. Aborting.", file=sys.stderr)
                         return 1
-                    buffers[sp] = _rewrite_citations_in_prose(
+                    new_sp_buf = _rewrite_citations_in_prose(
                         buffers[sp], mapping, defined_link_refs=collect_link_ref_labels(sscan), filename=sp.name, placeholder_warnings=placeholder_warnings
                     )
-                    updated_supps.append(sp.name)
+                    if new_sp_buf != buffers[sp]:
+                        buffers[sp] = new_sp_buf
+                        updated_supps.append(sp.name)
 
+                cites_any_text_change = (
+                    buffers[draft_path] != original_buffers[draft_path]
+                    or (not refs_in_draft and buffers[refs_path] != original_buffers[refs_path])
+                    or bool(updated_supps)
+                )
+                cites_status = (
+                    "remap"
+                    if (changed_cites or refs_reordered)
+                    else ("normalized" if cites_any_text_change else "already_sequential")
+                )
                 cites_result = {
+                    "status": cites_status,
                     "mapping": {str(k): v for k, v in mapping.items()},
+                    "changed": {str(k): v for k, v in changed_cites.items()},
                     "updated_supplements": updated_supps,
                     "skipped_independent_bib_supplements": skipped_indep_supps,
                     "skipped_optout_supplements": skipped_optout_supps,
@@ -1249,7 +1376,7 @@ def cmd_renumber(args: argparse.Namespace) -> int:
         fam_changed = {k: v for k, v in fam_mapping.items() if k != v}
         updated_files: list[str] = []
         any_reordered = False
-        if plan["status"] == "remap" and fam_changed:
+        if plan["status"] == "remap" and (fam_changed or plan.get("needs_reorder")):
             for p in [draft_path] + supp_paths:
                 before_txt = buffers[p]
                 after_txt, did_reorder = _rewrite_display_family_in_text(
@@ -1322,7 +1449,14 @@ def cmd_renumber(args: argparse.Namespace) -> int:
     mode_tag = "(DRY RUN) " if args.dry_run else ""
     lines = [f"Renumber {mode_tag}complete on {draft_path.name}."]
     if cites_result is not None:
-        lines.append(f"  Citations remapped: {len(mapping)} entries.")
+        if cites_result["status"] == "already_sequential":
+            lines.append(f"  Citations: already_sequential ({len(mapping)} entries, 0 changes).")
+        elif cites_result["status"] == "normalized":
+            lines.append(f"  Citations: normalized ({len(mapping)} entries, 0 ID changes).")
+        elif changed_cites:
+            lines.append(f"  Citations remapped: {len(changed_cites)}/{len(mapping)} entries changed.")
+        else:
+            lines.append(f"  Citations: reordered bibliography ({len(mapping)} entries, 0 ID changes).")
         if updated_supps:
             lines.append(f"  Updated shared-bib supplements: {updated_supps}")
         if skipped_indep_supps:
@@ -1335,12 +1469,16 @@ def cmd_renumber(args: argparse.Namespace) -> int:
         if changed_notes:
             pairs = ", ".join(f"{k}->{v}" for k, v in sorted(changed_notes.items()))
             lines.append(f"  Supplementary Notes remapped ({pairs}); files={notes_result['updated_files']}.")
+        elif notes_result.get("reordered_sections"):
+            lines.append(f"  Supplementary Notes: reordered sections (0 ID changes); files={notes_result['updated_files']}.")
         else:
             lines.append(f"  Supplementary Notes: {notes_result['status']} (0 changes).")
     if tables_result is not None:
         if changed_tables:
             pairs = ", ".join(f"{k}->{v}" for k, v in sorted(changed_tables.items()))
             lines.append(f"  Supplementary Tables remapped ({pairs}); files={tables_result['updated_files']}.")
+        elif tables_result.get("reordered_sections"):
+            lines.append(f"  Supplementary Tables: reordered sections (0 ID changes); files={tables_result['updated_files']}.")
         else:
             lines.append(f"  Supplementary Tables: {tables_result['status']} (0 changes).")
     for ew in external_sync_warnings:

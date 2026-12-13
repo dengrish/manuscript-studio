@@ -25,7 +25,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) §5 before
 2. **Anti-Bloat & Anti-Overfitting Filter:** Reject any proposed change that:
    - only helps a single quirk of the current paper instead of generalizing to `>=3` unrelated manuscripts;
    - bloats concise skills without a concrete observed failure (prefer tightening or replacing an unclear line over appending new sections; never re-introduce always-on `rules/`);
-   - adds fragile regex heuristics to `shared/scripts/ms_manuscript.py` where downgrading a check to an advisory warning or clarifying a `SKILL.md` instruction is safer.
+   - chases speculative regex edge cases or piles fragile regex heuristics into `shared/scripts/ms_manuscript.py` / `shared/scripts/ms_renumber.py` where a structural parser fix, downgrading a check to an advisory warning, or clarifying a `SKILL.md` instruction is simpler and safer.
 3. **Human Approval Before Any Plugin Edit:** Present the filtered change plan first and wait for explicit approval before editing any file in `<plugin_dir>`.
 4. **Mandatory Unit-Test & Fresh Diff Gate:** Never leave `<plugin_dir>` with failing tests or broken skill links. If `unittest` fails and cannot be cleanly fixed, revert **only the specific files modified by `/ms-evolve`** immediately (never run `git reset --hard` on a dirty plugin tree). Never push to git remotes without explicit user confirmation.
 

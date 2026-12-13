@@ -3,12 +3,12 @@ name: ms-open
 description: >-
   Read-only unconstrained, first-principles open-ended manuscript review for
   Markdown scientific papers. Steps back from rigid checklists like a sharp
-  senior colleague reading the draft over coffee to surface the 3–7 highest-
+  senior colleague reading the draft over coffee to surface up to 7 highest-
   leverage ideas that transform the paper's impact—hidden headlines, unstated
   assumptions, elephants in the room, conceptual reframings, or non-obvious
-  connections. Writes 11_open_review.md in the active run folder under
-  manuscript_reports/ after lightweight grounding self-review. Never edits
-  manuscript or code files.
+  connections (emitting 0 cards when already converged). Writes 11_open_review.md
+  in the active run folder under manuscript_reports/ after lightweight grounding
+  self-review. Never edits manuscript or code files.
 ---
 
 # `/ms-open` — Unconstrained First-Principles Open-Ended Review
@@ -17,13 +17,13 @@ Read the manuscript with **fresh, unprimed eyes**—like a sharp senior colleagu
 
 *(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
 
-Read [report_contract.md](../../shared/references/report_contract.md) before starting.
+Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2, §5) before starting.
 
 ## Guardrails
 
 1. **Read-Only on Manuscript & Codebase:** Write ONLY `<run_dir>/11_open_review.md` (plus optional `<run_dir>/skill_feedback/ms-open.md` per `report_contract.md` §5, where `<run_dir>` is passed by `/ms-studio`/`/ms-review` or initialized standalone via `report_tools.py init-run`). Never edit manuscript files, Supplements, or code.
 2. **Anti-Checklist / Anti-Filler Discipline:** Do **NOT** repeat routine copyediting, formatting, typo/spelling checks, or generic boilerplate (*"tighten the Abstract, clarify figure labels, discuss limitations"*) unless tied directly to a major leap in scientific impact.
-3. **Selectivity Over Volume (3–7 Ideas Max):** Emit at most **3–7** genuinely high-leverage recommendations. If the paper only has 3 big opportunities, stop at 3—never pad to fill a quota.
+3. **Selectivity & Convergence (0–7 Ideas Max):** Emit **0–7** genuinely high-leverage recommendations. If the paper's framing, ambition, and synthesis are already strong and converged (e.g., on a repeat review pass), emit **`0` cards** (`report_contract.md` §2C)—never invent artificial reframings to fill a quota. Respect any root `manuscript_reports/DEFERRED_BACKLOG.md` `INTENTIONALLY_DEFERRED_R1` or `SETTLED_DECISIONS` items unless new evidence invalidates them.
 4. **Epistemic Independence (Wave 1 Blind):** When invoked inside `/ms-review` Wave 1, do **NOT** read sibling specialist reports in `<run_dir>`. Preserve an uncontaminated first-principles read.
 
 ---
@@ -43,8 +43,8 @@ Use these open lenses purely as starting sparks—follow whatever genuinely matt
 - **What unexpected synthesis, cross-field connection, or crisp unifying mental model would make a reader outside the narrow subfield remember this paper a year from now?**
 
 ### Step 3 — Emit Concise Open-Ended Report & Cards (`[OPEN-01]` … `[OPEN-07]`)
-1. Write a candid **First-Principles Executive Impression** (1–2 short paragraphs: what makes this work genuinely compelling right now, what holds it back from maximum impact, and the single biggest lever available).
-2. Emit **3–7** structured Recommendation Cards (`[OPEN-01]`, `[OPEN-02]`, ...) per [report_contract.md](../../shared/references/report_contract.md) using flexible categories:
+1. Write a candid **First-Principles Executive Impression** (1–2 short paragraphs: what makes this work genuinely compelling right now, what holds it back from maximum impact—if anything—and the single biggest lever available or why the framing is ready).
+2. Emit **0–7** structured Recommendation Cards (`[OPEN-01]`, `[OPEN-02]`, ...) per [report_contract.md](../../shared/references/report_contract.md) using flexible categories:
    - `big_picture_reframe` — Major story-level or positioning shift that unlocks much higher impact.
    - `hidden_gem` — Under-emphasized finding, signal, or insight already in the work that deserves center stage.
    - `elephant_in_room` — Fundamental conceptual/biological question or unstated assumption left unaddressed.

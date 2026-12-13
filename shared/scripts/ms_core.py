@@ -123,7 +123,7 @@ CAPTION_SEP = (
     r"|\s*(?:\||\.|:|—|[–-]\s+(?![sS]?\d+[a-zA-Z]?(?:\s*(?:[–-]|,(?!\d{3}(?!\d))|\band\b|&)\s*[sS]?\d+[a-zA-Z]?)*\*\*)))"
 )
 CAPTION_START_RE = re.compile(
-    rf"^\*\*(?:(?:(?:Extended Data|(?-i:ED))\s+|(?:Supplementary|Supplemental|Supporting)\s+)?(?:Fig(?:ure)?\.?|Table)\s*S?\d+|S\d+\s+(?:Fig|Table|Text)){CAPTION_SEP}",
+    rf"^\*\*(?:(?:(?:Extended Data|(?-i:ED))\s+|(?:Supplementary|Supplemental|Supporting)\s+)?(?:Fig(?:ure)?\.?|Table)\s*S?\d+|(?:(?:Supplementary|Supplemental|Supporting)\s+Note\s*S?|Note\s*S)\d+|S\d+\s+(?:Fig|Table|Text)){CAPTION_SEP}",
     re.IGNORECASE,
 )
 _PANEL_SEQ = r"[a-zA-Z](?:\s*(?:,\s*(?:and\b|&)|[–-]|,|&|\band\b)\s*[a-zA-Z])*"
@@ -434,6 +434,58 @@ def collect_link_ref_labels(scanned: list[MdLine]) -> set[str]:
 _PURE_NUM_CITE_RE = re.compile(r"^\d+(?:\s*[–-]\s*\d+)?(?:\s*,\s*\d+(?:\s*[–-]\s*\d+)?)*$")
 
 
+_BARE_URL_RE = re.compile(r"https?://[^\s<>\"'\x00]+")
+
+
+def mask_bare_urls(line: str, saved: list[str]) -> str:
+    """Mask bare HTTP(S) URLs cleanly without swallowing closing ')' of Markdown links, '[N]' citations, or '[TODO]' markers."""
+    if "http://" not in line and "https://" not in line:
+        return line
+    chunks: list[str] = []
+    cur = 0
+    pos = 0
+    while True:
+        m = _BARE_URL_RE.search(line, pos)
+        if m is None:
+            break
+        st = m.start()
+        raw = m.group(0)
+        scheme_end = raw.find("://") + 3
+        paren_depth = 0
+        end_rel = len(raw)
+        for i, ch in enumerate(raw):
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")":
+                if paren_depth == 0:
+                    end_rel = i
+                    break
+                paren_depth -= 1
+            elif ch == "[":
+                if i > scheme_end:
+                    end_rel = i
+                    break
+            elif ch in {"]", ">"}:
+                if i > scheme_end:
+                    end_rel = i
+                    break
+        while end_rel > scheme_end and raw[end_rel - 1] in ".,;:!?":
+            end_rel -= 1
+        if end_rel <= scheme_end:
+            pos = m.end()
+            continue
+        url_txt = raw[:end_rel]
+        chunks.append(line[cur:st])
+        saved.append(url_txt)
+        chunks.append(f"\x00MSK{len(saved) - 1}\x00")
+        cur = st + end_rel
+        pos = cur
+    if cur == 0:
+        return line
+    chunks.append(line[cur:])
+    return "".join(chunks)
+
+
 def mask_spans(
     line: str,
     *,
@@ -491,7 +543,7 @@ def mask_spans(
         # and NOT biochemistry/editorial bracket notation like [ATP][2] unless [2]: is actually defined.
         res = re.sub(r"\[(?![\d,\s–-]+\])([^\]]+)\]\[([^\]]+)\]", _save_ref_link, res)
     if mask_urls:
-        res = re.sub(r"https?://\S+", _save, res)
+        res = mask_bare_urls(res, saved)
     return res, saved
 
 

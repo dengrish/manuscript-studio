@@ -6185,6 +6185,354 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
             self.assertTrue(json.loads(cp_ht.stdout)["supp_tables"]["reordered_sections"])
             self.assertLess(ns_ht.index("### Supplementary Table 1 | Second\n\nCaption two."), ns_ht.index("### Supplementary Table 2 | First\n\nCaption one."))
 
+    def test_v0112_numbers_ledger_cap_and_identity_citation_reporting(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 1. Non-template manuscript + large numbers.json does NOT bloat unused_keys
+            big_nums = root / "numbers.json"
+            big_nums.write_text(json.dumps({f"metric_{i:03d}": i for i in range(80)}), encoding="utf-8")
+            d_plain = root / "plain.md"
+            d_plain.write_text("# Study\n\n## Results\nValue is 42 [1].\n\n## References\n\n1. Ref A.\n", encoding="utf-8")
+            cp_plain = run_cli("preflight", "--draft", str(d_plain), "--numbers", str(big_nums), "--json")
+            self.assertEqual(cp_plain.returncode, 0, cp_plain.stdout + cp_plain.stderr)
+            nb_plain = json.loads(cp_plain.stdout)["PLACEHOLDER_STATUS"]["numbers_binding"]
+            self.assertFalse(nb_plain["template_mode"])
+            self.assertEqual(nb_plain["total_scalar_keys"], 80)
+            self.assertEqual(nb_plain["unused_keys"], [])
+            self.assertEqual(nb_plain["unused_count"], 0)
+            self.assertFalse(nb_plain["unused_keys_truncated"])
+            cp_plain_txt = run_cli("preflight", "--draft", str(d_plain), "--numbers", str(big_nums))
+            self.assertIn("Numbers ledger (numbers.json): 80 scalar key(s)", cp_plain_txt.stdout)
+
+            # 2. Template manuscript + >50 unused keys caps unused_keys preview at 50 while reporting exact unused_count
+            d_tpl = root / "tpl.md"
+            d_tpl.write_text("# Study\n\n## Results\nValue is {{metric_000}} [1].\n\n## References\n\n1. Ref A.\n", encoding="utf-8")
+            cp_tpl = run_cli("preflight", "--draft", str(d_tpl), "--numbers", str(big_nums), "--json")
+            self.assertEqual(cp_tpl.returncode, 0, cp_tpl.stdout + cp_tpl.stderr)
+            nb_tpl = json.loads(cp_tpl.stdout)["PLACEHOLDER_STATUS"]["numbers_binding"]
+            self.assertTrue(nb_tpl["template_mode"])
+            self.assertEqual(len(nb_tpl["unused_keys"]), 50)
+            self.assertEqual(nb_tpl["unused_count"], 79)
+            self.assertTrue(nb_tpl["unused_keys_truncated"])
+
+            # 3. Identity-citation renumber reports already_sequential, 0 updated_supplements, and preserves Ref blank lines
+            d_seq = root / "seq_d.md"
+            s_seq = root / "seq_s.md"
+            seq_draft_txt = "# Study\n\n## Results\nFirst [1] then second [2].\n\n## References\n\n1. Ref A.\n\n2. Ref B.\n"
+            seq_supp_txt = "# SI\n\nSee main [1].\n"
+            d_seq.write_text(seq_draft_txt, encoding="utf-8")
+            s_seq.write_text(seq_supp_txt, encoding="utf-8")
+            cp_seq = run_cli("renumber", "--draft", str(d_seq), "--supp", str(s_seq), "--json")
+            self.assertEqual(cp_seq.returncode, 0, cp_seq.stdout + cp_seq.stderr)
+            c_seq = json.loads(cp_seq.stdout)["citations"]
+            self.assertEqual(c_seq["status"], "already_sequential")
+            self.assertEqual(c_seq["changed"], {})
+            self.assertEqual(c_seq["updated_supplements"], [])
+            self.assertEqual(d_seq.read_text(encoding="utf-8"), seq_draft_txt)
+            self.assertEqual(s_seq.read_text(encoding="utf-8"), seq_supp_txt)
+            cp_seq_txt = run_cli("renumber", "--draft", str(d_seq), "--supp", str(s_seq), "--dry-run")
+            self.assertIn("Citations: already_sequential (2 entries, 0 changes).", cp_seq_txt.stdout)
+
+            # 4. Identity IDs with out-of-order bibliography entries still reorders the bibliography
+            d_ord = root / "ord_d.md"
+            d_ord.write_text("# Study\n\n## Results\nFirst [1] then second [2].\n\n## References\n\n2. Ref B.\n1. Ref A.\n", encoding="utf-8")
+            cp_ord = run_cli("renumber", "--draft", str(d_ord), "--citations", "--json")
+            self.assertEqual(cp_ord.returncode, 0, cp_ord.stdout + cp_ord.stderr)
+            self.assertEqual(json.loads(cp_ord.stdout)["citations"]["status"], "remap")
+            ord_after = d_ord.read_text(encoding="utf-8")
+            self.assertLess(ord_after.index("1. Ref A."), ord_after.index("2. Ref B."))
+
+    def test_v0112_url_masking_binary_audit_diff_display_lists_and_footnotes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 1. URL masking: external link + prose display refs, bare URL + [N], bare URL + [TODO], Wikipedia URL
+            d_url = root / "url_d.md"
+            s_url = root / "url_s.md"
+            d_url.write_text(
+                "# Study\n\n## Results\n"
+                "First Supplementary Table 2, then [Zenodo](https://zenodo.org/record/123) and (Fig. 1 and Supplementary Table 1).\n"
+                "External [Supplementary Table 2](https://other.org/t2) stays untouched.\n"
+                "Available at (https://example.org/data)[2] and https://a.org[1],https://b.org and https://en.wikipedia.org/wiki/Gene_(biology) [1].\n"
+                "Footnote ref[^1].\n\n"
+                "[^1]: Breakdown in Supplementary Table 2.\n\n"
+                "**Fig. 1 | Main.** Legend.\n\n"
+                "## References\n\n"
+                "1. Ref A.\n"
+                "2. Ref B.\n",
+                encoding="utf-8",
+            )
+            s_url.write_text(
+                "# SI\n\n"
+                "### Supplementary Table 1 | First\n\n| A |\n|---|\n| 1 |\n\n"
+                "### Supplementary Table 2 | Second\n\n| A |\n|---|\n| 2 |\n",
+                encoding="utf-8",
+            )
+            cp_u = run_cli("renumber", "--draft", str(d_url), "--supp", str(s_url), "--json")
+            self.assertEqual(cp_u.returncode, 0, cp_u.stdout + cp_u.stderr)
+            du_after = d_url.read_text(encoding="utf-8")
+            self.assertIn("First Supplementary Table 1, then [Zenodo](https://zenodo.org/record/123) and (Fig. 1 and Supplementary Table 2).", du_after)
+            self.assertIn("External [Supplementary Table 2](https://other.org/t2) stays untouched.", du_after)
+            self.assertIn("(https://example.org/data)[1] and https://a.org[2],https://b.org and https://en.wikipedia.org/wiki/Gene_(biology) [2].", du_after)
+            self.assertIn("[^1]: Breakdown in Supplementary Table 1.", du_after)
+
+            d_leak = root / "leak_d.md"
+            d_leak.write_text("# Study\n\n## Results\nAvailable at (https://example.com)[TODO: add DOI].\n", encoding="utf-8")
+            cp_lk = run_cli("preflight", "--draft", str(d_leak), "--json")
+            self.assertEqual(cp_lk.returncode, 1)
+            self.assertTrue(any("TODO" in b for b in json.loads(cp_lk.stdout)["HARD_INVARIANTS"]["blockers"]))
+
+            # 2. Binary companions (.png) and versioned companions (cover_letter_*.md, reporting_summary_*.md) in audit-diff
+            d_bin = root / "draft_v2.md"
+            cl_bin = root / "cover_letter_v2.md"
+            rs_bin = root / "reporting_summary_v2.md"
+            png_bin = root / "fig1.png"
+            d_bin.write_text("# Clean Study\n\n## Results\nEffect was 0.85 [1].\n\n## References\n\n1. Ref A.\n", encoding="utf-8")
+            cl_bin.write_text("# Cover Letter\n\nEffect 999.\n", encoding="utf-8")
+            rs_bin.write_text("# Reporting Summary\n\nChecklist 777.\n", encoding="utf-8")
+            png_bin.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff\xfe")
+            bk_bin = root / "bk_bin"
+            self.assertEqual(run_cli("snapshot", "--files", str(cl_bin), str(rs_bin), str(png_bin), str(d_bin), "--out", str(bk_bin)).returncode, 0)
+            cp_bin = run_cli("audit-diff", "--before", str(bk_bin), "--strict-no-numeric-change", "--json")
+            self.assertEqual(cp_bin.returncode, 0, cp_bin.stdout + cp_bin.stderr)
+            self.assertEqual(Path(json.loads(cp_bin.stdout)["preflight"]["draft"]).name, "draft_v2.md")
+
+            # 3. Range + comma list, PLOS two-pass idempotency, dotted S-subsections, §N.M, wrapped ref year, inline HTML comment guards
+            d_lst = root / "lst_d.md"
+            s_lst = root / "lst_s.md"
+            d_lst.write_text(
+                "# Study\n\n## Results\n"
+                "First Supplementary Table 4, then (Supplementary Tables 1–2 and 4) and Supplementary Table 3.\n"
+                "PLOS order: S1–S4 Tables and S5 Table.\n"
+                "Dotted: Supplementary Notes 2.1 and 3.1, Notes S2.1 and S3.1, see §2.1, then Supplementary Note 1.\n"
+                "Prose decimals after dotted Note: In Supplementary Note 2.1, 0.05 was used and in Supplementary Note 1.2, 2.5 mg/kg was given.\n"
+                "Commented guards: Median 88 <!-- chk --> [82, 94], 95% CI <!-- note --> [2, 3], Gayoso et al.'s <!-- ok --> Supplementary Note 2.\n"
+                "Citations: [2] then [1].\n\n"
+                "## References\n\n"
+                "1. Smith, J. et al. Title.\n"
+                "   2024. Nature 625, 100–110.\n"
+                "2. Jones, A. et al. Second. 2023. Science.\n",
+                encoding="utf-8",
+            )
+            s_lst.write_text(
+                "# SI\n\n"
+                "## Supplementary Note 1 | First\nBody 1.\n\n"
+                "## Supplementary Note 2 | Second\n<!-- cmt -->### Section 2.1 Sub\nBody 2.\n\n"
+                "## Supplementary Note 3 | Third\n### 3.1 Sub\nBody 3.\n\n"
+                "### Supplementary Table 1 | T1\n\n| A |\n|---|\n| 1 |\n\n"
+                "### Supplementary Table 2 | T2\n\n| A |\n|---|\n| 2 |\n\n"
+                "### Supplementary Table 3 | T3\n\n| A |\n|---|\n| 3 |\n\n"
+                "### Supplementary Table 4 | T4\n\n| A |\n|---|\n| 4 |\n\n"
+                "### Supplementary Table 5 | T5\n\n| A |\n|---|\n| 5 |\n",
+                encoding="utf-8",
+            )
+            cp_lst = run_cli("renumber", "--draft", str(d_lst), "--supp", str(s_lst), "--json")
+            self.assertEqual(cp_lst.returncode, 0, cp_lst.stdout + cp_lst.stderr)
+            dl_after = d_lst.read_text(encoding="utf-8")
+            sl_after = s_lst.read_text(encoding="utf-8")
+            # Range + conjunction list fully remapped ({4:1, 1:2, 2:3, 3:4, 5:5})
+            self.assertIn("First Supplementary Table 1, then (Supplementary Tables 1–3) and Supplementary Table 4.", dl_after)
+            # Dotted subsections + S-prefix + §2.1 remapped ({2:1, 3:2, 1:3}) while prose decimals after comma stay intact
+            self.assertIn("Supplementary Notes 1.1 and 2.1, Notes S1.1 and S2.1, see §1.1, then Supplementary Note 3.", dl_after)
+            self.assertIn("In Supplementary Note 1.1, 0.05 was used and in Supplementary Note 3.2, 2.5 mg/kg was given.", dl_after)
+            # Inline HTML comment guards protected CI and external cross-ref, and remapped heading
+            self.assertIn("Median 88 <!-- chk --> [82, 94], 95% CI <!-- note --> [2, 3], Gayoso et al.'s <!-- ok --> Supplementary Note 2.", dl_after)
+            self.assertIn("<!-- cmt -->### Section 1.1 Sub", sl_after)
+            # Wrapped 2024. stayed attached to Smith (now Ref 2)
+            self.assertIn("2. Smith, J. et al. Title.\n   2024. Nature 625, 100–110.", dl_after)
+            # Second PLOS pass idempotency on split range (`S1–S3 and S5 Tables`) and comma-only PLOS lists (`S1, S2 Tables`, `S1–S2, S4 Tables`)
+            d_plos = root / "plos_d.md"
+            s_plos = root / "plos_s.md"
+            d_plos.write_text("# P\n\n## Results\nFirst S2 Table, then S1, S2 Tables, S1–S2, S4 Tables, S1–S3 and S5 Tables, and S3 Table.\n", encoding="utf-8")
+            s_plos.write_text("# SI\n\n" + "\n\n".join(f"### S{i} Table | T{i}\n\n| A |\n|---|\n| {i} |" for i in range(1, 6)) + "\n", encoding="utf-8")
+            cp_p1 = run_cli("renumber", "--draft", str(d_plos), "--supp", str(s_plos), "--supp-tables", "--json")
+            self.assertEqual(cp_p1.returncode, 0, cp_p1.stdout + cp_p1.stderr)
+            dp_after = d_plos.read_text(encoding="utf-8")
+            # Mapping: 2->1, 1->2, 4->3, 3->4, 5->5 -> S1, S2 becomes S1, S2 (or S1 and S2); S1–S2, S4 becomes S1–S3; S1–S3 and S5 becomes S1, S2, S4, S5 -> S1, S2, S4, and S5
+            self.assertNotIn("S1, S1 Tables", dp_after)
+            self.assertIn("First S1 Table,", dp_after)
+            cp_p2 = run_cli("renumber", "--draft", str(d_plos), "--supp", str(s_plos), "--supp-tables", "--json")
+            self.assertEqual(cp_p2.returncode, 0)
+            self.assertEqual(json.loads(cp_p2.stdout)["supp_tables"]["status"], "already_sequential")
+
+    def test_v0112_reordering_safety_numeric_gfm_bibtex_telemetry_and_convergence_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 1. Identity-mapped out-of-order Supplementary Notes still physically reorder, while child sub-bullets/unattached tables do NOT detach
+            d_id = root / "id_d.md"
+            s_id = root / "id_s.md"
+            d_id.write_text("# Study\n\n## Results\nSee Supplementary Note 1 then Supplementary Note 2.\n", encoding="utf-8")
+            s_id.write_text(
+                "# SI\n\n"
+                "- **Supplementary Note 2 |** Second\n"
+                "- **Supplementary Note 1 |** First\n"
+                "  - 1.1 Child sub-bullet stays attached\n\n"
+                "## Supplementary Note 2 | Second\nBody 2.\n\n"
+                "## Supplementary Note 1 | First\nBody 1.\n",
+                encoding="utf-8",
+            )
+            cp_id = run_cli("renumber", "--draft", str(d_id), "--supp", str(s_id), "--supp-notes", "--json")
+            self.assertEqual(cp_id.returncode, 0, cp_id.stdout + cp_id.stderr)
+            self.assertTrue(json.loads(cp_id.stdout)["supp_notes"]["reordered_sections"])
+            sid_after = s_id.read_text(encoding="utf-8")
+            self.assertLess(sid_after.index("## Supplementary Note 1 | First"), sid_after.index("## Supplementary Note 2 | Second"))
+            # TOC bullet run with trailing child sub-bullet was NOT reordered (no detachment)
+            self.assertIn("- **Supplementary Note 1 |** First\n  - 1.1 Child sub-bullet stays attached", sid_after)
+
+            # Bold caption run followed by an unattached GFM table (>1 blank line) skips reordering safely
+            d_bc = root / "bc_d.md"
+            s_bc = root / "bc_s.md"
+            d_bc.write_text("# S\n\n## Results\nSee Supplementary Table 2 then Supplementary Table 1.\n", encoding="utf-8")
+            s_bc.write_text(
+                "# SI\n\n"
+                "**Supplementary Table 1 | First.**\n\n"
+                "**Supplementary Table 2 | Second.**\n\n\n"
+                "| Col |\n|---|\n| 2 |\n",
+                encoding="utf-8",
+            )
+            cp_bc = run_cli("renumber", "--draft", str(d_bc), "--supp", str(s_bc), "--supp-tables", "--json")
+            self.assertEqual(cp_bc.returncode, 0, cp_bc.stdout + cp_bc.stderr)
+            self.assertFalse(json.loads(cp_bc.stdout)["supp_tables"]["reordered_sections"])
+
+            # 2. APA leading decimals, 10%-20% dash normalization, GFM table followed by comment/placeholder, BibTeX {{...}} in References, Pandoc div, Chromosome/Patient citations, venue telemetry
+            d_num = root / "num_d.md"
+            nums_f = root / "numbers.json"
+            nums_f.write_text(json.dumps({"n": 100}), encoding="utf-8")
+            d_num.write_text(
+                "# Short Concise Title\n\n"
+                "## Abstract\nSummary sentence here.\n\n"
+                "## Results\n\n"
+                "### First declarative claim heading\n"
+                "Effect was r = .84 (p < .001, range 10%-20%) on Chromosome 2 [1–3] and Patient 2 [1, 3].\n"
+                "In Supplementary Note 1.1, 3.5% of cells changed and 0.05 was used.\n"
+                "::: {.callout title=\"See [2]\"}\n"
+                "Callout text.\n"
+                ":::\n\n"
+                "| A | B | C |\n"
+                "| --- | --- | --- |\n"
+                "| 1 | 2 | 3 |\n"
+                "<!-- end table -->\n"
+                "<!-- FIGURE-PLACEHOLDER: Fig. 1 | status: pending-render -->\n"
+                "**Fig. 1 | Main result.**\n"
+                "- **Panel a:** Plot.\n"
+                "- **Draft legend:** **a**, Summary of Fig. 1a.\n"
+                "<!-- /FIGURE-PLACEHOLDER -->\n\n"
+                "**Supplementary Note 1 | Orphan.** Uncited note caption.\n\n"
+                "## Online Methods\nMethod cites [4].\n\n"
+                "## References\n\n"
+                "1. Alpha {{Homo sapiens}} study.\n"
+                "2. Beta study.\n"
+                "   {{DNA}} wrapped title.\n"
+                "3. Gamma study.\n"
+                "4. Delta methods ref.\n",
+                encoding="utf-8",
+            )
+            cp_pf = run_cli("preflight", "--draft", str(d_num), "--numbers", str(nums_f), "--json")
+            self.assertEqual(cp_pf.returncode, 0, cp_pf.stdout + cp_pf.stderr)
+            pf_j = json.loads(cp_pf.stdout)
+            wc = pf_j["word_counts"]
+            self.assertEqual(wc["title_chars"], len("Short Concise Title"))
+            self.assertEqual(wc["results_subheading_count"], 1)
+            self.assertEqual(wc["results_subheading_max_chars"], len("First declarative claim heading"))
+            self.assertEqual(wc["main_ref_count"], 3)
+            self.assertEqual(wc["total_ref_count"], 4)
+
+            bk_num = root / "bk_num"
+            self.assertEqual(run_cli("snapshot", "--files", str(d_num), "--out", str(bk_num)).returncode, 0)
+            # 10%-20% -> 10%–20% passes strict-no-numeric-change
+            d_num.write_text(d_num.read_text(encoding="utf-8").replace("10%-20%", "10%–20%"), encoding="utf-8")
+            self.assertEqual(run_cli("audit-diff", "--before", str(bk_num), "--draft", str(d_num), "--strict-no-numeric-change").returncode, 0)
+            # Mutating prose decimal after dotted Note (3.5% -> 9.9%) MUST also fail strict-no-numeric-change
+            d_num_orig = d_num.read_text(encoding="utf-8")
+            d_num.write_text(d_num_orig.replace("3.5%", "9.9%"), encoding="utf-8")
+            cp_dec = run_cli("audit-diff", "--before", str(bk_num), "--draft", str(d_num), "--strict-no-numeric-change", "--json")
+            self.assertEqual(cp_dec.returncode, 1)
+            self.assertIn("3.5%", json.loads(cp_dec.stdout)["numeric_diff"]["unaccounted_dropped_tokens"])
+            self.assertIn("9.9%", json.loads(cp_dec.stdout)["numeric_diff"]["added_tokens"])
+            d_num.write_text(d_num_orig, encoding="utf-8")
+            # Mutating APA leading decimal .84 -> .91 MUST fail strict-no-numeric-change
+            d_num.write_text(d_num.read_text(encoding="utf-8").replace("r = .84", "r = .91"), encoding="utf-8")
+            cp_fail = run_cli("audit-diff", "--before", str(bk_num), "--draft", str(d_num), "--strict-no-numeric-change", "--json")
+            self.assertEqual(cp_fail.returncode, 1)
+            self.assertIn("0.84", json.loads(cp_fail.stdout)["numeric_diff"]["unaccounted_dropped_tokens"])
+            self.assertIn("0.91", json.loads(cp_fail.stdout)["numeric_diff"]["added_tokens"])
+
+            # 3. CI Python 3.9 + convergence/flag skill guards
+            ci_txt = (PLUGIN_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+            self.assertIn('"3.9"', ci_txt)
+            self.assertIn("0–7", (PLUGIN_ROOT / "skills" / "ms-open" / "SKILL.md").read_text(encoding="utf-8"))
+            self.assertIn("0-Active-Card Convergence Exit", (PLUGIN_ROOT / "skills" / "ms-studio" / "SKILL.md").read_text(encoding="utf-8"))
+            syn_txt = (PLUGIN_ROOT / "skills" / "ms-synthesize" / "SKILL.md").read_text(encoding="utf-8")
+            for tok in ("--strict-crossrefs", "--no-supp-citations", "--active-only", "--allow-spelling"):
+                self.assertIn(tok, syn_txt)
+            rc_txt = (PLUGIN_ROOT / "shared" / "references" / "report_contract.md").read_text(encoding="utf-8")
+            for tok in ("INTENTIONALLY_DEFERRED_R1", "PRE_FREEZE_RENDER_LOCK", "AUTHOR_SIGNOFF_ONLY", "SETTLED_DECISIONS"):
+                self.assertIn(tok, rc_txt)
+
+    def test_v0112_non_md_supp_refs_companions_in_audit_diff(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft_v2.md"
+            ed_png = root / "Extended_Data_Fig1.png"
+            supp_xlsx = root / "Supplementary_Tables.xlsx"
+            supp_csv = root / "Supp_Table_1.csv"
+            refs_bib = root / "references.bib"
+            draft.write_text("# Clean Study\n\n## Results\nMetric was 0.85 [1].\n\n## References\n\n1. Ref A.\n", encoding="utf-8")
+            ed_png.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff\xfe")
+            supp_xlsx.write_bytes(b"PK\x03\x04\x14\x00\xff\xfe\x00binary")
+            supp_csv.write_text("id,val\n1,99999\n", encoding="utf-8")
+            refs_bib.write_text("@article{ref1, title={Test}, year={2025}}\n", encoding="utf-8")
+            bk = root / "bk"
+            self.assertEqual(
+                run_cli("snapshot", "--files", str(ed_png), str(supp_xlsx), str(supp_csv), str(refs_bib), str(draft), "--out", str(bk)).returncode,
+                0,
+            )
+            # Mutating non-Markdown Supp_Table_1.csv must NOT trigger UnicodeDecodeError or pollute Markdown numeric_diff
+            supp_csv.write_text("id,val\n1,88888\n", encoding="utf-8")
+            cp_no_draft = run_cli("audit-diff", "--before", str(bk), "--strict-no-numeric-change", "--json")
+            self.assertEqual(cp_no_draft.returncode, 0, cp_no_draft.stdout + cp_no_draft.stderr)
+            self.assertEqual(Path(json.loads(cp_no_draft.stdout)["preflight"]["draft"]).name, "draft_v2.md")
+            cp_with_draft = run_cli("audit-diff", "--before", str(bk), "--draft", str(draft), "--strict-no-numeric-change", "--json")
+            self.assertEqual(cp_with_draft.returncode, 0, cp_with_draft.stdout + cp_with_draft.stderr)
+
+    def test_v0112_compare_runs_active_only_skips_archived_empty_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            reports_root = root / "manuscript_reports"
+            reports_root.mkdir()
+            # Run 1: archived only (no active *.md)
+            r_arch = reports_root / "2026-12-09_090000_antigravity_gemini-3.1-pro"
+            (r_arch / "history" / "round_20261209_100000_wave1").mkdir(parents=True)
+            (r_arch / "run_meta.json").write_text(json.dumps({"run_id": r_arch.name, "agent": "antigravity", "model": "gemini-3.1-pro"}), encoding="utf-8")
+            sha = "a" * 64
+            rep_body = (
+                f"---\nskill: ms-open\ngenerated_at: \"2026-12-09T09:00:00Z\"\n"
+                f"manuscript_files:\n  - draft.md\nmanuscript_sha256:\n  draft.md: \"{sha}\"\n"
+                f"target_venue: \"Nature Methods\"\nself_review_status: PASSED\nrecommendation_count: 0\n---\n\n"
+                f"## Recommendations\nNo changes recommended.\n\n## Self-Review Audit Log\n- **Verifier:** research\n"
+            )
+            (r_arch / "history" / "round_20261209_100000_wave1" / "11_open_review.md").write_text(rep_body, encoding="utf-8")
+
+            # When all runs are archived, --reports-root --active-only returns 0 runs (no empty rows)
+            cp0 = run_cli("compare-runs", "--reports-root", str(reports_root), "--active-only", "--json")
+            self.assertEqual(cp0.returncode, 0, cp0.stdout + cp0.stderr)
+            self.assertEqual(json.loads(cp0.stdout)["run_count"], 0)
+
+            # Adding 1 active run yields run_count == 1 under --active-only (ignoring archived Run 1)
+            r_act = reports_root / "2026-12-12_100000_claude_claude-opus-4-6"
+            r_act.mkdir()
+            (r_act / "run_meta.json").write_text(json.dumps({"run_id": r_act.name, "agent": "claude", "model": "claude-opus-4-6"}), encoding="utf-8")
+            (r_act / "11_open_review.md").write_text(rep_body, encoding="utf-8")
+            cp1 = run_cli("compare-runs", "--reports-root", str(reports_root), "--active-only", "--json")
+            self.assertEqual(cp1.returncode, 0, cp1.stdout + cp1.stderr)
+            d1 = json.loads(cp1.stdout)
+            self.assertEqual(d1["run_count"], 1)
+            self.assertEqual(d1["runs"][0]["run_id"], r_act.name)
+
+            # Explicit --run still inspects archived run even with --active-only
+            cp_exp = run_cli("compare-runs", "--run", str(r_arch), "--active-only", "--json")
+            self.assertEqual(cp_exp.returncode, 0)
+            self.assertEqual(json.loads(cp_exp.stdout)["run_count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
