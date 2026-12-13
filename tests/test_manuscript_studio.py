@@ -6593,6 +6593,36 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
             cp_strict = run_cli("audit-diff", "--before", str(bk), "--draft", str(draft), "--strict-no-numeric-change")
             self.assertEqual(cp_strict.returncode, 1)
 
+            # Also verify count-reduced-only (vanished == 0) STILL fails --strict-no-numeric-change
+            draft.write_text(
+                "# Title\n\n## Results\n"
+                "Repeated effect 0.842 and preserved value 0.193.\n\n"
+                "## Methods\n"
+                "Methods without echoed metric.\n",
+                encoding="utf-8",
+            )
+            cp_cr = run_cli("audit-diff", "--before", str(bk), "--draft", str(draft), "--json")
+            self.assertEqual(cp_cr.returncode, 0, cp_cr.stdout + cp_cr.stderr)
+            nd_cr = json.loads(cp_cr.stdout)["numeric_diff"]
+            self.assertEqual(nd_cr["vanished_dropped_tokens"], {})
+            self.assertEqual(nd_cr["count_reduced_dropped_tokens"], {"0.842": 1})
+            cp_cr_strict = run_cli("audit-diff", "--before", str(bk), "--draft", str(draft), "--strict-no-numeric-change")
+            self.assertEqual(cp_cr_strict.returncode, 1)
+
+    def test_density_offload_contract_sync(self) -> None:
+        wc = (PLUGIN_ROOT / "shared" / "references" / "writing_contract.md").read_text(encoding="utf-8")
+        prune = (PLUGIN_ROOT / "skills" / "ms-prune" / "SKILL.md").read_text(encoding="utf-8")
+        struct = (PLUGIN_ROOT / "skills" / "ms-structure" / "SKILL.md").read_text(encoding="utf-8")
+        synth = (PLUGIN_ROOT / "skills" / "ms-synthesize" / "SKILL.md").read_text(encoding="utf-8")
+        for txt in (wc, prune, struct, synth):
+            self.assertIn("nums/sent >= 4.5", txt)
+        self.assertIn("--strict-no-numeric-change", wc)
+        self.assertIn("never editing archival Supplements unapproved", wc)
+        self.assertIn("count_reduced_dropped_tokens", wc)
+        self.assertIn("count_reduced_dropped_tokens", synth)
+        self.assertIn("[writing_contract.md](../../shared/references/writing_contract.md)", prune)
+        self.assertIn("[writing_contract.md](../../shared/references/writing_contract.md)", struct)
+
 
 if __name__ == "__main__":
     unittest.main()

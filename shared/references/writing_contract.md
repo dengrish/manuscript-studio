@@ -1,6 +1,6 @@
 # Unified Writing, Density & Voice Contract (`scidedense` + `/sciwrite` + `/humanizer`)
 
-Loaded by `/ms-synthesize` (Stage 4 and zero-report polish mode) and referenced by `/ms-consistency`. Unifies **lossless statistical density**, **scientific clarity (`/sciwrite`)**, and **natural scientific voice (`/humanizer`)** under strict semantic, numeric, and provenance locks.
+Loaded by `/ms-synthesize` (Stage 4 and zero-report polish mode) and referenced by `/ms-consistency`, `/ms-prune`, and `/ms-structure`. Unifies **lossless statistical density**, **scientific clarity (`/sciwrite`)**, and **natural scientific voice (`/humanizer`)** under strict semantic, numeric, and provenance locks.
 
 ---
 
@@ -35,14 +35,15 @@ When revising crowded Results paragraphs or applying approved de-densification e
    - Anchor sample sizes/denominators, coverage fractions (`42/60`), `"from X to Y"` baselines, and direct contrast pairs (`64.2% vs. 41.8%`) once per claim.
    - **All falsifications, negative controls, null bounds, and caveats on retained claims** (`0 of 12`, `*P* = 0.41 NS`, borderline CIs, sub-chance ranges, protocol qualifiers).
    - Headline range + omnibus `*P*` when summarizing `>=3` subgroup statistics, with at most one explicit Supplement pointer per de-densified paragraph.
-2. **Rule 2 — RELOCATE to Supplement (only when approved or part of a structural/density revision):**
-   - Secondary sensitivity grids, hyperparameter sweeps, ablation ladders, ruled-out confounders, secondary subgroup splits, and stacked per-subgroup `*P*`-values (`>=3` in one sentence).
-   - Leave a concise qualitative takeaway stating direction, null/`NS` status, caveat, and the **exact `Supplementary Note` or `Supplementary Table` pointer holding that same comparator**.
+2. **Rule 2 — RELOCATE to Supplement / Display (lossless numeric de-densification):**
+   - Triggered by approved structural/density cards **or** automatically during Stage 4 whenever Main-Text numeric density is overloaded (`STYLE_DIAGNOSTICS` `nums/sent >= 4.5`, or a Results sentence stacks `>= 3` secondary parenthetical stats / `>= 10` numbers) or incoming Stage 1 additions push Main Body over its venue word cap—**except under `--strict-no-numeric-change` / in-place-only polish**. **Never strip narrative verbs, transitions, or explanatory scaffolding around stacked numbers just to squeeze under a word cap.**
+   - Offload secondary sensitivity grids, hyperparameter sweeps, ablation ladders, multi-condition sub-arms, ruled-out confounders, secondary subgroup splits, and stacked per-subgroup `*P*`-values (`>= 3` in one sentence) to `SUPPLEMENTARY*.md`, Main Tables, or Figure legends—**after verifying every offloaded number already appears verbatim in the cited Supplement/Display target** (or, for approved structural/density cards or user-approved polish offloads only, adding it to `SUPPLEMENTARY*.md` first—never editing archival Supplements unapproved during Stage 4; targeting `audit-diff` `vanished=0`).
+   - Leave a concise Main-Text takeaway stating headline metric, primary `*P*` or range, direction, null/`NS` status, caveat, and the **exact `Supplementary Note`, `Supplementary Table`, or `Fig.` pointer holding the full breakdown**.
    - **Transfer Precision Matching:** Never paste rounded 3-decimal Main numbers into a 4-decimal Supplement equation where arithmetic stops matching; verify high-precision digits from raw outputs/`numbers.json`.
    - **Acronym Continuity:** If relocating text removes an acronym's first Main-Text expansion, move the expansion to its new earliest Main-Text appearance.
-3. **Rule 3 — Human-Only Style Diagnostics (NEVER Automated Quotas):**
-   - Density (`nums/sent`, stacked parentheticals) and cadence (`% <=20w`, `<=18w` triplets, uniform 4-sentence runs) are **human-triage diagnostics**, never mechanical quotas.
-   - Stop tightening as soon as a crowded paragraph reads clearly with Rule-1 evidence intact. Never chop fluid scientific prose into choppy telegraph staccato (`<=14w` stubs), and never unwrap informative parentheticals just to lower a count.
+3. **Rule 3 — Human-Only Style Diagnostics (Triage Triggers, Never Mechanical Quotas):**
+   - Density (`nums/sent >= 4.5`, `>= 10` numbers or `>= 3` stacked parentheticals in one sentence) and cadence (`% <=20w`, `<=18w` triplets, uniform 4-sentence runs) are **human-triage triggers**, never mechanical quotas.
+   - When triggered, de-densify via Rule 2 (offloading redundant secondary numbers to Supplement/Display) and stop as soon as a crowded paragraph reads clearly with Rule-1 evidence intact. Never chop fluid scientific prose into choppy telegraph staccato (`<=14w` stubs), and never unwrap informative parentheticals just to lower a count.
 
 ---
 
@@ -71,6 +72,6 @@ Every edit MUST obey all 8 locks below (checked in `/ms-synthesize` Stage 5):
 3. **No Compound-Subject Provenance Re-Binding:** Never merge `A verb B (qualifier)` into `A and B ... (qualifier)` unless every trailing qualifier (`NS`, `*P*`, follow-on assay) holds for BOTH `A` and `B`.
 4. **Actor-Bound Trailing Scalar & Subject Check:** In 2-entity comparisons (`A outperformed B`), an unlabeled trailing value (`at 0.664`) attaches to subject `A`; if it belongs to `B`, name `B` explicitly (`0.760 vs. 0.664`). Keep grammatical subject identical to empirical actor (`Cohort X confirmed Model Y picks`, never `Model Y confirmed`).
 5. **Scope-Anchor & Rounded-Equality Lock:** Never delete bounded demonstratives (`those`, `these`, `the three`, `the tested`) turning `none of those X` into universal `no X`. Never rewrite rounded display matches (`0.6446` vs. `0.6447` -> `0.645`) as exact equality (`"had the same 0.645"`).
-6. **Number & Template Conservation:** Never alter numbers, signs, units, CIs, *P*-values, or `{{placeholder}}` tokens except via explicit, verified entries in `EXPERIMENT_LOG.md` or user-approved internal-contradiction reconciliations (`[CON-*]` cards referencing `IC-*` rows in `08_consistency_audit.md`) verified against raw outputs/`numbers.json`.
+6. **Number & Template Conservation:** Never alter numbers, signs, units, CIs, *P*-values, or `{{placeholder}}` tokens except via explicit, verified entries in `EXPERIMENT_LOG.md` or user-approved internal-contradiction reconciliations (`[CON-*]` cards referencing `IC-*` rows in `08_consistency_audit.md`) verified against raw outputs/`numbers.json`. Removing redundant secondary statistics from Main Text under `scidedense` Rule 2 is permitted (outside `--strict-no-numeric-change` / in-place-only polish) **only** when those exact values remain present in `SUPPLEMENTARY*.md`, Main Tables, or Figure legends (`audit-diff` `vanished=0`, `still_present_dedup` / `count_reduced_dropped_tokens` only) and no Rule-1 headline metric or caveat is dropped.
 7. **Defect-Anchored Anti-Churn:** Leave already-clear, accurate sentences verbatim. Never perform lateral synonym swaps or mechanically homogenize natural scientific verbs (`reached`/`achieved`/`attained`, `outperformed`/`exceeded`/`surpassed`).
 8. **Single Spelling Variety & Zero Advisory Leaks:** Preserve one locked UK or US spelling variety (deferring to any local `verify_*.py` lock, then dominant manuscript variety). Never write `[AUTHOR ADVISORY]`, `[TODO]`, or reviewer notes into manuscript prose.
