@@ -14,13 +14,13 @@ description: >-
 
 Stress-test the manuscript through the eyes of a target-journal **Handling Editor** and **three distinct adversarial referees**—predicting desk-reject triggers, Major Revision blockers, and likely R1 questions (or, when given real external referee comments, synthesizing a structured point-by-point **Rebuttal Plan**). **Strictly read-only on manuscript files.**
 
-*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
+*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md`; see `report_contract.md` §0 for cross-agent tool mappings.)*
 
 Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2, §4–5) and [venue_guides.md](../../shared/references/venue_guides.md) before starting.
 
 ## Guardrails
 
-1. **Read-Only on Manuscript Files:** Write ONLY `<run_dir>/09_peer_review.md` (plus optional `<run_dir>/skill_feedback/ms-peer-review.md` per `report_contract.md` §5, where `<run_dir>` is passed by `/ms-studio`/`/ms-review` or initialized standalone via `report_tools.py init-run`). Never edit manuscript files or code.
+1. **Read-Only on Manuscript Files:** Write ONLY `<run_dir>/09_peer_review.md` (plus optional `<run_dir>/skill_feedback/ms-peer-review.md` per `report_contract.md` §5). Never edit manuscript files or code.
 2. **Constructive, Grounded Critique Only:** Every criticism must cite an exact passage, table, figure/placeholder, or missing control in the actual manuscript. Never fabricate fake missing experiments that are already present in the Supplement or Methods.
 3. **Simulated Review Disclaimer:** Clearly label simulated referee assessments as internal pre-submission stress tests—not an official editorial decision.
 

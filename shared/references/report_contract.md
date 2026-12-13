@@ -31,7 +31,7 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run \
 ```
 
 This creates:
-`<manuscript_dir>/manuscript_reports/<YYYY-MM-DD_HHMMSS>_<agent>_<model>/` (plus `run_meta.json`, ignored by `inventory` and preserved by `archive-round`), e.g.:
+`<manuscript_dir>/manuscript_reports/<YYYY-MM-DD_HHMMSS>_<agent>_<model>[_<label>]/` (plus `run_meta.json`, read by `inventory`/`compare-runs` for run provenance—not counted as a specialist report—and preserved by `archive-round`), e.g.:
 - `manuscript_reports/2026-12-09_091522_antigravity_gemini-3.1-pro/`
 - `manuscript_reports/2026-12-09_113045_claude_claude-opus-4-6/`
 - `manuscript_reports/2026-12-09_144510_codex_gpt-5.4/`
@@ -56,19 +56,23 @@ Because every specialist owns a distinct filename inside `<run_dir>`, any subset
 | `10_tool_audit.md` | `/ms-tool` | Wave 1 (blind) | `TOOL-NN` | Released computational tool bugs, packaging, reproducibility & manuscript alignment |
 | `11_open_review.md` | `/ms-open` | Wave 1 (blind) | `OPEN-NN` | Unconstrained first-principles senior-colleague review (0–7 big-picture leaps) |
 
-**Two-Wave Execution (`/ms-studio` & `/ms-review`):** `/ms-studio` is the default single-command end-to-end entry point running the **staged science-first loop** (`/ms-review --wave 1` → `/ms-synthesize --skip-polish` → `/ms-review --wave 2` on the updated draft + archived Wave-1 `IMPLEMENTATION_LOG.md` / `EXPERIMENT_LOG.md` → final `/ms-synthesize`, automatically degrading to strictly read-only `/ms-review` when `allow_manuscript_edits` is disabled or `--review-only` is passed). `/ms-review` stays strictly read-only, running **Wave 1** (`01`, `04`, `06`, `08`, `09`, `10`, `11`) blind in parallel followed by **Wave 2** (`02`, `03`, `05`, `07`) in parallel with read-only Wave-1 context (or `--wave 1` / `--wave 2` individually). Every Wave-2 skill remains 100% standalone-safe when invoked directly without Wave 1.
+**Two-Wave Execution (`/ms-studio` & `/ms-review`):** `/ms-studio` is the default single-command entry point running the **staged science-first loop** (`/ms-review --wave 1` → `/ms-synthesize --skip-polish` → `/ms-review --wave 2` → final `/ms-synthesize`, degrading to read-only `/ms-review` when `allow_manuscript_edits` is disabled or `--review-only` is passed); `/ms-review` stays strictly read-only, running Wave 1 blind in parallel then Wave 2 in parallel (or `--wave 1` / `--wave 2` separately). **Canonical Wave-2 Context Rule:** When run after Wave 1 (read-only or post-Wave-1 synthesis), Wave-2 skills read active Wave-1 reports in `<run_dir>`, any archived Wave-1 `IMPLEMENTATION_LOG.md` / `EXPERIMENT_LOG.md` under `<run_dir>/history/`, and root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` (to avoid re-proposing settled/deferred items), independently verify quotes/paths, and never treat unexecuted Wave-1 proposals as settled facts; every Wave-2 skill remains 100% standalone-safe without Wave 1.
 
-Files written ONLY by `/ms-synthesize`:
+Files written by `/ms-synthesize` (with `backups/` also written by `/ms-format` as `pre_format_*` and standalone `/ms-figures render` as `pre_render_*`):
 - `SYNTHESIS_PLAN.md` — Conflict Resolution Table + causality-ordered execution plan (presented at Gate 1).
 - `EXPERIMENT_LOG.md` — Exact outcomes, metrics, caveats, and adversarial audit verdicts from Stage 1 compute (presented at Gate 2).
 - `IMPLEMENTATION_LOG.md` — Final mapping of every `Rec-ID` to `IMPLEMENTED`, `REJECTED`, `DEFERRED`, or `BLOCKED` plus diff & audit summary.
-- `DEFERRED_BACKLOG.md` — Optional persistent carry-forward list stored at root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` (mirroring root `studio_config.json` so decisions persist across timestamped agent/model runs; retain `report_tools.py archive-round --keep-file DEFERRED_BACKLOG.md` for legacy flat layouts). Organize entries into four lightweight buckets (recognizing semantically equivalent headings in pre-existing backlogs) so repeat runs converge cleanly without re-flagging settled choices: `INTENTIONALLY_DEFERRED_R1` (external/gated/wet-lab scope), `PRE_FREEZE_RENDER_LOCK` (figure placeholders & `EXTERNAL_SYNC_REQUIRED` workbooks awaiting `/ms-figures render`), `AUTHOR_SIGNOFF_ONLY` (`[AUTHOR TO INSERT: ...]` slots & licensing confirmations), and `SETTLED_DECISIONS` (accepted architectures and explicitly rejected proposals). Pass root `DEFERRED_BACKLOG.md` (and latest prior completed run's archived `IMPLEMENTATION_LOG.md`, if any) to repeat reviews while preserving current-run Wave-1 blind sibling independence.
-- `backups/<timestamp>/` — Pre-edit SHA-256-verified snapshot created via `report_tools.py snapshot`.
+- `DEFERRED_BACKLOG.md` — Optional persistent carry-forward list at root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` (persists across timestamped runs; use `report_tools.py archive-round --keep-file DEFERRED_BACKLOG.md` in legacy flat layouts). Pass it (plus the latest prior completed run's archived `IMPLEMENTATION_LOG.md`, if any) to repeat reviews while preserving current-run Wave-1 blind independence; organize into four lightweight buckets (recognizing equivalent headings):
+  - `INTENTIONALLY_DEFERRED_R1` — external, gated, or wet-lab scope deferred to revision;
+  - `PRE_FREEZE_RENDER_LOCK` — figure placeholders & `EXTERNAL_SYNC_REQUIRED` workbooks awaiting `/ms-figures render`;
+  - `AUTHOR_SIGNOFF_ONLY` — `[AUTHOR TO INSERT: ...]` slots & licensing confirmations;
+  - `SETTLED_DECISIONS` — accepted architectures and explicitly rejected proposals.
+- `backups/<timestamp>/` — Pre-edit SHA-256-verified snapshot created via `report_tools.py snapshot` (written by `/ms-synthesize` as `<timestamp>/`, `/ms-format` as `pre_format_*`, and standalone `/ms-figures render` as `pre_render_*`).
 - `history/round_<YYYYMMDD_HHMMSS>/` — Processed reports archived by `report_tools.py archive-round` at the end of a completed synthesis round so the next iteration starts clean.
 
 Optional configuration & friction-only feedback files (ignored by `inventory` and preserved by `archive-round`):
 - `studio_config.json` *(optional local override alongside global `<plugin_dir>/studio_config.json`)* — Boolean write-lock toggles (`allow_manuscript_edits`, `allow_plugin_edits`) managed via `report_tools.py config show|check|set`. Disabling in *either* global or local config fails closed.
-- `skill_feedback/<skill>.md` — Written by any skill ONLY when genuine plugin/tooling friction occurs (skipped when `allow_plugin_edits` is disabled; see §5); reviewed and applied later only via `/ms-evolve`.
+- `skill_feedback/<skill>.md` — Optional friction-only notes consumed by `/ms-evolve` (see §5).
 
 ---
 
@@ -90,12 +94,14 @@ manuscript_files:
   - REFERENCES.md
 manuscript_sha256:
   draft.md: "<64-char sha256>"
+  SUPPLEMENTARY.md: "<64-char sha256>"
+  REFERENCES.md: "<64-char sha256>"
 target_venue: "Nature Methods"
 self_review_status: PASSED # PASSED | PASSED_WITH_CAVEATS
 recommendation_count: 4
 ---
 ```
-*(Generate exact `manuscript_files` and 64-char hex `manuscript_sha256` entries via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <draft_path> [<supp_path> ...]`, and `agent`/`model`/`run_id` via `report_tools.py init-run`—never fabricate placeholder hashes. If a sibling `*.template.md` exists alongside a rendered `.md`, target the `*.template.md` source and note the companion rendered file.)*
+*(Every file in `manuscript_files` must have a matching 64-char hex entry in `manuscript_sha256`; generate exact blocks via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <draft_path> [<supp_path> ...]`, and `agent`/`model`/`run_id` via `report_tools.py init-run`—never fabricate placeholder hashes. If a sibling `*.template.md` exists alongside a rendered `.md`, target the `*.template.md` source and note the companion rendered file.)*
 
 ### B. Executive Summary & Skill-Specific Tables
 A concise 3–6 sentence executive summary followed by any structured diagnostic tables required by that skill (e.g., Prior-Art Overlap Matrix, Reverse Outline, Word-Budget Savings Table, Statistical Audit Matrix).
@@ -129,8 +135,8 @@ Field rules:
 Every specialist skill MUST run an independent self-review BEFORE finalizing its report:
 1. Draft the candidate recommendations.
 2. Invoke a **fresh read-only subagent** (`invoke_subagent`) with the draft report, manuscript/code paths, and the skill's adversarial verification checklist:
-   - Use **`TypeName: self`** with an explicit **"Strictly read-only: do not modify any files"** prompt whenever external web/DOI/URL verification (`/ms-novelty`, or `/ms-tool` when auditing external model-weight/Zenodo links—since `research` subagents run offline without network access) OR visual PNG image inspection via multimodal `read_file` (`/ms-figures`, or `/ms-synthesize` after `--render-figures`) is required.
-   - Use **`TypeName: research`** for offline local text/codebase verification (`/ms-structure`, `/ms-prune`, `/ms-scrutinize`, `/ms-expand`, `/ms-rescue`, `/ms-consistency`, `/ms-peer-review`, `/ms-tool`, `/ms-open`).
+   - Use **`TypeName: self`** with an explicit **"Strictly read-only: do not modify any files"** prompt whenever external web/DOI/URL checks (e.g., `/ms-novelty`, or `/ms-tool` external archive/weight links—since `research` runs offline) or visual PNG inspection via multimodal `read_file` (`/ms-figures`, `/ms-synthesize --render-figures`) is required.
+   - Use **`TypeName: research`** for all other offline local text and codebase verification.
 3. Drop or downgrade every recommendation that fails independent verification (hallucinated citation, false-positive code bug, broken dependency, cherry-picking violation, or unseen visual defect).
 4. Append a `## Self-Review Audit Log` section summarizing checked items, dropped/revised items, and remaining caveats:
 
@@ -164,7 +170,7 @@ Figures are **never rendered by default**. `/ms-figures` proposes and reviews te
 <!-- /FIGURE-PLACEHOLDER -->
 ```
 
-Use `Extended Data Fig. N` or `Supplementary Fig. SN` in place of `Fig. N` when appropriate. `report_tools.py` recognizes these blocks as valid figure/panel cross-reference anchors, excludes placeholder design bullets from Main Body word counts and `[TODO]` leak errors, and lists all `pending-render` placeholders in `PLACEHOLDER_STATUS` until final rendering replaces them.
+Use `Extended Data Fig. N` or `Supplementary Fig. SN` in place of `Fig. N` when appropriate. `report_tools.py` recognizes these blocks as valid figure/panel cross-reference anchors, excludes placeholder design bullets from Main Body word counts and `[TODO]` leak errors, and lists all `FIGURE-PLACEHOLDER` blocks with their `status:` value in `PLACEHOLDER_STATUS` until final rendering replaces them.
 
 ---
 

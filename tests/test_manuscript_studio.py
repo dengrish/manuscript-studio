@@ -3,19 +3,31 @@
 
 from __future__ import annotations
 
+import contextlib
+import datetime as dt_mod
 import hashlib
+import io
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
-REPORT_TOOLS = PLUGIN_ROOT / "shared" / "scripts" / "report_tools.py"
+SCRIPTS_DIR = PLUGIN_ROOT / "shared" / "scripts"
+REPORT_TOOLS = SCRIPTS_DIR / "report_tools.py"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import ms_core  # noqa: E402  # type: ignore[import-not-found]
+import ms_reports  # noqa: E402  # type: ignore[import-not-found]
+import report_tools  # noqa: E402  # type: ignore[import-not-found]
 
 ALLOWED_PLUGIN_FIELDS = {
     "name",
@@ -77,20 +89,22 @@ _AGENT_ENV_VARS = (
 )
 
 
-def run_cli(*args: str, env_override: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+def run_cli(*args: str, env_override: dict[str, str] | None = None) -> types.SimpleNamespace:
     env = os.environ.copy()
     for k in _AGENT_ENV_VARS:
         env.pop(k, None)
     env["MS_STUDIO_GLOBAL_CONFIG"] = _TEST_GLOBAL_CONFIG
     if env_override:
         env.update(env_override)
-    return subprocess.run(
-        [sys.executable, str(REPORT_TOOLS), *args],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=env,
-    )
+    out_buf = io.StringIO()
+    err_buf = io.StringIO()
+    with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+        try:
+            rc = report_tools.main(list(args))
+        except SystemExit as exc:
+            code = exc.code
+            rc = code if isinstance(code, int) else (0 if code is None else 1)
+    return types.SimpleNamespace(returncode=rc, stdout=out_buf.getvalue(), stderr=err_buf.getvalue())
 
 
 class TestPluginPackaging(unittest.TestCase):
@@ -2788,11 +2802,6 @@ recommendation_count: 1
 
     def test_v082_i2_end_to_end_studio_cli_lifecycle_and_skill_flag_parity(self) -> None:
         # 1. Programmatic SKILL.md CLI-flag parity check against report_tools.build_parser()
-        scripts_dir = str(PLUGIN_ROOT / "shared" / "scripts")
-        if scripts_dir not in sys.path:
-            sys.path.insert(0, scripts_dir)
-        import report_tools  # type: ignore[import-not-found]
-
         parser = report_tools.build_parser()
         sub_flags: dict[str, set[str]] = {}
         for act in parser._actions:
@@ -3248,7 +3257,7 @@ recommendation_count: 1
             self.assertEqual(cp_dry.returncode, 0, cp_dry.stderr)
             self.assertFalse((fake_home / ".claude").exists())
 
-            # Real install creates all 15 skill symlinks for claude & codex + plugin link for antigravity
+            # Real install creates all 16 skill symlinks for claude & codex + plugin link for antigravity
             cp_inst = subprocess.run(
                 [sys.executable, str(installer), "--target", "all", "--home", str(fake_home)],
                 capture_output=True, text=True, check=False,
@@ -3360,15 +3369,6 @@ class TestV091AuditHardening(unittest.TestCase):
             self.assertEqual(ws_meta["model"], "gpt-5.4")
 
             # m4: deterministic same-second _2 collision suffix AND broken-symlink collision handling
-            scripts_dir = str(PLUGIN_ROOT / "shared" / "scripts")
-            if scripts_dir not in sys.path:
-                sys.path.insert(0, scripts_dir)
-            import argparse
-            import datetime as dt_mod
-            from unittest import mock
-            import io
-            import ms_reports  # type: ignore[import-not-found]
-
             class _FixedDateTime(dt_mod.datetime):
                 @classmethod
                 def now(cls, tz=None):
@@ -3380,17 +3380,12 @@ class TestV091AuditHardening(unittest.TestCase):
                 # Pre-create broken symlink at the exact base run_id to verify atomic collision skip
                 (col_root / "2026-12-09_101112_claude_opus").symlink_to(root / "nonexistent_target")
             with mock.patch.object(ms_reports.datetime, "datetime", _FixedDateTime):
-                ns = argparse.Namespace(reports_root=str(col_root), agent="claude", model="opus", label="", json=True)
-                buf1 = io.StringIO()
-                with mock.patch("sys.stdout", buf1):
-                    rc1 = ms_reports.cmd_init_run(ns)
-                self.assertEqual(rc1, 0)
-                id1 = json.loads(buf1.getvalue())["run_id"]
-                buf2 = io.StringIO()
-                with mock.patch("sys.stdout", buf2):
-                    rc2 = ms_reports.cmd_init_run(ns)
-                self.assertEqual(rc2, 0)
-                id2 = json.loads(buf2.getvalue())["run_id"]
+                cp1 = run_cli("init-run", "--reports-root", str(col_root), "--agent", "claude", "--model", "opus", "--json")
+                self.assertEqual(cp1.returncode, 0, cp1.stderr)
+                id1 = json.loads(cp1.stdout)["run_id"]
+                cp2 = run_cli("init-run", "--reports-root", str(col_root), "--agent", "claude", "--model", "opus", "--json")
+                self.assertEqual(cp2.returncode, 0, cp2.stderr)
+                id2 = json.loads(cp2.stdout)["run_id"]
             if os.name != "nt":
                 self.assertEqual(id1, "2026-12-09_101112_claude_opus_2")
                 self.assertEqual(id2, "2026-12-09_101112_claude_opus_3")
@@ -5785,9 +5780,6 @@ class TestV0102AuditHardening(unittest.TestCase):
 
 class TestEvolutionM1M2Hardening(unittest.TestCase):
     def test_evolve_1_write_text_atomic_newlines_and_8_draft_legend_parens(self) -> None:
-        sys.path.insert(0, str(PLUGIN_ROOT / "shared" / "scripts"))
-        import ms_core
-
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             p_lf = root / "lf.txt"
@@ -6642,6 +6634,587 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
             # Sent 1 has 1 data number (12.5%); Sent 2 has 4 data numbers (120, 0.05, 3, 12) -> mean = 2.5
             self.assertEqual(sd["sentence_count"], 2)
             self.assertEqual(sd["nums_per_sentence"], 2.5)
+
+
+class TestWholePluginHardeningAudit(unittest.TestCase):
+    def test_report_tools_cli_subprocess_smoke(self) -> None:
+        cp_help = subprocess.run(
+            [sys.executable, str(REPORT_TOOLS), "--help"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(cp_help.returncode, 0, cp_help.stderr)
+        self.assertIn("preflight", cp_help.stdout)
+        self.assertIn("renumber", cp_help.stdout)
+
+        # A4: top-level --help documents all read-only preflight-verified families for renumber
+        self.assertIn(
+            "Main/Extended Data/Supplementary Figures and Main/Extended Data Tables",
+            " ".join(cp_help.stdout.split()),
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            draft = Path(td) / "draft.md"
+            draft.write_text("# Study\n\n## Results\nValue 42.1% [1].\n\n## References\n1. Ref A.\n", encoding="utf-8")
+            cp_pf = subprocess.run(
+                [sys.executable, str(REPORT_TOOLS), "preflight", "--draft", str(draft), "--json"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(cp_pf.returncode, 0, cp_pf.stderr)
+            self.assertTrue(json.loads(cp_pf.stdout)["HARD_INVARIANTS"]["passed"])
+
+    def test_b1_untouched_unsnapshotted_supp_and_draft_vanished_zero(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            supp = root / "SUPPLEMENTARY.md"
+            draft.write_text("# Study\n\n## Results\nOffloaded metric 0.842 and kept 0.193 (Supplementary Note 1).\n", encoding="utf-8")
+            supp.write_text("## Supplementary Note 1\nFull detail retains 0.842 and 0.777.\n", encoding="utf-8")
+            old_ts = supp.stat().st_mtime - 60
+            os.utime(supp, (old_ts, old_ts))
+
+            bk = root / "bk"
+            self.assertEqual(run_cli("snapshot", "--files", str(draft), "--out", str(bk)).returncode, 0)
+            # Offload 0.842 from Main Text while untouched supp still holds 0.842 verbatim
+            draft.write_text("# Study\n\n## Results\nKept 0.193 (Supplementary Note 1).\n", encoding="utf-8")
+            cp = run_cli("audit-diff", "--before", str(bk), "--draft", str(draft), "--supp", str(supp), "--json")
+            self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+            nd = json.loads(cp.stdout)["numeric_diff"]
+            self.assertEqual(nd["unaccounted_dropped_tokens"], {"0.842": 1})
+            self.assertEqual(nd["vanished_dropped_tokens"], {})
+            self.assertEqual(nd["count_reduced_dropped_tokens"], {"0.842": 1})
+            # --strict-no-numeric-change still fails because net count dropped
+            self.assertEqual(
+                run_cli("audit-diff", "--before", str(bk), "--draft", str(draft), "--supp", str(supp), "--strict-no-numeric-change").returncode,
+                1,
+            )
+
+            # Symmetric untouched un-snapshotted --draft case
+            draft2 = root / "draft2.md"
+            supp2 = root / "supp2.md"
+            draft2.write_text("# Study\n\n## Results\nShared metric 0.777 (Supplementary Note 1).\n", encoding="utf-8")
+            os.utime(draft2, (old_ts, old_ts))
+            supp2.write_text("## Supplementary Note 1\nEchoed 0.777 and extra 0.555.\n", encoding="utf-8")
+            bk2 = root / "bk2"
+            self.assertEqual(run_cli("snapshot", "--files", str(supp2), "--out", str(bk2)).returncode, 0)
+            supp2.write_text("## Supplementary Note 1\nExtra 0.555.\n", encoding="utf-8")
+            cp2 = run_cli("audit-diff", "--before", str(bk2), "--draft", str(draft2), "--supp", str(supp2), "--json")
+            self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
+            nd2 = json.loads(cp2.stdout)["numeric_diff"]
+            self.assertEqual(nd2["vanished_dropped_tokens"], {})
+            self.assertEqual(nd2["count_reduced_dropped_tokens"], {"0.777": 1})
+
+    def test_c1_same_basename_supps_and_supp_dedup_in_preflight_and_audit_diff(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            p1, p2 = root / "p1", root / "p2"
+            p1.mkdir()
+            p2.mkdir()
+            (p1 / "fig_p1.png").write_bytes(b"png1")
+            (p2 / "fig_p2.png").write_bytes(b"png2")
+            s1 = p1 / "supplement.md"
+            s2 = p2 / "supplement.md"
+            s1.write_text(
+                "# Part 1\n\n"
+                "<!-- FIGURE-PLACEHOLDER: Supplementary Fig. 1 | status: pending-render -->\n"
+                "**Supplementary Fig. 1 | First supp figure.**\n"
+                "- **Panel a:** TODO: add scale bar.\n"
+                "- **Draft legend:** **a**, Summary.\n"
+                "<!-- /FIGURE-PLACEHOLDER -->\n\n"
+                "![Part 1](fig_p1.png)\n",
+                encoding="utf-8",
+            )
+            s2.write_text(
+                "# Part 2\n\n"
+                "Prose paragraph in part 2 with metric 11.1.\n\n"
+                "![Part 2](fig_p2.png)\n\n"
+                "<!-- FIGURE-PLACEHOLDER: Supplementary Fig. 2 | status: pending-render -->\n"
+                "**Supplementary Fig. 2 | Second supp figure.**\n"
+                "- **Panel b:** Clean plot.\n"
+                "- **Draft legend:** **b**, Summary.\n"
+                "<!-- /FIGURE-PLACEHOLDER -->\n",
+                encoding="utf-8",
+            )
+            draft = root / "draft.md"
+            draft.write_text(
+                "# Study\n\n## Results\nSee Supplementary Fig. 1a and Supplementary Fig. 2b [1].\n\n## References\n1. Ref A.\n",
+                encoding="utf-8",
+            )
+            # Duplicate --supp, --supp equal to --draft, --refs equal to --draft, plus same-basename p1/p2 supps
+            cp_pf = run_cli(
+                "preflight", "--draft", str(draft),
+                "--supp", str(s1), "--supp", str(s2), "--supp", str(s1), "--supp", str(draft),
+                "--refs", str(draft), "--strict-crossrefs", "--json",
+            )
+            self.assertEqual(cp_pf.returncode, 0, cp_pf.stdout + cp_pf.stderr)
+            res = json.loads(cp_pf.stdout)
+            self.assertTrue(res["HARD_INVARIANTS"]["passed"], res["HARD_INVARIANTS"]["blockers"])
+            self.assertEqual(res["HARD_INVARIANTS"]["warnings"], [])
+            self.assertEqual(len(res["PLACEHOLDER_STATUS"]["pending_figure_placeholders"]), 2)
+
+            bk = root / "bk"
+            self.assertEqual(run_cli("snapshot", "--files", str(draft), str(s1), str(s2), "--out", str(bk)).returncode, 0)
+            cp_ad = run_cli(
+                "audit-diff", "--before", str(bk), "--draft", str(draft),
+                "--supp", str(s1), "--supp", str(s2), "--supp", str(s1), "--supp", str(draft),
+                "--refs", str(draft), "--strict-no-numeric-change", "--strict-crossrefs", "--json",
+            )
+            self.assertEqual(cp_ad.returncode, 0, cp_ad.stdout + cp_ad.stderr)
+            self.assertEqual(json.loads(cp_ad.stdout)["preflight"]["HARD_INVARIANTS"]["warnings"], [])
+
+    def test_c2_non_destructive_snapshot_overwrite(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            supp = root / "supp.md"
+            bk = root / "bk"
+            draft.write_text("v1 content\n", encoding="utf-8")
+            supp.write_text("supp v1\n", encoding="utf-8")
+            self.assertEqual(run_cli("snapshot", "--files", str(draft), "--out", str(bk)).returncode, 0)
+            orig_manifest = (bk / "manifest.json").read_text(encoding="utf-8")
+
+            draft.write_text("v2 content\n", encoding="utf-8")
+            real_copy2 = ms_reports.shutil.copy2
+            calls = {"n": 0}
+
+            def _flaky_copy2(src: Any, dst: Any, *a: Any, **kw: Any) -> Any:
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    raise OSError("simulated disk full")
+                return real_copy2(src, dst, *a, **kw)
+
+            with mock.patch.object(ms_reports.shutil, "copy2", side_effect=_flaky_copy2):
+                cp_fail = run_cli("snapshot", "--files", str(draft), str(supp), "--out", str(bk), "--overwrite")
+            self.assertEqual(cp_fail.returncode, 1)
+            self.assertIn("ERROR:", cp_fail.stderr)
+            # Previous backup & manifest remain intact and no temp staging dirs left behind
+            self.assertEqual((bk / "manifest.json").read_text(encoding="utf-8"), orig_manifest)
+            self.assertEqual((bk / "files" / "00_draft.md").read_text(encoding="utf-8"), "v1 content\n")
+            self.assertFalse(any(p.name.startswith(".files.") for p in bk.iterdir()))
+            # Previous snapshot still restores v1 cleanly
+            self.assertEqual(run_cli("restore", "--backup", str(bk)).returncode, 0)
+            self.assertEqual(draft.read_text(encoding="utf-8"), "v1 content\n")
+
+    def test_b3_placeholder_title_and_draft_legend_leak_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            d_bad = root / "bad.md"
+            d_bad.write_text(
+                "# Study\n\n## Results\nSee Fig. 1a.\n\n"
+                "<!-- FIGURE-PLACEHOLDER: Fig. 1 | status: pending-render -->\n"
+                "**Fig. 1 | Summary [TODO: finalize title].**\n"
+                "- **Panel a:** TODO: add scale bar and TBD colors.\n"
+                "- **Draft legend:** **a**, Metric [CITE] with [AUTHOR TO INSERT: n].\n"
+                "<!-- /FIGURE-PLACEHOLDER -->\n",
+                encoding="utf-8",
+            )
+            cp_bad = run_cli("preflight", "--draft", str(d_bad), "--json")
+            self.assertEqual(cp_bad.returncode, 1)
+            res_bad = json.loads(cp_bad.stdout)
+            blockers_txt = "\n".join(res_bad["HARD_INVARIANTS"]["blockers"])
+            warns_txt = "\n".join(res_bad["HARD_INVARIANTS"]["warnings"])
+            self.assertIn("[TODO: finalize title]", blockers_txt)
+            self.assertIn("[CITE]", blockers_txt)
+            self.assertNotIn("TBD", blockers_txt)
+            self.assertIn("[AUTHOR TO INSERT: n]", warns_txt)
+
+            d_ok = root / "ok.md"
+            d_ok.write_text(
+                "# Study\n\n## Results\nSee Fig. 1a.\n\n"
+                "<!-- FIGURE-PLACEHOLDER: Fig. 1 | status: pending-render -->\n"
+                "**Fig. 1 | Clean title.**\n"
+                "- **Panel a:** TODO: add scale bar and TBD colors.\n"
+                "- **Draft legend:** **a**, Clean legend text.\n"
+                "<!-- /FIGURE-PLACEHOLDER -->\n",
+                encoding="utf-8",
+            )
+            cp_ok = run_cli("preflight", "--draft", str(d_ok), "--json")
+            self.assertEqual(cp_ok.returncode, 0, cp_ok.stdout + cp_ok.stderr)
+
+    def test_c3_c11_c12_unclosed_report_placeholder_backtick_fields_and_init_run_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            draft.write_text("# Study\n", encoding="utf-8")
+            sha = hashlib.sha256(draft.read_bytes()).hexdigest()
+
+            r_unclosed = root / "07_figure_studio.md"
+            r_unclosed.write_text(
+                f"---\nskill: ms-figures\ngenerated_at: \"2026-12-13T00:00:00Z\"\nmanuscript_files:\n  - draft.md\n"
+                f"manuscript_sha256:\n  draft.md: \"{sha}\"\ntarget_venue: \"Nature\"\nself_review_status: PASSED\n"
+                f"recommendation_count: 1\n---\n\n### [FIG-01] Add Fig. 1\n- **Priority:** HIGH\n- **Category:** `new_figure`\n"
+                f"- **Target:** `draft.md :: Fig. 1`\n- **Status:** `proposed`\n- **Depends On:** `none`\n"
+                f"- **Potential Conflicts:** `none`\n- **Evidence & Rationale:** Needed.\n"
+                f"- **Action:**\n<!-- FIGURE-PLACEHOLDER: Fig. 1 | status: pending-render -->\n**Fig. 1 | Title.**\n"
+                f"- **Self-Review Check:** `VERIFIED` — ok.\n\n## Self-Review Audit Log\n- Checked 1.\n",
+                encoding="utf-8",
+            )
+            cp_c3 = run_cli("validate", str(r_unclosed), "--json")
+            self.assertEqual(cp_c3.returncode, 1)
+            self.assertIn("Unclosed FIGURE-PLACEHOLDER block in report.", json.loads(cp_c3.stdout)["errors"])
+
+            r_bt = root / "01_lit_novelty.md"
+            r_bt.write_text(
+                f"---\nskill: ms-novelty\ngenerated_at: \"2026-12-13T00:00:00Z\"\nmanuscript_files:\n  - draft.md\n"
+                f"manuscript_sha256:\n  draft.md: \"{sha}\"\ntarget_venue: \"Nature\"\nself_review_status: PASSED\n"
+                f"recommendation_count: 1\n---\n\n### [LIT-01] Add citation\n- **Priority:** ``\n- **Category:** `add_citation`\n"
+                f"- **Target:** `draft.md :: Results`\n- **Status:** ``\n- **Depends On:** `none`\n"
+                f"- **Potential Conflicts:** `none`\n- **Evidence & Rationale:** Needed.\n"
+                f"- **Action:** Cite.\n- **Self-Review Check:** `VERIFIED` — ok.\n\n## Self-Review Audit Log\n- Checked 1.\n",
+                encoding="utf-8",
+            )
+            cp_c11 = run_cli("validate", str(r_bt), "--json")
+            self.assertEqual(cp_c11.returncode, 1)
+            errs_c11 = "\n".join(json.loads(cp_c11.stdout)["errors"])
+            self.assertIn("Invalid Priority", errs_c11)
+            self.assertIn("Invalid Status", errs_c11)
+
+            # C12: init-run reports --reports-root (not --reports-dir)
+            cp_c12 = run_cli("init-run", "--reports-root", str(root / "no_parent" / "manuscript_reports"))
+            self.assertEqual(cp_c12.returncode, 1)
+            self.assertIn("--reports-root", cp_c12.stderr)
+            self.assertNotIn("--reports-dir", cp_c12.stderr)
+
+    def test_c4_b8_main_ref_count_link_refs_post_legends_and_paren_diag(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            draft = Path(td) / "draft.md"
+            draft.write_text(
+                "# Study Title\n\n"
+                "## Results\n\n"
+                "### Key Subheading\n"
+                "Main finding [1] links to [portal][2] with (alpha) and (beta) and (gamma) clauses.\n\n"
+                "## Figure Legends\n"
+                "**Fig. 1 | Title.** Legend text.\n\n"
+                "## Custom Appendix After Legends\n"
+                "Appendix mentions [3].\n\n"
+                "## References\n\n"
+                "1. Ref one.\n"
+                "2. Ref two.\n"
+                "3. Ref three.\n\n"
+                "[2]: https://example.org/portal\n",
+                encoding="utf-8",
+            )
+            cp_j = run_cli("preflight", "--draft", str(draft), "--json")
+            self.assertEqual(cp_j.returncode, 0, cp_j.stdout + cp_j.stderr)
+            res = json.loads(cp_j.stdout)
+            self.assertEqual(res["word_counts"]["main_ref_count"], 1)
+            self.assertEqual(res["word_counts"]["total_ref_count"], 3)
+            self.assertEqual(res["word_counts"]["results_subheading_count"], 1)
+            self.assertEqual(res["STYLE_DIAGNOSTICS"]["high_paren_sentences_ge3"], 1)
+
+            cp_txt = run_cli("preflight", "--draft", str(draft))
+            self.assertEqual(cp_txt.returncode, 0, cp_txt.stdout + cp_txt.stderr)
+            self.assertIn("paren>=3=1", cp_txt.stdout)
+
+    def test_c5_c6_restore_onto_directory_atomic_cleanup_and_non_utf8_cli_error(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            bk = root / "bk"
+            draft.write_text("# Original\n", encoding="utf-8")
+            self.assertEqual(run_cli("snapshot", "--files", str(draft), "--out", str(bk)).returncode, 0)
+            draft.unlink()
+            draft.mkdir()
+            cp_rest = run_cli("restore", "--backup", str(bk))
+            self.assertEqual(cp_rest.returncode, 1)
+            self.assertIn("ERROR:", cp_rest.stderr)
+            self.assertNotIn("Traceback", cp_rest.stderr)
+            self.assertFalse(any(".restore." in p.name for p in root.iterdir()))
+
+            # C5: write_text_atomic cleans up temp file when os.replace raises
+            target = root / "atomic.txt"
+            with mock.patch.object(ms_core.os, "replace", side_effect=OSError("replace boom")):
+                with self.assertRaises(OSError):
+                    ms_core.write_text_atomic(target, "hello\n")
+            self.assertFalse(any(p.name.startswith(".atomic.txt.tmp.") for p in root.iterdir()))
+
+            # C6: non-UTF-8 file fails cleanly with ERROR: and zero traceback
+            bad = root / "bad_utf8.md"
+            bad.write_bytes(b"\xff\xfe\x80\x81")
+            for cmd in (("preflight", "--draft", str(bad)), ("validate", str(bad))):
+                cp_bad = run_cli(*cmd)
+                self.assertEqual(cp_bad.returncode, 1)
+                self.assertIn("ERROR:", cp_bad.stderr)
+                self.assertNotIn("Traceback", cp_bad.stderr)
+
+    def test_c7_c9_archive_round_symlinks_and_broken_history_collision(self) -> None:
+        if os.name == "nt":
+            self.skipTest("POSIX symlink test")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            rdir = root / "manuscript_reports"
+            ext = root / "external"
+            rdir.mkdir()
+            ext.mkdir()
+            real_rep = ext / "real_01.md"
+            real_rep.write_text("# Report 1\n", encoding="utf-8")
+            sym_inside = rdir / "01_lit_novelty.md"
+            sym_inside.symlink_to(real_rep)
+            rep2 = rdir / "02_structure_cohesion.md"
+            rep2.write_text("# Report 2\n", encoding="utf-8")
+            sym_outside = ext / "02_structure_cohesion.md"
+            sym_outside.symlink_to(rep2)
+
+            # External symlink pointing inside rdir must be rejected
+            cp_ext = run_cli("archive-round", "--reports-dir", str(rdir), "--only", str(sym_outside))
+            self.assertEqual(cp_ext.returncode, 1)
+            self.assertIn("outside --reports-dir", cp_ext.stderr)
+
+            # C9: Broken symlink in history/ matching exact timestamp must be skipped cleanly
+            class _FixedDateTime(dt_mod.datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return dt_mod.datetime(2026, 12, 13, 12, 0, 0, tzinfo=tz)
+
+            hist = rdir / "history"
+            hist.mkdir()
+            (hist / "round_20261213_120000_w1").symlink_to(root / "does_not_exist")
+            with mock.patch.object(ms_reports.datetime, "datetime", _FixedDateTime):
+                cp_ok = run_cli(
+                    "archive-round", "--reports-dir", str(rdir), "--only", str(sym_inside), "--label", "w1", "--json"
+                )
+            self.assertEqual(cp_ok.returncode, 0, cp_ok.stdout + cp_ok.stderr)
+            arc = json.loads(cp_ok.stdout)
+            self.assertTrue(arc["archive_dir"].endswith("round_20261213_120000_w1_2"))
+            self.assertEqual(arc["moved_files"], ["01_lit_novelty.md"])
+            self.assertTrue(rep2.is_file())
+
+    def test_c8_c10_renumber_fenced_refs_and_single_duplicate_heading_error(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            draft.write_text(
+                "# Study\n\n## Results\nCite [2] before [1].\n\n## References\n\n"
+                "1. First ref.\n"
+                "```text\n"
+                "2. Not a duplicate ref entry.\n"
+                "```\n"
+                "2. Second ref.\n\n"
+                "```text\n"
+                "1. Trailing fenced numbered item.\n"
+                "```\n",
+                encoding="utf-8",
+            )
+            cp = run_cli("renumber", "--draft", str(draft), "--citations", "--json")
+            self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+            out_txt = draft.read_text(encoding="utf-8")
+            self.assertIn("Cite [1] before [2].", out_txt)
+            self.assertIn("1. Second ref.", out_txt)
+            self.assertIn("2. First ref.", out_txt)
+            self.assertIn("2. Not a duplicate ref entry.", out_txt)
+            self.assertIn("1. Trailing fenced numbered item.", out_txt)
+
+            # C10: same-file duplicate Note/Table headings each report once (not twice)
+            d_dup = root / "dup_draft.md"
+            s_dup = root / "dup_supp.md"
+            d_dup.write_text("# Study\n\n## Results\nSee Supplementary Note 2 and Supplementary Note 1, Supplementary Table 2 and Supplementary Table 1.\n", encoding="utf-8")
+            s_dup.write_text(
+                "## Supplementary Note 1\nA.\n\n## Supplementary Note 1\nB.\n\n## Supplementary Note 2\nC.\n\n"
+                "## Supplementary Table 1\nA.\n\n## Supplementary Table 1\nB.\n\n## Supplementary Table 2\nC.\n",
+                encoding="utf-8",
+            )
+            cp_n = run_cli("renumber", "--draft", str(d_dup), "--supp", str(s_dup), "--supp-notes")
+            self.assertEqual(cp_n.returncode, 1)
+            self.assertEqual(cp_n.stderr.count("Duplicate Supplementary Note 1"), 1, cp_n.stderr)
+            cp_t = run_cli("renumber", "--draft", str(d_dup), "--supp", str(s_dup), "--supp-tables")
+            self.assertEqual(cp_t.returncode, 1)
+            self.assertEqual(cp_t.stderr.count("Duplicate Supplementary Table 1"), 1, cp_t.stderr)
+
+    def test_c14_installer_expanduser_and_atomic_replace(self) -> None:
+        if os.name == "nt":
+            self.skipTest("POSIX symlink test")
+        installer = SCRIPTS_DIR / "install.py"
+        with tempfile.TemporaryDirectory() as td:
+            fake_root = Path(td)
+            sub_home = fake_root / "myhome"
+            sub_home.mkdir()
+            env = os.environ.copy()
+            env["HOME"] = str(fake_root)
+            cp_tilde = subprocess.run(
+                [sys.executable, str(installer), "--target", "claude", "--home", "~/myhome"],
+                capture_output=True, text=True, check=False, env=env,
+            )
+            self.assertEqual(cp_tilde.returncode, 0, cp_tilde.stderr)
+            skill_link = sub_home / ".claude" / "skills" / "ms-studio"
+            self.assertTrue(skill_link.is_symlink())
+            # Replace with third-party symlink and atomically replace via --force
+            other_dir = fake_root / "other_skill"
+            other_dir.mkdir()
+            skill_link.unlink()
+            skill_link.symlink_to(other_dir)
+            cp_force = subprocess.run(
+                [sys.executable, str(installer), "--target", "claude", "--home", "~/myhome", "--force"],
+                capture_output=True, text=True, check=False, env=env,
+            )
+            self.assertEqual(cp_force.returncode, 0, cp_force.stderr)
+            self.assertEqual(Path(os.path.realpath(skill_link)), (PLUGIN_ROOT / "skills" / "ms-studio").resolve())
+            self.assertFalse(any(".tmp." in p.name for p in (sub_home / ".claude" / "skills").iterdir()))
+
+    def test_r2_high1_renumber_unclosed_placeholder_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 1. Draft with unclosed FIGURE-PLACEHOLDER under --citations
+            d_unc = root / "draft_unc.md"
+            d_unc_orig = (
+                "# Study\n\n## Results\nCite [2] before [1].\n\n"
+                "<!-- FIGURE-PLACEHOLDER: Fig. 1 | status: pending-render -->\n"
+                "**Fig. 1 | Unclosed placeholder.**\n\n"
+                "## References\n\n1. First.\n2. Second.\n"
+            )
+            d_unc.write_text(d_unc_orig, encoding="utf-8")
+            cp_d = run_cli("renumber", "--draft", str(d_unc), "--citations")
+            self.assertEqual(cp_d.returncode, 1)
+            self.assertIn("Unclosed FIGURE-PLACEHOLDER", cp_d.stderr)
+            self.assertEqual(d_unc.read_text(encoding="utf-8"), d_unc_orig)
+
+            # 2. Shared-bib supplement with unclosed FIGURE-PLACEHOLDER under --citations
+            d_ok = root / "draft_ok.md"
+            s_unc = root / "supp_unc.md"
+            d_ok_orig = "# Study\n\n## Results\nCite [2] before [1].\n\n## References\n\n1. First.\n2. Second.\n"
+            s_unc_orig = (
+                "# Supplementary Information\n\nRef [2] is discussed.\n\n"
+                "<!-- FIGURE-PLACEHOLDER: Supplementary Fig. 1 | status: pending-render -->\n"
+                "**Supplementary Fig. 1 | Unclosed supp placeholder.**\n"
+            )
+            d_ok.write_text(d_ok_orig, encoding="utf-8")
+            s_unc.write_text(s_unc_orig, encoding="utf-8")
+            cp_sc = run_cli("renumber", "--draft", str(d_ok), "--supp", str(s_unc), "--citations")
+            self.assertEqual(cp_sc.returncode, 1)
+            self.assertIn("Unclosed FIGURE-PLACEHOLDER", cp_sc.stderr)
+            self.assertEqual(d_ok.read_text(encoding="utf-8"), d_ok_orig)
+            self.assertEqual(s_unc.read_text(encoding="utf-8"), s_unc_orig)
+
+            # 3. Unclosed FIGURE-PLACEHOLDER under --supp-notes
+            d_n = root / "draft_notes.md"
+            s_n = root / "supp_notes.md"
+            d_n_orig = "# Study\n\n## Results\nSee Supplementary Note 2 and Supplementary Note 1.\n"
+            s_n_orig = (
+                "## Supplementary Note 1\nFirst.\n\n## Supplementary Note 2\nSecond.\n\n"
+                "<!-- FIGURE-PLACEHOLDER: Supplementary Fig. 1 | status: pending-render -->\n"
+                "**Supplementary Fig. 1 | Unclosed in notes.**\n"
+            )
+            d_n.write_text(d_n_orig, encoding="utf-8")
+            s_n.write_text(s_n_orig, encoding="utf-8")
+            cp_sn = run_cli("renumber", "--draft", str(d_n), "--supp", str(s_n), "--supp-notes")
+            self.assertEqual(cp_sn.returncode, 1)
+            self.assertIn("Unclosed FIGURE-PLACEHOLDER", cp_sn.stderr)
+            self.assertEqual(d_n.read_text(encoding="utf-8"), d_n_orig)
+            self.assertEqual(s_n.read_text(encoding="utf-8"), s_n_orig)
+
+    def test_r2_med2_audit_diff_untouched_draft_fallback_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            past_ts = dt_mod.datetime.now(dt_mod.timezone.utc).timestamp() - 600
+
+            # (a) Mismatched older --draft must NOT bypass an edited snapshotted draft
+            draft = root / "draft.md"
+            old_draft = root / "old_draft.md"
+            supp = root / "supplement.md"
+            draft.write_text("# Study\n\n## Results\nScore was 99.1%.\n", encoding="utf-8")
+            old_draft.write_text("# Old Study\n\n## Results\nScore was 80.0%.\n", encoding="utf-8")
+            os.utime(old_draft, (past_ts, past_ts))
+            supp.write_text("# Supplement\n\n## Supplementary Note 1\nDetails.\n", encoding="utf-8")
+
+            bk1 = root / "bk1"
+            self.assertEqual(run_cli("snapshot", "--out", str(bk1), "--files", str(draft), str(supp)).returncode, 0)
+            draft.write_text("# Study\n\n## Results\nTODO: broken edit.\n", encoding="utf-8")
+            cp_bad = run_cli("audit-diff", "--before", str(bk1), "--draft", str(old_draft), "--supp", str(supp))
+            self.assertEqual(cp_bad.returncode, 1)
+            self.assertIn("not included in snapshot", cp_bad.stderr)
+
+            # (b) Untouched un-snapshotted --draft with a newly created tracked --supp succeeds
+            draft2 = root / "draft_untouched.md"
+            draft2.write_text("# Study\n\n## Results\nMain metric is 42.\n", encoding="utf-8")
+            os.utime(draft2, (past_ts, past_ts))
+            new_supp = root / "supplement_new.md"
+            bk2 = root / "bk2"
+            self.assertEqual(run_cli("snapshot", "--out", str(bk2), "--files", str(new_supp)).returncode, 0)
+            new_supp.write_text("# Supplement\n\n## Supplementary Note 1\nNew check n = 12.\n", encoding="utf-8")
+            cp_ok = run_cli("audit-diff", "--before", str(bk2), "--draft", str(draft2), "--supp", str(new_supp), "--json")
+            self.assertEqual(cp_ok.returncode, 0, cp_ok.stdout + cp_ok.stderr)
+            res = json.loads(cp_ok.stdout)
+            self.assertTrue(res["passed"])
+            self.assertTrue(
+                any("using it as its own untouched baseline" in w for w in res["preflight"]["HARD_INVARIANTS"]["warnings"])
+            )
+
+    def test_r2_med3_restore_symlink_loop_fails_cleanly(self) -> None:
+        if os.name == "nt":
+            self.skipTest("POSIX symlink test")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            draft.write_text("# Study\n\n## Results\nHello.\n", encoding="utf-8")
+            bk = root / "bk"
+            self.assertEqual(run_cli("snapshot", "--out", str(bk), "--files", str(draft)).returncode, 0)
+
+            bk_entry = bk / "files" / "00_draft.md"
+            loop_b = bk / "files" / "loop_b"
+            bk_entry.unlink()
+            bk_entry.symlink_to(loop_b)
+            loop_b.symlink_to(bk_entry)
+
+            cp = run_cli("restore", "--backup", str(bk), "--dry-run")
+            self.assertEqual(cp.returncode, 1)
+            self.assertIn("ERROR: Invalid snapshot backup entry", cp.stderr)
+            self.assertNotIn("Traceback", cp.stderr)
+
+    def test_r2_low4_draft_supp_fig_placeholder_spelling_checked(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            draft.write_text(
+                "# Study\n\n## Results\nWe analysed colour behaviour across cohorts (Supplementary Fig. 1).\n\n"
+                "<!-- FIGURE-PLACEHOLDER: Supplementary Fig. 1 | status: pending-render -->\n"
+                "**Supplementary Fig. 1 | Normalized color behavior.**\n"
+                "- **Panels a-b**: summary.\n"
+                "- **Draft legend:** Normalized color behavior across samples.\n"
+                "<!-- /FIGURE-PLACEHOLDER -->\n",
+                encoding="utf-8",
+            )
+            cp = run_cli("preflight", "--draft", str(draft), "--spelling", "uk", "--json")
+            self.assertEqual(cp.returncode, 1)
+            res = json.loads(cp.stdout)
+            blockers = " ".join(res["HARD_INVARIANTS"]["blockers"])
+            self.assertNotIn("Unclosed", blockers)
+            self.assertIn("color", blockers)
+            self.assertIn("behavior", blockers)
+            self.assertIn("normalized", blockers)
+
+    def test_r2_low5_low6_replace_and_snapshot_rollback_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # [LOW-6]: non-OSError during snapshot commit rolls back and removes fresh empty out_dir
+            draft = root / "draft.md"
+            draft.write_text("# Study\n", encoding="utf-8")
+            out_dir = root / "fresh_snap"
+            with mock.patch.object(ms_reports, "write_text_atomic", side_effect=KeyboardInterrupt("abort")):
+                with self.assertRaises(KeyboardInterrupt):
+                    run_cli("snapshot", "--out", str(out_dir), "--files", str(draft))
+            self.assertFalse(out_dir.exists())
+
+            # [LOW-5]: failing _create_symlink during --force replace preserves existing symlink
+            if os.name != "nt":
+                import install as ms_install  # type: ignore[import-not-found]
+
+                sub_home = root / "home"
+                plugins_dst = sub_home / ".gemini" / "config" / "plugins"
+                plugins_dst.mkdir(parents=True)
+                other_dir = root / "other"
+                other_dir.mkdir()
+                existing_link = plugins_dst / "manuscript-studio"
+                existing_link.symlink_to(other_dir)
+                with mock.patch.object(
+                    ms_install, "_create_symlink", side_effect=RuntimeError("WinError 1314")
+                ) as mock_create:
+                    buf_err = io.StringIO()
+                    with contextlib.redirect_stderr(buf_err):
+                        rc = ms_install.main(["--target", "antigravity", "--home", str(sub_home), "--force"])
+                self.assertEqual(rc, 1)
+                self.assertTrue(mock_create.called)
+                self.assertTrue(mock_create.call_args.args[1].name.startswith(".manuscript-studio.tmp."))
+                self.assertIn("WinError 1314", buf_err.getvalue())
+                self.assertTrue(existing_link.is_symlink())
+                self.assertEqual(Path(os.path.realpath(existing_link)), other_dir.resolve())
 
 
 if __name__ == "__main__":

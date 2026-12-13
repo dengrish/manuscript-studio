@@ -15,7 +15,7 @@ Before auditing individual sections, verify that the manuscript tells **one cohe
 ## 1. Title, Headings, Subheadings & Figure Titles
 
 - **Manuscript Title:** Name the core discovery, method, or resource specifically within the venue's character/word cap (see `venue_guides.md`). Avoid vague filler (`"A comprehensive study of..."`, `"Novel insights into..."`), colons separating redundant halves, and unexplained acronyms.
-- **Results Section Headings & Subheadings:** Write **declarative claim-based headings** that state *what was found*, not generic topic labels (`"Analysis of host range"` -> `"Receptor-binding protein divergence predicts cross-genus host range"`). Reading the Title + Results subheadings alone should trace the paper's full logical arc. Keep grammatical parallelism and respect venue character limits (e.g., `<= 60` chars for *Nature* Portfolio).
+- **Results Section Headings & Subheadings:** Write **declarative claim-based headings** that state *what was found*, not generic topic labels (`"Analysis of host range"` -> `"Receptor-binding protein divergence predicts cross-genus host range"`). Reading the Title + Results subheadings alone should trace the paper's full logical arc. Keep grammatical parallelism and respect venue character limits (e.g., `<= 40` chars for flagship *Nature*, `<= 60` chars for *Nature* Sister/*Methods*; see [venue_guides.md](venue_guides.md) §1).
 - **Figure Titles:** One concise, bold declarative sentence (`**Fig. 1 | ...**`) faithful to *all* panels in the figure and bounded by the evidence ceiling (no causal verbs for correlational panels; no degraded or truncated Extended Data titles). Separate the title cleanly from methodological panel descriptions.
 
 ---
@@ -54,10 +54,7 @@ Match the sequence of Results subsections to the active paper archetype (`venue_
 - **Question → Approach (brief) → Quantified Finding → Control / Takeaway:** Open each subsection with the specific hypothesis or question; give just enough methodological intuition so a reader understands what was tested (push algorithmic minutiae to Methods); report the primary quantified contrast with comparator and uncertainty; close with the key control, caveat, or takeaway.
 - **One Claim per Paragraph (`Context → Content → Conclusion`) & Gopen–Swan Flow:** Dedicate each paragraph to one clear claim (opening with familiar context in the **topic position**, presenting the core evidence in the middle, and placing the new finding or implication in the **stress position** at the end).
 - **Explicit Inter-Section Bridges:** Connect consecutive Results subsections so each new subsection grows logically out of the question, mechanism, or boundary left open by the preceding one—avoiding a disconnected checklist of experiments.
-- **Main Text vs. Supplement Triage (`scidedense`):**
-  - Keep **core story findings, primary comparators, anchor denominators, and negative controls/caveats** on retained claims in Main Results.
-  - Move **ablation grids, parameter sensitivity sweeps, secondary subgroup splits, and refuted tangential checks** to named `Supplementary Notes` / `Supplementary Tables` / `Extended Data Figures`—leaving a concise 1-sentence qualitative summary + exact Supplement pointer in Main Results.
-  - Keep **1–2 headline takeaways per 0–3 panel subsection**; for `>=4`-panel figures, anchor one primary quantified contrast per panel and route secondary checks to Supplement.
+- **Main Text vs. Supplement Triage (`scidedense`):** Follow [writing_contract.md](writing_contract.md) §3 (`scidedense` Rules 1–2) for what to keep in Main Results vs. offload losslessly with a quantified takeaway and exact Supplement/Display pointer. Keep **1–2 headline takeaways per 0–3 panel subsection**; for `>=4`-panel figures, anchor one primary quantified contrast per panel and route secondary checks to Supplement.
 - **Cross-Section Movement:** Reorder Results subsections whenever a different logical arc eliminates forward references or clarifies causality. Verify that every metric, cohort, and acronym is introduced before its first use.
 
 ---
@@ -114,7 +111,6 @@ Figure legends exist to **decode visual encodings cleanly and reproducibly**, no
 
 ## 10. Venue Companion Frontmatter & Cover Letter Alignment
 
-When the target venue requires companion structural pieces (`venue_guides.md` §1) or a `COVER_LETTER.md` is present, audit them against the **Vertical Story Spine** (§0) and exact venue caps:
-- **Cell Press:** `Highlights` (3–4 standalone bullets, `<=85` chars each), `eTOC blurb` (`<=50`w), explicit `### Limitations of the study` subsection, and `STAR Methods` (`Resource availability` + `Key resources table` + `Quantification and statistical analysis`).
-- **Science / PNAS / PLOS:** `One-sentence summary` (`<=125` chars, *Science*); `Significance Statement` (`<=120`w, *PNAS*); non-specialist `Author Summary` (150–200w, *PLOS*).
+When the target venue requires companion structural pieces or a `COVER_LETTER.md` is present, audit them against the **Vertical Story Spine** (§0):
+- **Venue Companion Frontmatter & Required Subsections:** Verify all required venue pieces and exact length caps against [venue_guides.md](venue_guides.md) §1.
 - **Cover Letter (`COVER_LETTER.md`):** Pitches the exact same headline advance and venue fit as the Title/Abstract, bounded honestly by the Results controls without overclaiming.

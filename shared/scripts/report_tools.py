@@ -33,6 +33,19 @@ from ms_reports import (  # noqa: E402
 )
 
 
+def _add_preflight_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--supp", action="append", default=[])
+    p.add_argument("--refs")
+    p.add_argument("--numbers", help="Optional numbers.json to verify {{placeholder}} key bindings.")
+    p.add_argument("--max-main-words", type=int, default=0)
+    p.add_argument("--max-abstract-words", type=int, default=0)
+    p.add_argument("--max-legend-words", type=int, default=0)
+    p.add_argument("--max-ed-legend-words", type=int, default=0)
+    p.add_argument("--spelling", choices=["auto", "uk", "us"], default="auto")
+    p.add_argument("--allow-spelling", action="append", default=[], help="Proper-noun term(s) exempt from UK/US spelling checks (repeatable).")
+    p.add_argument("--strict-crossrefs", action="store_true", help="Promote advisory display-item cross-reference & panel mismatches to hard blockers.")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Deterministic tooling for manuscript-studio.")
     sub = p.add_subparsers(dest="command", required=True)
@@ -98,16 +111,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run read-only HARD_INVARIANTS (incl. sequential order checks), PLACEHOLDER_STATUS & STYLE_DIAGNOSTICS.",
     )
     p_pre.add_argument("--draft", required=True)
-    p_pre.add_argument("--supp", action="append", default=[])
-    p_pre.add_argument("--refs")
-    p_pre.add_argument("--numbers", help="Optional numbers.json to verify {{placeholder}} key bindings.")
-    p_pre.add_argument("--max-main-words", type=int, default=0)
-    p_pre.add_argument("--max-abstract-words", type=int, default=0)
-    p_pre.add_argument("--max-legend-words", type=int, default=0)
-    p_pre.add_argument("--max-ed-legend-words", type=int, default=0)
-    p_pre.add_argument("--spelling", choices=["auto", "uk", "us"], default="auto")
-    p_pre.add_argument("--allow-spelling", action="append", default=[], help="Proper-noun term(s) exempt from UK/US spelling checks (repeatable).")
-    p_pre.add_argument("--strict-crossrefs", action="store_true", help="Promote advisory display-item cross-reference & panel mismatches to hard blockers.")
+    _add_preflight_args(p_pre)
     p_pre.add_argument("--json", action="store_true")
     p_pre.set_defaults(func=cmd_preflight)
 
@@ -116,23 +120,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_aud.add_argument("--after", help="Optional override directory for edited files.")
     p_aud.add_argument("--draft", help="Explicit live draft path (overrides filename auto-detection).")
     p_aud.add_argument("--shelved", help="Path to SHELVED_RESULTS.md (or legacy CUT_FINDINGS.md).")
-    p_aud.add_argument("--supp", action="append", default=[])
-    p_aud.add_argument("--refs")
-    p_aud.add_argument("--numbers", help="Optional numbers.json to verify {{placeholder}} key bindings.")
-    p_aud.add_argument("--max-main-words", type=int, default=0)
-    p_aud.add_argument("--max-abstract-words", type=int, default=0)
-    p_aud.add_argument("--max-legend-words", type=int, default=0)
-    p_aud.add_argument("--max-ed-legend-words", type=int, default=0)
-    p_aud.add_argument("--spelling", choices=["auto", "uk", "us"], default="auto")
-    p_aud.add_argument("--allow-spelling", action="append", default=[], help="Proper-noun term(s) exempt from UK/US spelling checks (repeatable).")
-    p_aud.add_argument("--strict-crossrefs", action="store_true", help="Promote advisory display-item cross-reference & panel mismatches to hard blockers.")
+    _add_preflight_args(p_aud)
     p_aud.add_argument("--strict-no-numeric-change", action="store_true", help="Fail if any numeric token changed (polish-only mode).")
     p_aud.add_argument("--json", action="store_true")
     p_aud.set_defaults(func=cmd_audit_diff)
 
     p_ren = sub.add_parser(
         "renumber",
-        help="Transactional bijection-verified sequential renumbering of citations, Supplementary Notes, and Supplementary Tables (all three by default; main/ED figures stay read-only via preflight).",
+        help="Transactional bijection-verified sequential renumbering of citations, Supplementary Notes, and Supplementary Tables (all three by default; Main/Extended Data/Supplementary Figures and Main/Extended Data Tables stay read-only via preflight).",
     )
     p_ren.add_argument("--draft", required=True)
     p_ren.add_argument("--supp", action="append", default=[])
@@ -192,7 +187,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return int(args.func(args))
+    try:
+        return int(args.func(args))
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

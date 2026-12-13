@@ -14,13 +14,13 @@ description: >-
 
 Audit the manuscript's overall narrative architecture, section-by-section presentation, cross-section flow, and Main-vs-Supplement placement, then recommend concrete structural rewrites (from targeted reordering up to full re-architecture when a much stronger story emerges). **Strictly read-only on manuscript files.**
 
-*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
+*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md`; see `report_contract.md` §0 for cross-agent tool mappings.)*
 
 Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2, §5), [section_guidelines.md](../../shared/references/section_guidelines.md), and [venue_guides.md](../../shared/references/venue_guides.md) before starting.
 
 ## Guardrails
 
-1. **Read-Only on Manuscript Files:** Write ONLY `<run_dir>/02_structure_cohesion.md` (plus optional `<run_dir>/skill_feedback/ms-structure.md` per `report_contract.md` §5, where `<run_dir>` is passed by `/ms-studio`/`/ms-review` or initialized standalone via `report_tools.py init-run`). Never edit manuscript files.
+1. **Read-Only on Manuscript Files:** Write ONLY `<run_dir>/02_structure_cohesion.md` (plus optional `<run_dir>/skill_feedback/ms-structure.md` per `report_contract.md` §5). Never edit manuscript files.
 2. **Evidence & Logical-Order Integrity:** Never invent findings to smooth a story arc, and never propose moving a result ahead of a metric, cohort, or control required to understand it.
 3. **No Cosmetic Churn or Architectural Oscillation:** If a section is already well structured and cohesive, mark it `KEEP` (and emit `0` cards if the whole manuscript is converged). On repeat runs where prior `IMPLEMENTATION_LOG.md` / `manuscript_reports/DEFERRED_BACKLOG.md` records a settled Option A/B architecture, do **not** propose a new Option B `full_rearchitecture` reversing it unless a concrete new structural defect exists.
 
@@ -28,7 +28,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2
 
 ### Step 1 — Discover Bundle & Build Current Reverse Outline
 1. Locate `draft.md` (or `*.template.md`), `SUPPLEMENTARY*.md`, `REFERENCES*.md`, `COVER_LETTER.md` / `COVER_LETTER*.md` (if present), and any local `verify_*.py` (noting hard word/heading/legend caps). Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --agent "<antigravity|claude|codex>" --model "<active_model_id>" --label ms-structure` per `report_contract.md` §1) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
-2. **Optional Wave-1 Context (Standalone-Safe):** If active Wave-1 reports exist in `<run_dir>/`, read them as factual context (`01` novelty framing, `04` narrowed/`FALSE_FALSIFICATION_RISK` claims, `06` rescues, `08` consistency/caps, `09` referee structural critiques, `10` tool alignment, `11` big-picture reframings). If Wave 1 was already synthesized and archived (or a prior completed run exists), read the latest `IMPLEMENTATION_LOG.md`, `EXPERIMENT_LOG.md`, and root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` (or legacy `<run_dir>/DEFERRED_BACKLOG.md`) so your structure builds on settled outcomes and respects rejected items. Verify quotes directly, link active Wave-1 IDs in `Depends On` / `Potential Conflicts`, and never treat unexecuted proposals as settled facts.
+2. **Optional Wave-1 Context (Standalone-Safe):** Per `report_contract.md` §1, read active Wave-1 reports in `<run_dir>/` (`01`, `04`, `06`, `08`–`11`—framing, narrowed claims, rescues, caps, critiques) plus latest `IMPLEMENTATION_LOG.md`, `EXPERIMENT_LOG.md`, and root `manuscript_reports/DEFERRED_BACKLOG.md` to build on settled outcomes; verify quotes directly and cite active Wave-1 IDs in `Depends On` / `Potential Conflicts`.
 3. Run `report_tools.py preflight --draft "<draft_path>" [--supp "<supp_path>" ...] [--refs "<refs_path>"] [--numbers "<numbers_json>"]` (read-only) to capture current Abstract, Main Body, Legend, and venue-telemetry counts plus active venue profile & archetype (`venue_guides.md`).
 4. Build a **Current Reverse Outline & Vertical Spine Check** in the report:
    - Manuscript title + every `##` / `###` heading + every figure/table title (`Fig. N`, `Extended Data Fig. N`, `Table N`, or `<!-- FIGURE-PLACEHOLDER -->`);

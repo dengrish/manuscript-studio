@@ -11,7 +11,11 @@ from pathlib import Path
 from typing import Any
 
 from ms_core import (
+    BRACKET_CITE_RE,
     CAPTION_START_RE,
+    HR_RE,
+    LINK_REF_DEF_RE,
+    MASK_TOKEN_RE,
     MdLine,
     check_unclosed_blocks,
     collect_link_ref_labels,
@@ -84,9 +88,6 @@ def _split_inline_refs(scanned: list[MdLine]) -> tuple[str, str, str]:
     )
 
 
-_MASK_TOKEN_RE = re.compile(r"\x00MSK(\d+)\x00")
-
-
 def _is_comment_mask(idx: int, saved: list[str], starts_in_comment: bool) -> bool:
     if idx < 0 or idx >= len(saved):
         return False
@@ -96,7 +97,7 @@ def _is_comment_mask(idx: int, saved: list[str], starts_in_comment: bool) -> boo
 def _strip_comment_masks(segment: str, saved: list[str], *, starts_in_comment: bool = False) -> str:
     if "\x00MSK" not in segment:
         return segment
-    return _MASK_TOKEN_RE.sub(
+    return MASK_TOKEN_RE.sub(
         lambda m: "" if _is_comment_mask(int(m.group(1)), saved, starts_in_comment) else m.group(0),
         segment,
     )
@@ -109,7 +110,7 @@ def _leading_ws_comment_end(line: str, saved: list[str], *, starts_in_comment: b
         if line[pos] in " \t":
             pos += 1
             continue
-        m = _MASK_TOKEN_RE.match(line, pos)
+        m = MASK_TOKEN_RE.match(line, pos)
         if m and _is_comment_mask(int(m.group(1)), saved, starts_in_comment):
             pos = m.end()
             continue
@@ -128,7 +129,6 @@ def _parse_ref_entries(refs_text: str) -> tuple[str, dict[int, tuple[str, str]],
     in_trailing = False
 
     ref_entry_re = re.compile(r"^(\s*(?:\[(\d+)\]|\*\*(\d+)\.\*\*|(\d+)\.)\s+)(.*)$")
-    hr_re = re.compile(r"^\s*[-*_]{3,}\s*$")
     ref_cont_id_re = re.compile(
         r"^(?:[<\[]?\s*(?:https?://|doi\s*:|pmid\s*:|pmcid\s*:|arxiv\s*:|biorxiv\s*:|medrxiv\s*:|10\.\d{4,9}/)"
         r"|\[[^\]]+\]\(\s*https?://)",
@@ -145,7 +145,7 @@ def _parse_ref_entries(refs_text: str) -> tuple[str, dict[int, tuple[str, str]],
         if i < len(scanned_refs) and (scanned_refs[i].in_comment or scanned_refs[i].in_frontmatter or scanned_refs[i].in_fence):
             continue
         clean_i = scanned_refs[i].clean_text if i < len(scanned_refs) else l
-        if seen_first_entry and hr_re.match(clean_i):
+        if seen_first_entry and HR_RE.match(clean_i):
             break
         if not clean_i.strip():
             scan_saw_blank = True
@@ -167,6 +167,23 @@ def _parse_ref_entries(refs_text: str) -> tuple[str, dict[int, tuple[str, str]],
         if idx < len(scanned_refs) and scanned_refs[idx].in_frontmatter:
             header_lines.append(ln)
             continue
+        if idx < len(scanned_refs) and scanned_refs[idx].in_fence:
+            if (
+                not in_trailing
+                and cur_id is not None
+                and saw_blank_after_entry
+                and not ln.startswith((" ", "\t"))
+                and idx > last_entry_idx
+            ):
+                in_trailing = True
+            if in_trailing:
+                trailing_lines.append(ln)
+            elif cur_id is None:
+                header_lines.append(ln)
+            else:
+                entries[cur_id][1].append(ln)
+                saw_blank_after_entry = False
+            continue
         clean_ln = scanned_refs[idx].clean_text if idx < len(scanned_refs) else ln
         is_full_cmt = idx < len(scanned_refs) and scanned_refs[idx].in_comment
         has_cmt_here = is_full_cmt or (clean_ln != ln)
@@ -181,16 +198,16 @@ def _parse_ref_entries(refs_text: str) -> tuple[str, dict[int, tuple[str, str]],
             and idx > last_entry_idx
             and not ref_cont_id_re.match(clean_ln.strip())
         ):
-            if not has_cmt_here and re.match(r"^\s*\[[^\]]+\]:\s+\S", ln):
+            if not has_cmt_here and LINK_REF_DEF_RE.match(ln):
                 link_defs.append(ln)
                 continue
             in_trailing = True
             trailing_lines.append(ln)
             continue
-        if not has_cmt_here and re.match(r"^\s*\[[^\]]+\]:\s+\S", ln):
+        if not has_cmt_here and LINK_REF_DEF_RE.match(ln):
             link_defs.append(ln)
             continue
-        if cur_id is not None and not is_full_cmt and hr_re.match(clean_ln):
+        if cur_id is not None and not is_full_cmt and HR_RE.match(clean_ln):
             in_trailing = True
             trailing_lines.append(ln)
             continue
@@ -259,11 +276,8 @@ def _rewrite_citations_in_prose(
     out: list[str] = []
     for ln in scanned:
         if (
-            ln.in_fence
-            or ln.in_math
+            ln.is_opaque
             or ln.in_refs
-            or ln.in_frontmatter
-            or ln.in_comment
             or _PANDOC_DIV_RE.match(ln.clean_text.strip())
             or re.match(r"^\s*\[\d+\]:", ln.clean_text)
         ):
@@ -291,7 +305,7 @@ def _rewrite_citations_in_prose(
 
             ph_rewritten = _PH_REF_CITE_RE.sub(_ph_ref_repl, ph_masked)
             if placeholder_warnings is not None:
-                for m_bare in re.finditer(r"\[(\d+(?:\s*[–-]\s*\d+)?(?:\s*,\s*\d+(?:\s*[–-]\s*\d+)?)*)\]", ph_masked):
+                for m_bare in BRACKET_CITE_RE.finditer(ph_masked):
                     if any(s <= m_bare.start() and m_bare.end() <= e for s, e in remapped_spans):
                         continue
                     ph_pfx = _strip_comment_masks(ph_masked[: m_bare.start()], ph_saved, starts_in_comment=ln.starts_in_comment)
@@ -323,7 +337,7 @@ def _rewrite_citations_in_prose(
                 return m.group(0)
             return _compress_citation_nums([mapping[n] for n in old_nums])
 
-        rewritten = re.sub(r"\[(\d+(?:\s*[–-]\s*\d+)?(?:\s*,\s*\d+(?:\s*[–-]\s*\d+)?)*)\]", _repl, masked)
+        rewritten = BRACKET_CITE_RE.sub(_repl, masked)
         out.append(unmask_spans(rewritten, saved) + ending)
     return "".join(out)
 
@@ -438,7 +452,7 @@ def _find_heading_blocks(
     subsecs: dict[int, set[str]] = collections.defaultdict(set)
 
     for idx, ln in enumerate(scanned):
-        if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter or ln.in_comment or ln.heading_level <= 0:
+        if ln.is_opaque or ln.in_refs or ln.heading_level <= 0:
             continue
         s = ln.clean_text.strip()
         if _PANDOC_DIV_RE.match(s):
@@ -459,7 +473,7 @@ def _find_heading_blocks(
         end_idx = len(scanned)
         for j in range(blk["start_idx"] + 1, len(scanned)):
             ln = scanned[j]
-            if ln.in_fence or ln.in_math or ln.in_frontmatter or ln.in_comment:
+            if ln.is_opaque:
                 continue
             if j in block_start_set or (0 < ln.heading_level <= lvl):
                 end_idx = j
@@ -469,7 +483,7 @@ def _find_heading_blocks(
             sub_re = re.compile(rf"^#{{{lvl + 1},6}}\s+(?:Section\s+|§\s*)?({blk['num']}\.\d+(?:\.\d+)*)\b", re.IGNORECASE)
             for j in range(blk["start_idx"] + 1, end_idx):
                 ln = scanned[j]
-                if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter or ln.in_comment:
+                if ln.is_opaque or ln.in_refs:
                     continue
                 ms = sub_re.match(ln.clean_text.strip())
                 if ms:
@@ -481,11 +495,19 @@ def _find_heading_blocks(
         dom_lvl = blocks[0]["level"]
         for j in range(blocks[0]["start_idx"] + 1, blocks[-1]["start_idx"]):
             ln = scanned[j]
-            if ln.in_fence or ln.in_math or ln.in_frontmatter or ln.in_comment:
+            if ln.is_opaque:
                 continue
             if 0 < ln.heading_level <= dom_lvl and j not in block_start_set:
                 non_contig.append((ln.lineno, ln.clean_text.strip()))
     return blocks, dups, subsecs, non_contig, mixed_levels
+
+
+def _unclosed_placeholder_errors(phs: list[dict[str, Any]]) -> list[str]:
+    return [
+        f"{ph['file']} line {ph['start_line']}: Unclosed FIGURE-PLACEHOLDER block for '{ph['label']}'."
+        for ph in phs
+        if ph.get("unclosed")
+    ]
 
 
 def _plan_display_family_renumber(
@@ -508,6 +530,9 @@ def _plan_display_family_renumber(
         if unc_errs:
             return {"status": "error", "mapping": {}, "errors": unc_errs}
         phs, ph_l, leg_l = extract_figure_placeholders(sc, p.name)
+        unc_ph_errs = _unclosed_placeholder_errors(phs)
+        if unc_ph_errs:
+            return {"status": "error", "mapping": {}, "errors": unc_ph_errs}
         scans[p] = sc
         ph_maps[p] = (phs, ph_l, leg_l)
         all_phs.extend(phs)
@@ -526,7 +551,7 @@ def _plan_display_family_renumber(
     if all(k == v for k, v in mapping.items()):
         if not no_reorder:
             for p in all_paths:
-                reord, did_reord = _reorder_family_blocks_in_text(buffers[p], family)
+                _, did_reord = _reorder_family_blocks_in_text(buffers[p], family)
                 if did_reord:
                     needs_reorder = True
                     break
@@ -555,7 +580,7 @@ def _plan_display_family_renumber(
         all_subsecs: dict[int, set[str]] = collections.defaultdict(set)
         note_line_sets: dict[Path, set[int]] = {}
         for p in all_paths:
-            blocks, dups, subsecs, non_contig, mixed_lvl = _find_heading_blocks(
+            blocks, _, subsecs, non_contig, mixed_lvl = _find_heading_blocks(
                 scans[p], _SUPP_NOTE_HEADING_RE, collect_subsecs=True
             )
             owned_lines: set[int] = set()
@@ -563,8 +588,6 @@ def _plan_display_family_renumber(
                 for j in range(blk["start_idx"], blk["end_idx"]):
                     owned_lines.add(j)
             note_line_sets[p] = owned_lines
-            for dup_num, dup_ln in dups:
-                errors.append(f"{p.name} line {dup_ln}: Duplicate {label} {dup_num} heading definition.")
             for blk in blocks:
                 if blk["num"] in global_note_defs:
                     errors.append(
@@ -574,7 +597,7 @@ def _plan_display_family_renumber(
                     global_note_defs[blk["num"]] = f"{p.name}:{blk['start_line']}"
             # Also check standalone bold Note definitions for duplicates
             for ln in scans[p]:
-                if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter or ln.in_comment:
+                if ln.is_opaque or ln.in_refs:
                     continue
                 s = ln.clean_text.strip()
                 if s.startswith("|") or re.match(r"^[-*]\s+", s) or _PANDOC_DIV_RE.match(s):
@@ -607,7 +630,7 @@ def _plan_display_family_renumber(
         for p in all_paths:
             owned = note_line_sets.get(p, set())
             for idx, ln in enumerate(scans[p]):
-                if idx in owned or ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter or ln.in_comment:
+                if idx in owned or ln.is_opaque or ln.in_refs:
                     continue
                 if ln.heading_level > 0:
                     m_dh = re.match(r"^#+\s+(?:Section\s+|§\s*)?(\d+)(?:\.\d+)*\b", ln.clean_text.strip(), re.IGNORECASE)
@@ -618,7 +641,7 @@ def _plan_display_family_renumber(
         for p in all_paths:
             lrefs = collect_link_ref_labels(scans[p])
             for ln in scans[p]:
-                if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter or ln.in_comment or ln.heading_level > 0:
+                if ln.is_opaque or ln.in_refs or ln.heading_level > 0:
                     continue
                 if _PANDOC_DIV_RE.match(ln.clean_text.strip()):
                     continue
@@ -645,11 +668,9 @@ def _plan_display_family_renumber(
     elif family == "supp_table":
         global_tbl_defs: dict[int, str] = {}
         for p in all_paths:
-            t_blocks, t_dups, _, t_non_contig, t_mixed_lvl = _find_heading_blocks(
+            _, _, _, t_non_contig, t_mixed_lvl = _find_heading_blocks(
                 scans[p], _SUPP_TABLE_DEF_HEADING_RE, collect_subsecs=False
             )
-            for dup_num, dup_ln in t_dups:
-                errors.append(f"{p.name} line {dup_ln}: Duplicate {label} {dup_num} heading definition.")
             if not no_reorder and t_mixed_lvl:
                 errors.append(
                     f"{p.name}: Mixed heading levels across {label} headings; "
@@ -662,7 +683,7 @@ def _plan_display_family_renumber(
                     "pass --no-reorder-sections or move sections manually."
                 )
             for ln in scans[p]:
-                if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter or ln.in_comment:
+                if ln.is_opaque or ln.in_refs:
                     continue
                 s = ln.clean_text.strip()
                 if s.startswith("|") or re.match(r"^[-*]\s+", s) or _PANDOC_DIV_RE.match(s):
@@ -700,7 +721,7 @@ def _reorder_contiguous_lines_by_key(text: str, key_re: re.Pattern[str]) -> str:
     changed = False
     while i < n:
         ln = scanned[i]
-        if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter or ln.in_comment:
+        if ln.is_opaque or ln.in_refs:
             i += 1
             continue
         m = key_re.match(ln.clean_text)
@@ -712,7 +733,7 @@ def _reorder_contiguous_lines_by_key(text: str, key_re: re.Pattern[str]) -> str:
         items: list[tuple[int, int, str]] = []
         while j < n:
             lj = scanned[j]
-            if lj.in_fence or lj.in_math or lj.in_refs or lj.in_frontmatter or lj.in_comment:
+            if lj.is_opaque or lj.in_refs:
                 break
             if (len(lj.raw) - len(lj.raw.lstrip(" \t"))) != base_indent:
                 break
@@ -774,7 +795,7 @@ def _reorder_bold_caption_blocks_in_text(text: str, bold_def_re: re.Pattern[str]
     i = 0
     while i < n:
         ln = scanned[i]
-        if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter or ln.in_comment:
+        if ln.is_opaque or ln.in_refs:
             i += 1
             continue
         s = ln.clean_text.strip()
@@ -789,7 +810,7 @@ def _reorder_bold_caption_blocks_in_text(text: str, bold_def_re: re.Pattern[str]
         j = i + 1
         while j < n:
             cl = scanned[j]
-            if cl.in_fence or cl.in_frontmatter or cl.in_math or cl.in_refs or cl.in_comment:
+            if cl.is_opaque or cl.in_refs:
                 break
             cs = cl.clean_text.strip()
             if not cs:
@@ -804,12 +825,12 @@ def _reorder_bold_caption_blocks_in_text(text: str, bold_def_re: re.Pattern[str]
         if (
             k < n
             and (k - j) <= 1
-            and not (scanned[k].in_fence or scanned[k].in_math or scanned[k].in_refs or scanned[k].in_frontmatter or scanned[k].in_comment)
+            and not (scanned[k].is_opaque or scanned[k].in_refs)
             and scanned[k].clean_text.strip().startswith("|")
         ):
             while (
                 k < n
-                and not (scanned[k].in_fence or scanned[k].in_math or scanned[k].in_refs or scanned[k].in_frontmatter or scanned[k].in_comment)
+                and not (scanned[k].is_opaque or scanned[k].in_refs)
                 and scanned[k].clean_text.strip().startswith("|")
             ):
                 k += 1
@@ -854,7 +875,7 @@ def _reorder_bold_caption_blocks_in_text(text: str, bold_def_re: re.Pattern[str]
                 and not _PANDOC_DIV_RE.match(ps)
                 and not CAPTION_START_RE.match(ps)
                 and not _STANDALONE_BOLD_ANCHOR_RE.match(ps)
-                and not re.fullmatch(r"[-*_]{3,}", ps)
+                and not HR_RE.match(ps)
             ):
                 continue
         changed = True
@@ -911,7 +932,7 @@ def _rewrite_display_family_in_text(
 
     out_lines: list[str] = []
     for idx, ln in enumerate(scanned):
-        if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter or ln.in_comment:
+        if ln.is_opaque or ln.in_refs:
             out_lines.append(ln.raw)
             continue
         if _PANDOC_DIV_RE.match(ln.clean_text.strip()) or re.match(r"^\s*\[(?!\^)[^\]]+\]:\s+\S", ln.clean_text):
@@ -1224,7 +1245,12 @@ def cmd_renumber(args: argparse.Namespace) -> int:
     if do_cites:
         draft_link_refs = collect_link_ref_labels(draft_scan)
         before_refs, inline_refs, after_refs = _split_inline_refs(draft_scan)
-        _, d_ph_lines, d_leg_lines = extract_figure_placeholders(draft_scan, draft_path.name)
+        d_phs, d_ph_lines, d_leg_lines = extract_figure_placeholders(draft_scan, draft_path.name)
+        d_unc_ph = _unclosed_placeholder_errors(d_phs)
+        if d_unc_ph:
+            for ue in d_unc_ph:
+                print(f"ERROR: {ue} Aborting.", file=sys.stderr)
+            return 1
         draft_cited_raw, draft_malformed = _extract_numbered_citations(draft_scan, d_ph_lines, d_leg_lines)
         if draft_malformed:
             for m_ln, m_inner in draft_malformed:
@@ -1334,7 +1360,12 @@ def cmd_renumber(args: argparse.Namespace) -> int:
                         for ue in s_unclosed:
                             print(f"ERROR: {ue} Aborting.", file=sys.stderr)
                         return 1
-                    _, sph, sleg = extract_figure_placeholders(sscan, sp.name)
+                    sphs, sph, sleg = extract_figure_placeholders(sscan, sp.name)
+                    s_unc_ph = _unclosed_placeholder_errors(sphs)
+                    if s_unc_ph:
+                        for ue in s_unc_ph:
+                            print(f"ERROR: {ue} Aborting.", file=sys.stderr)
+                        return 1
                     scited_raw, smal = _extract_numbered_citations(sscan, sph, sleg)
                     if smal:
                         for m_ln, m_inner in smal:

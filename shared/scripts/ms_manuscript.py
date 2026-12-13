@@ -13,8 +13,11 @@ from pathlib import Path
 from typing import Any
 
 from ms_core import (
+    BRACKET_CITE_RE,
     CAPTION_SEP,
     CAPTION_START_RE,
+    HR_RE,
+    MASK_TOKEN_RE,
     MdLine,
     PANEL_CONT_RE,
     check_unclosed_blocks,
@@ -277,7 +280,7 @@ DEF_ANCHOR_PATTERNS: list[tuple[str, str]] = [
 def _count_words(text: str) -> int:
     cleaned = re.sub(r"!\[[^\]]*\]\([^)]+\)", " ", text)
     cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
-    cleaned = re.sub(r"\[\d+(?:\s*[–-]\s*\d+)?(?:\s*,\s*\d+(?:\s*[–-]\s*\d+)?)*\]", " ", cleaned)
+    cleaned = BRACKET_CITE_RE.sub(" ", cleaned)
     cleaned = re.sub(r"[*_`#>|]", " ", cleaned)
     return len(re.findall(r"[A-Za-z0-9]+(?:[.,'’–-][A-Za-z0-9]+)*", cleaned))
 
@@ -463,7 +466,7 @@ def _legend_list_section_lines(scanned: list[MdLine]) -> set[int]:
     contents_level = 0
     lines: set[int] = set()
     for ln in scanned:
-        if ln.in_fence or ln.in_math or ln.in_frontmatter or ln.in_comment or ln.in_refs:
+        if ln.is_opaque or ln.in_refs:
             continue
         if ln.heading_level > 0:
             htxt = re.sub(r"\s+#+$", "", ln.clean_text[ln.heading_level :].strip())
@@ -491,7 +494,7 @@ def _extract_prose_only(lines: list[MdLine], excluded_lines: set[int]) -> str:
     i = 0
     while i < len(lines):
         ln = lines[i]
-        if ln.in_fence or ln.in_math or ln.in_frontmatter or ln.in_comment or ln.lineno in excluded_lines:
+        if ln.is_opaque or ln.lineno in excluded_lines:
             if not ln.in_comment:
                 in_caption = False
             i += 1
@@ -506,7 +509,7 @@ def _extract_prose_only(lines: list[MdLine], excluded_lines: set[int]) -> str:
             out.append("")
             i += 1
             continue
-        if s.startswith("#") or s.startswith("|") or s.startswith("![") or _PANDOC_DIV_RE.match(s) or re.fullmatch(r"[-*_]{3,}", s):
+        if s.startswith("#") or s.startswith("|") or s.startswith("![") or _PANDOC_DIV_RE.match(s) or HR_RE.match(s):
             in_caption = False
             i += 1
             continue
@@ -566,7 +569,7 @@ def _extract_legends(
                     j = k
                     continue
                 break
-            if nxt.startswith(("#", "![", "<!--", "|")) or _PANDOC_DIV_RE.match(nxt) or re.fullmatch(r"[-*_]{3,}", nxt) or _is_cap_start(nxt, cln.lineno):
+            if nxt.startswith(("#", "![", "<!--", "|")) or _PANDOC_DIV_RE.match(nxt) or HR_RE.match(nxt) or _is_cap_start(nxt, cln.lineno):
                 break
             para.append(nxt)
             used_lines.add(cln.lineno)
@@ -588,7 +591,7 @@ def _extract_legends(
     i = 0
     while i < len(scanned):
         ln = scanned[i]
-        if ln.in_fence or ln.in_frontmatter or ln.in_math or ln.in_comment or ln.in_refs or ln.lineno in ph_lines:
+        if ln.is_opaque or ln.in_refs or ln.lineno in ph_lines:
             i += 1
             continue
         s = ln.clean_text.strip()
@@ -735,7 +738,7 @@ def _split_gfm_cells(row: str) -> list[str]:
 
 def _check_gfm_tables(scanned: list[MdLine]) -> list[str]:
     issues: list[str] = []
-    lines = [ln for ln in scanned if not ln.in_fence and not ln.in_math and not ln.in_frontmatter and not ln.in_comment]
+    lines = [ln for ln in scanned if not ln.is_opaque]
     i = 0
     while i < len(lines) - 1:
         ln, nxt = lines[i], lines[i + 1]
@@ -841,7 +844,7 @@ def _collect_defined_anchors(
     for scanned in scanned_files:
         leg_list_lines = _legend_list_section_lines(scanned)
         for ln in scanned:
-            if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter or ln.in_comment:
+            if ln.is_opaque or ln.in_refs:
                 continue
             s = ln.clean_text.strip()
             if ln.lineno in leg_list_lines and re.match(r"^[-*]\s+", s):
@@ -874,7 +877,7 @@ def _mask_md_links_and_images_for_display(
         dest = m.group(1).strip().strip("<>")
         if dest.lower().startswith(("http://", "https://")):
             return _save(m.group(0))
-        m_msk = re.fullmatch(r"\x00MSK(\d+)\x00", dest)
+        m_msk = MASK_TOKEN_RE.fullmatch(dest)
         if m_msk and int(m_msk.group(1)) < len(saved) and saved[int(m_msk.group(1))].lower().startswith(("http://", "https://")):
             return _save(m.group(0))
         return m.group(0)
@@ -912,7 +915,7 @@ def _collect_cited_anchors(
     leg_list_lines = _legend_list_section_lines(scanned)
 
     for ln in scanned:
-        if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter or ln.in_comment:
+        if ln.is_opaque or ln.in_refs:
             continue
         if ln.lineno in placeholder_lines and ln.lineno not in legend_lines:
             continue
@@ -1086,7 +1089,7 @@ def _find_bracketed_year_typos(
     hits: list[tuple[int, str]] = []
     link_refs = collect_link_ref_labels(scanned)
     for ln in scanned:
-        if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter or ln.in_comment:
+        if ln.is_opaque or ln.in_refs:
             continue
         if ln.lineno in ph_lines and ln.lineno not in legend_lines:
             continue
@@ -1127,20 +1130,23 @@ def _classify_supp_bib(sscan: list[MdLine]) -> str:
 
 
 def _extract_numbered_citations(
-    scanned: list[MdLine], ph_lines: set[int], legend_lines: set[int]
+    scanned: list[MdLine],
+    ph_lines: set[int],
+    legend_lines: set[int],
+    defined_link_refs: set[str] | None = None,
 ) -> tuple[list[int], list[tuple[int, str]]]:
     found: list[int] = []
     malformed: list[tuple[int, str]] = []
-    link_refs = collect_link_ref_labels(scanned)
+    link_refs = defined_link_refs if defined_link_refs is not None else collect_link_ref_labels(scanned)
     for ln in scanned:
-        if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter or ln.in_comment:
+        if ln.is_opaque or ln.in_refs:
             continue
         if ln.lineno in ph_lines and ln.lineno not in legend_lines:
             continue
         if _PANDOC_DIV_RE.match(ln.clean_text.strip()) or re.match(r"^\s*\[\d+\]:", ln.clean_text):
             continue
         masked, _ = mask_spans(ln.clean_text, defined_link_refs=link_refs)
-        for m in re.finditer(r"\[(\d+(?:\s*[–-]\s*\d+)?(?:\s*,\s*\d+(?:\s*[–-]\s*\d+)?)*)\]", masked):
+        for m in BRACKET_CITE_RE.finditer(masked):
             inner = m.group(1)
             if _is_non_citation_prefix(masked[: m.start()], inner):
                 continue
@@ -1153,7 +1159,6 @@ def _extract_numbered_citations(
 
 def _extract_reference_ids(scanned_sources: list[tuple[list[MdLine], bool]]) -> set[int]:
     ids: set[int] = set()
-    hr_re = re.compile(r"^\s*[-*_]{3,}\s*$")
     for scanned, is_ext_refs in scanned_sources:
         has_refs_heading = any(ln.in_refs for ln in scanned)
         seen_entry = False
@@ -1164,7 +1169,7 @@ def _extract_reference_ids(scanned_sources: list[tuple[list[MdLine], bool]]) -> 
             if ln.in_fence or ln.in_frontmatter or ln.in_comment:
                 continue
             if ln.in_refs or (is_ext_refs and not has_refs_heading):
-                if seen_entry and hr_re.match(ln.clean_text):
+                if seen_entry and HR_RE.match(ln.clean_text):
                     in_trailing = True
                     continue
                 if in_trailing:
@@ -1219,7 +1224,7 @@ def _compute_style_diagnostics(prose: str) -> dict[str, Any]:
             if w < 3:
                 continue
             sent_lengths.append(w)
-            s_no_cite = re.sub(r"\[\d+(?:\s*[–-]\s*\d+)?(?:\s*,\s*\d+(?:\s*[–-]\s*\d+)?)*\]", " ", s)
+            s_no_cite = BRACKET_CITE_RE.sub(" ", s)
             s_no_refs = _SUPP_NOTE_SUBSEC_RE.sub(" ", s_no_cite)
             for pat, bucket in CITE_DISPLAY_PATTERNS:
                 s_no_refs = re.sub(pat, " ", s_no_refs, flags=0 if bucket in {"fig", "table"} else re.IGNORECASE)
@@ -1272,7 +1277,7 @@ def _strip_true_citations(line: str, defined_link_refs: set[str] | None = None) 
             return m.group(0)
         return " "
 
-    cleaned = re.sub(r"\[(\d+(?:\s*[–-]\s*\d+)?(?:\s*,\s*\d+(?:\s*[–-]\s*\d+)?)*)\]", _blank, masked)
+    cleaned = BRACKET_CITE_RE.sub(_blank, masked)
     return unmask_spans(cleaned, saved)
 
 
@@ -1367,7 +1372,7 @@ def _extract_template_placeholders(text: str) -> collections.Counter[str]:
     counts: collections.Counter[str] = collections.Counter()
     in_bib_entry = False
     for ln in scanned:
-        if ln.in_fence or ln.in_math or ln.in_frontmatter or ln.in_comment:
+        if ln.is_opaque:
             continue
         if ln.in_refs:
             if not ln.clean_text.strip():
@@ -1390,7 +1395,7 @@ def _extract_template_placeholders(text: str) -> collections.Counter[str]:
 def _has_malformed_template_tokens(scanned: list[MdLine]) -> bool:
     _, ph_lines, legend_lines = extract_figure_placeholders(scanned, "")
     for ln in scanned:
-        if ln.in_fence or ln.in_math or ln.in_refs or ln.in_frontmatter or ln.in_comment:
+        if ln.is_opaque or ln.in_refs:
             continue
         if ln.lineno in ph_lines and ln.lineno not in legend_lines:
             continue
@@ -1404,30 +1409,18 @@ def _has_malformed_template_tokens(scanned: list[MdLine]) -> bool:
 def _flatten_numbers_keys(obj: Any, prefix: str = "") -> tuple[set[str], set[str]]:
     scalar_keys: set[str] = set()
     null_keys: set[str] = set()
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            full = f"{prefix}.{k}" if prefix else str(k)
-            if isinstance(v, (dict, list)):
-                if v:
-                    sk, nk = _flatten_numbers_keys(v, full)
-                    scalar_keys.update(sk)
-                    null_keys.update(nk)
-            elif v is None:
-                null_keys.add(full)
-            else:
-                scalar_keys.add(full)
-    elif isinstance(obj, list):
-        for idx, v in enumerate(obj):
-            full = f"{prefix}.{idx}" if prefix else str(idx)
-            if isinstance(v, (dict, list)):
-                if v:
-                    sk, nk = _flatten_numbers_keys(v, full)
-                    scalar_keys.update(sk)
-                    null_keys.update(nk)
-            elif v is None:
-                null_keys.add(full)
-            else:
-                scalar_keys.add(full)
+    items = obj.items() if isinstance(obj, dict) else (enumerate(obj) if isinstance(obj, list) else ())
+    for k, v in items:
+        full = f"{prefix}.{k}" if prefix else str(k)
+        if isinstance(v, (dict, list)):
+            if v:
+                sk, nk = _flatten_numbers_keys(v, full)
+                scalar_keys.update(sk)
+                null_keys.update(nk)
+        elif v is None:
+            null_keys.add(full)
+        else:
+            scalar_keys.add(full)
     return scalar_keys, null_keys
 
 
@@ -1473,16 +1466,25 @@ def run_preflight_analysis(
     allow_spelling: list[str] | None = None,
     check_local_images: bool = True,
 ) -> dict[str, Any]:
+    draft_res = draft_path.resolve()
+    refs_res = refs_path.resolve() if refs_path is not None else None
+    if refs_res is not None and refs_res == draft_res:
+        refs_path = None
+        refs_res = None
     draft_text = read_text_utf8(draft_path)
     draft_scan, unclosed_draft, unclosed_draft_math = scan_markdown(draft_text)
-    supp_items: list[tuple[str, str, list[MdLine], bool, bool]] = []
-    supp_dir_map: dict[str, Path] = {}
+    draft_link_refs = collect_link_ref_labels(draft_scan)
+    supp_items: list[tuple[Path, str, str, list[MdLine], bool, bool]] = []
+    seen_supp_paths: set[Path] = set()
     for sp in supp_paths:
-        if sp.is_file():
-            stxt = read_text_utf8(sp)
+        sp_res = sp.resolve()
+        if sp_res == draft_res or (refs_res is not None and sp_res == refs_res) or sp_res in seen_supp_paths:
+            continue
+        seen_supp_paths.add(sp_res)
+        if sp_res.is_file():
+            stxt = read_text_utf8(sp_res)
             sc, unc, unc_m = scan_markdown(stxt)
-            supp_items.append((sp.name, stxt, sc, unc, unc_m))
-            supp_dir_map[sp.name] = sp.parent
+            supp_items.append((sp_res, sp_res.name, stxt, sc, unc, unc_m))
     refs_scan: list[MdLine] | None = None
     refs_unc_f = False
     refs_unc_m = False
@@ -1496,7 +1498,7 @@ def run_preflight_analysis(
     # 1. Code fences, unclosed display math, unclosed HTML comments & GFM tables
     blockers.extend(check_unclosed_blocks(draft_scan, unclosed_draft, unclosed_draft_math, draft_path.name))
     blockers.extend(f"{draft_path.name}: {iss}" for iss in _check_gfm_tables(draft_scan))
-    for sname, _, sscan, sunc, sunc_m in supp_items:
+    for _, sname, _, sscan, sunc, sunc_m in supp_items:
         blockers.extend(check_unclosed_blocks(sscan, sunc, sunc_m, sname))
         blockers.extend(f"{sname}: {iss}" for iss in _check_gfm_tables(sscan))
     if refs_path and refs_scan is not None:
@@ -1504,25 +1506,26 @@ def run_preflight_analysis(
 
     # 2. Figure placeholders
     draft_phs, draft_ph_lines, draft_leg_lines = extract_figure_placeholders(draft_scan, draft_path.name)
-    all_phs = list(draft_phs)
-    supp_ph_map: dict[str, tuple[set[int], set[int]]] = {}
-    for sname, _, sscan, _, _ in supp_items:
+    supp_phs: list[dict[str, Any]] = []
+    supp_ph_map: dict[Path, tuple[set[int], set[int]]] = {}
+    for sp, sname, _, sscan, _, _ in supp_items:
         sphs, sph_lines, sleg_lines = extract_figure_placeholders(sscan, sname)
-        all_phs.extend(sphs)
-        supp_ph_map[sname] = (sph_lines, sleg_lines)
+        supp_phs.extend(sphs)
+        supp_ph_map[sp] = (sph_lines, sleg_lines)
+    all_phs = list(draft_phs) + supp_phs
     for ph in all_phs:
         if ph.get("unclosed"):
             blockers.append(f"{ph['file']} line {ph['start_line']}: Unclosed FIGURE-PLACEHOLDER block for '{ph['label']}'.")
 
-    # 3. Prose advisory / TODO leaks
-    leak_sources = [(draft_path.name, draft_scan, draft_ph_lines)] + [
-        (sn, sc, supp_ph_map[sn][0]) for sn, _, sc, _, _ in supp_items
+    # 3. Prose advisory / TODO leaks (applies to prose AND placeholder title / Draft legend lines)
+    leak_sources = [(draft_path.name, draft_scan, draft_ph_lines, draft_leg_lines)] + [
+        (sn, sc, supp_ph_map[sp][0], supp_ph_map[sp][1]) for sp, sn, _, sc, _, _ in supp_items
     ]
     if refs_path and refs_scan is not None:
-        leak_sources.append((refs_path.name, refs_scan, set()))
-    for fname, fscan, fph in leak_sources:
+        leak_sources.append((refs_path.name, refs_scan, set(), set()))
+    for fname, fscan, fph, fleg in leak_sources:
         for ln in fscan:
-            if ln.in_fence or ln.in_math or ln.in_frontmatter or ln.in_comment or ln.lineno in fph:
+            if ln.is_opaque or (ln.lineno in fph and ln.lineno not in fleg):
                 continue
             masked, _ = mask_spans(ln.clean_text, mask_links=False, mask_urls=True, mask_code=True, mask_math=True)
             m = PROSE_LEAK_RE.search(masked)
@@ -1534,13 +1537,13 @@ def run_preflight_analysis(
     # 4. Template token syntax (draft + supplements), optional --numbers binding, & sibling template detection
     if _has_malformed_template_tokens(draft_scan):
         blockers.append(f"{draft_path.name}: Malformed or unmatched '{{{{...}}}}' template token.")
-    for sname, _, sscan, _, _ in supp_items:
+    for _, sname, _, sscan, _, _ in supp_items:
         if _has_malformed_template_tokens(sscan):
             blockers.append(f"{sname}: Malformed or unmatched '{{{{...}}}}' template token.")
     numbers_binding: dict[str, Any] | None = None
     if numbers_path is not None:
         all_tpl = _extract_template_placeholders(draft_text)
-        for _, stxt, _, _, _ in supp_items:
+        for _, _, stxt, _, _, _ in supp_items:
             all_tpl += _extract_template_placeholders(stxt)
         referenced_keys = {tok[2:-2] for tok in all_tpl}
         try:
@@ -1614,12 +1617,12 @@ def run_preflight_analysis(
     # 5. Cross-reference anchors, placeholder panels & read-only sequential order verification
     # Advisory [WARN] by default (semantically verified by /ms-consistency); hard [BLOCKER] when --strict-crossrefs is passed
     xref_sink = blockers if strict_crossrefs else warnings
-    defined, ph_panels = _collect_defined_anchors([draft_scan] + [sc for _, _, sc, _, _ in supp_items], all_phs)
+    defined, ph_panels = _collect_defined_anchors([draft_scan] + [sc for _, _, _, sc, _, _ in supp_items], all_phs)
     has_supp_files = len(supp_items) > 0
     draft_order: dict[str, list[int]] = {}
     for idx, (fname, fscan, fph, fleg) in enumerate(
         [(draft_path.name, draft_scan, draft_ph_lines, draft_leg_lines)]
-        + [(sn, sc, supp_ph_map[sn][0], supp_ph_map[sn][1]) for sn, _, sc, _, _ in supp_items]
+        + [(sn, sc, supp_ph_map[sp][0], supp_ph_map[sp][1]) for sp, sn, _, sc, _, _ in supp_items]
     ):
         cited, cited_panels, order = _collect_cited_anchors(fscan, fph, fleg)
         if idx == 0:
@@ -1655,23 +1658,25 @@ def run_preflight_analysis(
     # 6. Numbered citation integrity & sequential order (main/shared-bib + independent-bib Supplements)
     for y_ln, y_val in _find_bracketed_year_typos(draft_scan, draft_ph_lines, draft_leg_lines):
         warnings.append(f"{draft_path.name} line {y_ln}: Possible bracketed publication year '[{y_val}]' instead of '({y_val})'.")
-    for sn, _, sscan, _, _ in supp_items:
-        for y_ln, y_val in _find_bracketed_year_typos(sscan, *supp_ph_map[sn]):
+    for sp, sn, _, sscan, _, _ in supp_items:
+        for y_ln, y_val in _find_bracketed_year_typos(sscan, *supp_ph_map[sp]):
             warnings.append(f"{sn} line {y_ln}: Possible bracketed publication year '[{y_val}]' instead of '({y_val})'.")
-    draft_cited_refs, draft_malformed_cites = _extract_numbered_citations(draft_scan, draft_ph_lines, draft_leg_lines)
+    draft_cited_refs, draft_malformed_cites = _extract_numbered_citations(
+        draft_scan, draft_ph_lines, draft_leg_lines, defined_link_refs=draft_link_refs
+    )
     for m_ln, m_inner in draft_malformed_cites:
         blockers.append(f"{draft_path.name} line {m_ln}: Malformed citation range '[{m_inner}]' (reversed or invalid span).")
     cited_refs = list(draft_cited_refs)
-    indep_supps: list[tuple[str, list[MdLine]]] = []
-    for sn, _, sscan, _, _ in supp_items:
+    indep_supps: list[tuple[Path, str, list[MdLine]]] = []
+    for sp, sn, _, sscan, _, _ in supp_items:
         bib_mode = _classify_supp_bib(sscan)
         if bib_mode in {"shared", "s_prefixed_shared"}:
-            s_refs, s_mal = _extract_numbered_citations(sscan, *supp_ph_map[sn])
+            s_refs, s_mal = _extract_numbered_citations(sscan, *supp_ph_map[sp])
             for m_ln, m_inner in s_mal:
                 blockers.append(f"{sn} line {m_ln}: Malformed citation range '[{m_inner}]' (reversed or invalid span).")
             cited_refs.extend(s_refs)
         else:
-            indep_supps.append((sn, sscan))
+            indep_supps.append((sp, sn, sscan))
     ref_sources: list[tuple[list[MdLine], bool]] = [(draft_scan, False)]
     if refs_scan is not None:
         ref_sources.append((refs_scan, True))
@@ -1697,8 +1702,8 @@ def run_preflight_analysis(
         warnings.append("Numbered citations found in prose but no References entries were parsed (pass --refs if external).")
 
     # Independent-bibliography Supplements (e.g. Nature / Nature Methods SI) verified against their own References
-    for sn, sscan in indep_supps:
-        si_cited, si_mal = _extract_numbered_citations(sscan, *supp_ph_map[sn])
+    for sp, sn, sscan in indep_supps:
+        si_cited, si_mal = _extract_numbered_citations(sscan, *supp_ph_map[sp])
         for m_ln, m_inner in si_mal:
             blockers.append(f"{sn} line {m_ln}: Malformed citation range '[{m_inner}]' (reversed or invalid span).")
         si_defined = _extract_reference_ids([(sscan, False)])
@@ -1736,6 +1741,8 @@ def run_preflight_analysis(
     main_body_words = 0
     main_prose_chunks: list[str] = []
     spelling_chunks: list[str] = []
+    results_sub_lens: list[int] = []
+    main_ref_lines: list[MdLine] = []
 
     has_intro = any(_classify_section(s["heading"]) == "intro" for s in sections)
     has_abstract = any(_classify_section(s["heading"]) == "abstract" for s in sections)
@@ -1771,6 +1778,7 @@ def run_preflight_analysis(
                 seen_results_or_discussion = True
 
         if role == "preamble":
+            main_ref_lines.extend(sec["lines"])
             if not has_abstract and prose.strip():
                 def _is_preamble_meta(p: str) -> bool:
                     if re.match(r"^\*\*(?:Authors?|Affiliations?|Correspondence|Keywords)\b", p, re.IGNORECASE):
@@ -1819,6 +1827,7 @@ def run_preflight_analysis(
                     elif len(paras) >= 1:
                         abstract_words += _count_words("\n\n".join(paras))
         elif role == "abstract":
+            main_ref_lines.extend(sec["lines"])
             split_idx = _find_end_abstract_idx(sec["lines"])
             if split_idx is not None:
                 abs_part = _extract_prose_only(sec["lines"][:split_idx], prose_excluded_lines)
@@ -1836,21 +1845,28 @@ def run_preflight_analysis(
                         abs_hdr = f"{'#' * sec.get('level', 2)} {sec['heading']}".strip()
                         unsplit_abstract_info = (len(abs_paras), aw, abs_hdr, int(sec.get("heading_line", 1)))
         elif role in {"intro", "results", "discussion"}:
+            main_ref_lines.extend(sec["lines"])
             main_body_words += _count_words(prose)
             main_prose_chunks.append(prose)
-        elif role == "other" and not seen_post_body and prose.strip():
-            seen_results_or_discussion = True
-            main_body_words += _count_words(prose)
-            main_prose_chunks.append(prose)
+            if role == "results":
+                sub_lvl = int(sec.get("level", 2)) + 1
+                for sln in sec["lines"]:
+                    if not sln.is_opaque and sln.heading_level == sub_lvl:
+                        sh_txt = re.sub(r"\s+#+$", "", sln.clean_text[sub_lvl:].strip())
+                        if sh_txt:
+                            results_sub_lens.append(len(sh_txt))
+        elif role == "other" and not seen_post_body:
+            main_ref_lines.extend(sec["lines"])
+            if prose.strip():
+                seen_results_or_discussion = True
+                main_body_words += _count_words(prose)
+                main_prose_chunks.append(prose)
 
     if max_abstract_words > 0 and abstract_words > max_abstract_words:
         blockers.append(f"Abstract word count ({abstract_words}) exceeds hard cap ({max_abstract_words}).")
     if max_main_words > 0 and main_body_words > max_main_words:
         blockers.append(f"Main body word count ({main_body_words}) exceeds hard cap ({max_main_words}).")
 
-    for leg in main_legends + ed_legends:
-        if leg.get("source") == "placeholder" and leg.get("text"):
-            spelling_chunks.append(leg["text"])
     if max_legend_words > 0:
         for leg in main_legends:
             if leg["words"] > max_legend_words:
@@ -1861,8 +1877,8 @@ def run_preflight_analysis(
                 blockers.append(f"Extended Data Legend '{leg['label']}' ({leg['words']}w, line {leg['line']}) exceeds hard cap ({max_ed_legend_words}w).")
 
     # 8. UK/US spelling consistency (blocking when explicitly locked uk/us; warning in auto mode)
-    all_link_refs = collect_link_ref_labels(draft_scan)
-    for sn, _, sscan, _, _ in supp_items:
+    all_link_refs = set(draft_link_refs)
+    for sp, _, _, sscan, _, _ in supp_items:
         all_link_refs.update(collect_link_ref_labels(sscan))
         for sec in _split_sections(sscan):
             if _classify_section(sec["heading"]) != "references":
@@ -1871,16 +1887,15 @@ def run_preflight_analysis(
                 sp_raw = "\n".join(
                     ln.clean_text
                     for ln in sec["lines"]
-                    if not ln.in_math and not ln.in_refs and not ln.in_comment and ln.lineno not in supp_ph_map[sn][0]
+                    if not ln.in_math and not ln.in_refs and not ln.in_comment and ln.lineno not in supp_ph_map[sp][0]
                     and not ln.clean_text.strip().startswith("![") and not _PANDOC_DIV_RE.match(ln.clean_text.strip())
                 )
                 if sp_raw.strip():
                     spelling_chunks.append(sp_raw)
     for ph in all_phs:
-        if ph["file"] != draft_path.name:
-            ph_txt = " ".join(x for x in (ph.get("title", ""), ph.get("draft_legend", "")) if x).strip()
-            if ph_txt:
-                spelling_chunks.append(ph_txt)
+        ph_txt = " ".join(x for x in (ph.get("title", ""), ph.get("draft_legend", "")) if x).strip()
+        if ph_txt:
+            spelling_chunks.append(ph_txt)
 
     body_prose = "\n\n".join(main_prose_chunks) if main_prose_chunks else _extract_prose_only(draft_scan, prose_excluded_lines)
     raw_spelling = "\n\n".join(spelling_chunks) if spelling_chunks else body_prose
@@ -1929,8 +1944,8 @@ def run_preflight_analysis(
     scan_targets: list[tuple[str, Path, list[MdLine], set[int], set[int], bool]] = [
         (draft_path.name, draft_path.parent, draft_scan, draft_ph_lines, draft_leg_list_lines, False)
     ] + [
-        (sn, supp_dir_map[sn], sc, supp_ph_map[sn][0], _legend_list_section_lines(sc), False)
-        for sn, _, sc, _, _ in supp_items
+        (sn, sp.parent, sc, supp_ph_map[sp][0], _legend_list_section_lines(sc), False)
+        for sp, sn, _, sc, _, _ in supp_items
     ]
     if refs_path is not None and refs_scan is not None:
         scan_targets.append((refs_path.name, refs_path.parent, refs_scan, set(), set(), True))
@@ -1948,7 +1963,7 @@ def run_preflight_analysis(
     for fname, fdir, fscan, fph, fleg_list, is_ext_refs_only in scan_targets:
         f_lrefs = collect_link_ref_labels(fscan)
         for idx_ln, ln in enumerate(fscan):
-            if ln.in_fence or ln.in_math or ln.in_frontmatter or ln.in_comment:
+            if ln.is_opaque:
                 continue
             s_ln = ln.clean_text.strip()
             if ln.heading_level > 0 and _ATX_CLOSING_HASH_RE.match(s_ln):
@@ -2057,33 +2072,9 @@ def run_preflight_analysis(
         if ln.clean_text.strip():
             break
 
-    results_sub_lens: list[int] = []
-    main_ref_lines: list[MdLine] = []
-    seen_post_body_meta = False
-    seen_rd_meta = False
-    for sec in sections:
-        r_meta = _classify_section(sec["heading"])
-        if r_meta in {"references", "backmatter"}:
-            seen_post_body_meta = True
-            continue
-        if r_meta == "methods":
-            if seen_rd_meta:
-                seen_post_body_meta = True
-            continue
-        if r_meta in {"intro", "results", "discussion"}:
-            seen_post_body_meta = False
-            if r_meta in {"results", "discussion"}:
-                seen_rd_meta = True
-        if r_meta in {"preamble", "abstract", "intro", "results", "discussion"} or (r_meta == "other" and not seen_post_body_meta):
-            main_ref_lines.extend(sec["lines"])
-        if r_meta == "results":
-            sub_lvl = int(sec.get("level", 2)) + 1
-            for sln in sec["lines"]:
-                if not sln.in_fence and not sln.in_comment and sln.heading_level == sub_lvl:
-                    sh_txt = re.sub(r"\s+#+$", "", sln.clean_text[sub_lvl:].strip())
-                    if sh_txt:
-                        results_sub_lens.append(len(sh_txt))
-    main_cited_ids, _ = _extract_numbered_citations(main_ref_lines, draft_ph_lines, draft_leg_lines)
+    main_cited_ids, _ = _extract_numbered_citations(
+        main_ref_lines, draft_ph_lines, draft_leg_lines, defined_link_refs=draft_link_refs
+    )
     main_ref_count = len(set(main_cited_ids))
     total_ref_count = len(defined_refs)
 
@@ -2165,11 +2156,45 @@ def _format_preflight_lines(res: dict[str, Any], header: str) -> list[str]:
         "STYLE_DIAGNOSTICS (Human-Only, Non-Blocking): "
         f"mean={sd['mean_sentence_words']}w, max={sd['max_sentence_words']}w, >60w={sd['sentences_over_60w']}, "
         f"<=20w={sd['pct_sentences_le_20w']}%, choppy_triplets={sd['choppy_le_18w_triplets']}, "
-        f"nums/sent={sd['nums_per_sentence']}, em_dashes={sd['prose_em_dashes']}, spaced_en={sd['prose_spaced_en_dashes']}"
+        f"nums/sent={sd['nums_per_sentence']}, em_dashes={sd['prose_em_dashes']}, spaced_en={sd['prose_spaced_en_dashes']}, "
+        f"paren>=3={sd['high_paren_sentences_ge3']}"
     )
     if sd["ai_tell_hits"]:
         lines.append(f"  - AI-tell hits (human triage): {', '.join(sd['ai_tell_hits'])}")
     return lines
+
+
+def _dedup_refs_and_supps(
+    draft: Path | None,
+    refs: Path | None,
+    supps: list[Path],
+    *,
+    require_files: bool = False,
+) -> tuple[Path | None, list[Path]]:
+    draft_res = draft.resolve() if draft is not None else None
+    refs_res: Path | None = None
+    if refs is not None:
+        if require_files and not refs.is_file():
+            raise ValueError(f"References file not found: {refs}")
+        refs_res = refs.resolve()
+        if draft_res is not None and refs_res == draft_res:
+            refs = None
+            refs_res = None
+    dedup_supps: list[Path] = []
+    seen_supps: set[Path] = set()
+    for sp in supps:
+        if require_files and not sp.is_file():
+            raise ValueError(f"Supplement file not found: {sp}")
+        sp_res = sp.resolve()
+        if (
+            (draft_res is not None and sp_res == draft_res)
+            or (refs_res is not None and sp_res == refs_res)
+            or sp_res in seen_supps
+        ):
+            continue
+        seen_supps.add(sp_res)
+        dedup_supps.append(sp_res)
+    return refs, dedup_supps
 
 
 def cmd_preflight(args: argparse.Namespace) -> int:
@@ -2184,12 +2209,10 @@ def cmd_preflight(args: argparse.Namespace) -> int:
     if not draft.is_file():
         print(f"ERROR: Draft file not found: {draft}", file=sys.stderr)
         return 1
-    for sp in supps:
-        if not sp.is_file():
-            print(f"ERROR: Supplement file not found: {sp}", file=sys.stderr)
-            return 1
-    if refs is not None and not refs.is_file():
-        print(f"ERROR: References file not found: {refs}", file=sys.stderr)
+    try:
+        refs, supps = _dedup_refs_and_supps(draft, refs, supps, require_files=True)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     if numbers is not None and not numbers.is_file():
         print(f"ERROR: Numbers JSON file not found: {numbers}", file=sys.stderr)
@@ -2262,15 +2285,16 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
     after_tpl: collections.Counter[str] = collections.Counter()
 
     draft_after: Path | None = explicit_draft
-    for sp in supp_after:
-        if not sp.is_file():
-            print(f"ERROR: Supplement file not found: {sp}", file=sys.stderr)
-            return 1
-    if refs_after is not None and not refs_after.is_file():
-        print(f"ERROR: References file not found: {refs_after}", file=sys.stderr)
+    try:
+        refs_after, supp_after = _dedup_refs_and_supps(explicit_draft, refs_after, supp_after, require_files=True)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 1
+    seen_supp_after = set(supp_after)
     explicit_supp_set = set(supp_after)
     explicit_draft_matched = False
+    snapshotted_other_draft = False
+    supp_was_tracked = False
     shelved_was_snapshotted = False
     shelved_before_nums: collections.Counter[str] = collections.Counter()
     shelved_after_nums: collections.Counter[str] = collections.Counter()
@@ -2309,6 +2333,7 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
             # Companion tool-repo docs (e.g. tool_repo/docs/appendix.md) must not be merged as manuscript Supplements
             role = "companion"
         elif explicit_draft is not None and role == "draft_candidate":
+            snapshotted_other_draft = True
             role = "companion"
 
         if entry["existed"]:
@@ -2352,8 +2377,10 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
             shelved_after_tpl += _extract_template_placeholders(after_text)
             continue
         if role == "supp":
-            if live.is_file() and live_res not in {p.resolve() for p in supp_after}:
-                supp_after.append(live)
+            supp_was_tracked = True
+            if live.is_file() and live_res not in seen_supp_after:
+                seen_supp_after.add(live_res)
+                supp_after.append(live_res)
             if bk_file is not None and bk_file not in before_supp_bks:
                 before_supp_bks.append(bk_file)
         elif role in {"draft", "draft_candidate"}:
@@ -2370,10 +2397,18 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
     if explicit_draft is not None and not explicit_draft_matched:
         if (
             explicit_draft.is_file()
-            and before_supp_bks
+            and supp_was_tracked
+            and not snapshotted_other_draft
             and not _file_modified_since_snapshot(explicit_draft, manifest.get("created_at", ""))
         ):
             before_draft_bk = explicit_draft
+            dtext = read_text_utf8(explicit_draft)
+            dnums = _extract_numeric_tokens(dtext)
+            dtpl = _extract_template_placeholders(dtext)
+            before_nums += dnums
+            after_nums += dnums
+            before_tpl += dtpl
+            after_tpl += dtpl
             extra_warnings.append(
                 f"'{explicit_draft.name}' pre-dates snapshot and was not snapshotted; using it as its own untouched baseline."
             )
@@ -2385,16 +2420,27 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
             )
             return 1
 
+    refs_after, supp_after = _dedup_refs_and_supps(draft_after, refs_after, supp_after)
+
     for sp in supp_after:
-        if sp.is_file() and sp.resolve() not in tracked_live_paths:
+        if sp.is_file() and sp not in tracked_live_paths:
             if _file_modified_since_snapshot(sp, manifest.get("created_at", "")):
                 stext = read_text_utf8(sp)
                 after_nums += _extract_numeric_tokens(stext)
                 after_tpl += _extract_template_placeholders(stext)
             else:
+                stext = read_text_utf8(sp)
+                snums = _extract_numeric_tokens(stext)
+                stpl = _extract_template_placeholders(stext)
+                before_nums += snums
+                after_nums += snums
+                before_tpl += stpl
+                after_tpl += stpl
                 if sp not in before_supp_bks:
                     before_supp_bks.append(sp)
-                extra_warnings.append(f"'{sp.name}' pre-dates snapshot and was not snapshotted; excluded from numeric delta.")
+                extra_warnings.append(
+                    f"'{sp.name}' pre-dates snapshot and was not snapshotted; using it as its own untouched baseline."
+                )
 
     if not shelved_was_snapshotted:
         if shelved_path is None and draft_after is not None:

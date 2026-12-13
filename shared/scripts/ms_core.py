@@ -38,11 +38,15 @@ def write_text_atomic(path: Path, text: str) -> None:
         except OSError:
             orig_mode = None
     tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
-    with tmp.open("w", encoding="utf-8", newline="") as fh:
-        fh.write(text)
-    if orig_mode is not None:
-        os.chmod(tmp, orig_mode)
-    os.replace(tmp, path)
+    try:
+        with tmp.open("w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        if orig_mode is not None:
+            os.chmod(tmp, orig_mode)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def emit(data: dict[str, Any], as_json: bool, lines: list[str]) -> None:
@@ -129,7 +133,11 @@ CAPTION_START_RE = re.compile(
 _PANEL_SEQ = r"[a-zA-Z](?:\s*(?:,\s*(?:and\b|&)|[–-]|,|&|\band\b)\s*[a-zA-Z])*"
 PANEL_CONT_RE = re.compile(rf"^\*\*(?:\({_PANEL_SEQ}\)|{_PANEL_SEQ})[.,:]?\*\*")
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
-_LINK_REF_DEF_RE = re.compile(r"^\s*\[([^\]]+)\]:\s+\S")
+LINK_REF_DEF_RE = re.compile(r"^\s*\[([^\]]+)\]:\s+\S")
+HR_RE = re.compile(r"^\s*[-*_]{3,}\s*$")
+BRACKET_CITE_RE = re.compile(r"\[(\d+(?:\s*[–-]\s*\d+)?(?:\s*,\s*\d+(?:\s*[–-]\s*\d+)?)*)\]")
+MASK_TOKEN_RE = re.compile(r"\x00MSK(\d+)\x00")
+_DD_MATH_RE = re.compile(r"(?<!\\)(?:\\\\)*\$\$")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -146,6 +154,10 @@ class MdLine:
     clean_text: str = ""
     starts_in_comment: bool = False
     ends_in_comment: bool = False
+
+    @property
+    def is_opaque(self) -> bool:
+        return self.in_fence or self.in_math or self.in_frontmatter or self.in_comment
 
 
 def _find_closing_backticks(line: str, start: int, run_len: int) -> int:
@@ -370,13 +382,12 @@ def scan_markdown(text: str) -> tuple[list[MdLine], bool, bool]:
         # Detect multi-line $$ display math (including $$\begin{aligned} ... \end{aligned}$$)
         # while ignoring $$ inside inline backtick code spans and HTML comments
         code_masked, code_saved = mask_spans(clean_line, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)
-        dd_count = len(re.findall(r"(?<!\\)(?:\\\\)*\$\$", code_masked))
-        if dd_count % 2 == 1:
+        dd_matches = list(_DD_MATH_RE.finditer(code_masked))
+        if len(dd_matches) % 2 == 1:
             was_in_math = in_math
             in_math = not in_math
             if was_in_math and not in_math:
-                dd_matches = list(re.finditer(r"(?<!\\)(?:\\\\)*\$\$", code_masked))
-                tail = unmask_spans(code_masked[dd_matches[-1].end() :], code_saved) if dd_matches else ""
+                tail = unmask_spans(code_masked[dd_matches[-1].end() :], code_saved)
                 _, next_in_comment, _ = _strip_html_comments_line(tail, False)
             in_comment = next_in_comment
             out.append(MdLine(lineno, line, raw, False, True, in_refs, 0, False, False, clean_line, line_starts_in_comment, in_comment))
@@ -419,9 +430,9 @@ def collect_link_ref_labels(scanned: list[MdLine]) -> set[str]:
     """Collect lowercase Markdown link reference definition labels ([label]: url) in a scanned document."""
     labels: set[str] = set()
     for ln in scanned:
-        if ln.in_fence or ln.in_math or ln.in_frontmatter or ln.in_comment:
+        if ln.is_opaque:
             continue
-        m = _LINK_REF_DEF_RE.match(ln.clean_text)
+        m = LINK_REF_DEF_RE.match(ln.clean_text)
         if m:
             labels.add(m.group(1).strip().lower())
     return labels
@@ -592,7 +603,7 @@ def extract_figure_placeholders(
     )
 
     for ln in scanned:
-        if ln.in_fence or ln.in_math or ln.in_frontmatter or ln.in_comment:
+        if ln.is_opaque:
             continue
         line = ln.clean_text
         code_masked, _ = mask_spans(line, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)

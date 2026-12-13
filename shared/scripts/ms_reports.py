@@ -76,6 +76,21 @@ SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 CARD_HEADING_RE = re.compile(r"^###\s+\[([A-Z]{2,6}-\d{2,4})\]\s+(.+?)\s*$")
 CARD_FIELD_RE = re.compile(r"^-\s+\*\*([^*:]+):\*\*\s*(.*)$")
 
+SKIP_NAMES = frozenset({"SYNTHESIS_PLAN.md", "EXPERIMENT_LOG.md", "IMPLEMENTATION_LOG.md", "DEFERRED_BACKLOG.md"})
+SKIP_SUBDIRS = frozenset({"history", "backups", "skill_feedback"})
+GENERIC_TARGETS = frozenset({"", "whole manuscript", "general", "none"})
+
+
+def _load_run_meta(rdir: Path) -> dict[str, Any] | None:
+    meta_path = rdir / "run_meta.json"
+    if not meta_path.is_file():
+        return None
+    try:
+        loaded = json.loads(read_text_utf8(meta_path))
+        return loaded if isinstance(loaded, dict) else None
+    except Exception:
+        return None
+
 
 def _first_line(fields: dict[str, str], key: str, default: str = "") -> str:
     raw = fields.get(key)
@@ -287,6 +302,8 @@ def parse_report(path: Path) -> dict[str, Any]:
                 if PLACEHOLDER_OPEN_RE.search(code_masked) and not PLACEHOLDER_CLOSE_RE.search(code_masked):
                     in_placeholder = True
 
+    if in_placeholder:
+        errors.append("Unclosed FIGURE-PLACEHOLDER block in report.")
     if not has_audit_log:
         errors.append("Missing mandatory '## Self-Review Audit Log' section.")
     elif not audit_log_lines:
@@ -298,12 +315,14 @@ def parse_report(path: Path) -> dict[str, Any]:
         for req in REQUIRED_CARD_FIELDS:
             if req not in fields or not fields[req].strip():
                 errors.append(f"[{cid}] Missing or empty required field: '{req}'.")
-        prio = _first_line(fields, "Priority").strip("` ").upper()
-        if prio and prio not in VALID_PRIORITIES:
-            errors.append(f"[{cid}] Invalid Priority '{prio}' (expected HIGH|MEDIUM|LOW).")
-        status = _first_line(fields, "Status").strip("` ").lower()
-        if status and status not in VALID_STATUSES:
-            errors.append(f"[{cid}] Invalid Status '{status}' (expected proposed|approved|rejected).")
+        if "Priority" in fields and fields["Priority"].strip():
+            prio = _first_line(fields, "Priority").strip("` ").upper()
+            if prio not in VALID_PRIORITIES:
+                errors.append(f"[{cid}] Invalid Priority '{prio}' (expected HIGH|MEDIUM|LOW).")
+        if "Status" in fields and fields["Status"].strip():
+            status = _first_line(fields, "Status").strip("` ").lower()
+            if status not in VALID_STATUSES:
+                errors.append(f"[{cid}] Invalid Status '{status}' (expected proposed|approved|rejected).")
 
     declared_count = fm.get("recommendation_count")
     if "recommendation_count" in fm and fm["recommendation_count"] is not None:
@@ -465,8 +484,7 @@ def cmd_inventory(args: argparse.Namespace) -> int:
         emit(data, args.json, [f"No reports directory found at {rdir} (0 reports -> polish-only eligible)."])
         return 0
 
-    skip_names = {"SYNTHESIS_PLAN.md", "EXPERIMENT_LOG.md", "IMPLEMENTATION_LOG.md", "DEFERRED_BACKLOG.md"}
-    report_paths = sorted(p for p in rdir.glob("*.md") if p.name not in skip_names and p.is_file())
+    report_paths = sorted(p for p in rdir.glob("*.md") if p.name not in SKIP_NAMES and p.is_file())
 
     live_hashes_exact: dict[str, str] = {}
     live_hashes_basename: dict[str, str] = {}
@@ -507,7 +525,10 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                 current_sha = live_hashes_basename.get(Path(norm_fn).name)
             if current_sha is None:
                 for base_cand in (rdir.parent, rdir.parent.parent, rdir.parent.parent.parent, Path.cwd()):
-                    cand = (base_cand / norm_fn).resolve()
+                    try:
+                        cand = (base_cand / norm_fn).resolve()
+                    except (OSError, RuntimeError):
+                        continue
                     if cand.is_file():
                         current_sha = sha256_file(cand).lower()
                         break
@@ -562,7 +583,7 @@ def cmd_inventory(args: argparse.Namespace) -> int:
     seen_pairs: set[tuple[str, str]] = set()
     by_target: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
     for item in all_active_cards:
-        if item["target_key"] and item["target_key"] not in {"whole manuscript", "general", "none"}:
+        if item["target_key"] not in GENERIC_TARGETS:
             by_target[item["target_key"]].append(item)
 
     for tkey, items in by_target.items():
@@ -612,24 +633,15 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                             "summary": f"{item['id']} declares conflict with {ref_id}",
                         })
 
-    run_meta: dict[str, Any] | None = None
-    meta_path = rdir / "run_meta.json"
-    if meta_path.is_file():
-        try:
-            loaded_meta = json.loads(read_text_utf8(meta_path))
-            if isinstance(loaded_meta, dict):
-                run_meta = loaded_meta
-        except Exception:
-            run_meta = None
+    run_meta = _load_run_meta(rdir)
 
     discovered_run_dirs: list[str] = []
     active_run_dirs: list[str] = []
     if len(reports_summary) == 0:
-        skip_subdirs = {"history", "backups", "skill_feedback"}
         for child in sorted(rdir.iterdir()):
-            if child.is_dir() and child.name not in skip_subdirs:
+            if child.is_dir() and child.name not in SKIP_SUBDIRS:
                 has_meta = (child / "run_meta.json").is_file()
-                has_md = any(p.is_file() and p.name not in skip_names for p in child.glob("*.md"))
+                has_md = any(p.is_file() and p.name not in SKIP_NAMES for p in child.glob("*.md"))
                 if has_meta or has_md:
                     discovered_run_dirs.append(child.name)
                 if has_md:
@@ -827,45 +839,57 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
             unique_paths.append(src)
 
     files_dir = out_dir / "files"
-    if has_manifest and args.overwrite:
-        shutil.rmtree(files_dir, ignore_errors=True)
-    try:
-        files_dir.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        print(f"ERROR: Cannot create snapshot directory '{files_dir}': {exc}", file=sys.stderr)
-        return 1
-    if os.name != "nt":
-        os.chmod(out_dir, 0o700)
-        os.chmod(files_dir, 0o700)
-
+    stage_dir = out_dir / f".files.tmp.{os.getpid()}"
+    out_existed = out_dir.exists()
     entries: list[dict[str, Any]] = []
-    for idx, src in enumerate(unique_paths):
-        if src.is_file():
-            orig_mode = src.stat().st_mode & 0o777
-            bname = f"{idx:02d}_{src.name}"
-            dst = files_dir / bname
-            shutil.copy2(src, dst)
-            if os.name != "nt":
-                os.chmod(dst, 0o600)
-            entries.append({
-                "original_path": str(src),
-                "basename": src.name,
-                "backup_rel": f"files/{bname}",
-                "existed": True,
-                "sha256": sha256_file(dst),
-                "size_bytes": dst.stat().st_size,
-                "orig_mode": orig_mode,
-            })
-        else:
-            entries.append({
-                "original_path": str(src),
-                "basename": src.name,
-                "backup_rel": None,
-                "existed": False,
-                "sha256": None,
-                "size_bytes": 0,
-                "orig_mode": None,
-            })
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        if os.name != "nt":
+            os.chmod(out_dir, 0o700)
+        if stage_dir.exists() or stage_dir.is_symlink():
+            if stage_dir.is_dir() and not stage_dir.is_symlink():
+                shutil.rmtree(stage_dir)
+            else:
+                stage_dir.unlink()
+        stage_dir.mkdir(parents=False, exist_ok=False)
+        if os.name != "nt":
+            os.chmod(stage_dir, 0o700)
+        for idx, src in enumerate(unique_paths):
+            if src.is_file():
+                orig_mode = src.stat().st_mode & 0o777
+                bname = f"{idx:02d}_{src.name}"
+                dst = stage_dir / bname
+                shutil.copy2(src, dst)
+                if os.name != "nt":
+                    os.chmod(dst, 0o600)
+                entries.append({
+                    "original_path": str(src),
+                    "basename": src.name,
+                    "backup_rel": f"files/{bname}",
+                    "existed": True,
+                    "sha256": sha256_file(dst),
+                    "size_bytes": dst.stat().st_size,
+                    "orig_mode": orig_mode,
+                })
+            else:
+                entries.append({
+                    "original_path": str(src),
+                    "basename": src.name,
+                    "backup_rel": None,
+                    "existed": False,
+                    "sha256": None,
+                    "size_bytes": 0,
+                    "orig_mode": None,
+                })
+    except OSError as exc:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+        if not out_existed:
+            try:
+                out_dir.rmdir()
+            except OSError:
+                pass
+        print(f"ERROR: Snapshot failed for '{out_dir}': {exc}", file=sys.stderr)
+        return 1
 
     manifest = {
         "created_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -873,9 +897,54 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
         "files": entries,
     }
     manifest_path = out_dir / "manifest.json"
-    write_text_atomic(manifest_path, json.dumps(manifest, indent=2) + "\n")
+    old_files_dir: Path | None = None
+    moved_new_files = False
+
+    def _cleanup_path(target: Path) -> None:
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target, ignore_errors=True)
+        else:
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    try:
+        if files_dir.exists() or files_dir.is_symlink():
+            old_files_dir = out_dir / f".files.old.{os.getpid()}"
+            if old_files_dir.exists() or old_files_dir.is_symlink():
+                _cleanup_path(old_files_dir)
+            os.replace(files_dir, old_files_dir)
+        os.replace(stage_dir, files_dir)
+        moved_new_files = True
+        write_text_atomic(manifest_path, json.dumps(manifest, indent=2) + "\n")
+    except BaseException as exc:
+        if old_files_dir is not None and (old_files_dir.exists() or old_files_dir.is_symlink()):
+            if moved_new_files and (files_dir.exists() or files_dir.is_symlink()):
+                _cleanup_path(files_dir)
+            try:
+                os.replace(old_files_dir, files_dir)
+            except OSError:
+                pass
+        elif moved_new_files and (files_dir.exists() or files_dir.is_symlink()):
+            _cleanup_path(files_dir)
+        _cleanup_path(stage_dir)
+        if not out_existed:
+            try:
+                out_dir.rmdir()
+            except OSError:
+                pass
+        if not isinstance(exc, OSError):
+            raise
+        print(f"ERROR: Snapshot commit failed for '{out_dir}': {exc}", file=sys.stderr)
+        return 1
     if os.name != "nt":
-        os.chmod(manifest_path, 0o600)
+        try:
+            os.chmod(manifest_path, 0o600)
+        except OSError:
+            pass
+    if old_files_dir is not None and (old_files_dir.exists() or old_files_dir.is_symlink()):
+        _cleanup_path(old_files_dir)
 
     cli_path = (Path(__file__).resolve().parent / "report_tools.py").resolve()
     restore_cmd = f'python3 "{cli_path}" restore --backup "{out_dir}"'
@@ -925,11 +994,24 @@ def cmd_restore(args: argparse.Namespace) -> int:
             print(ll, file=sys.stderr)
         return 1
 
-    files_root = (bk_dir / "files").resolve()
-    for entry in manifest["files"]:
+    try:
+        files_root = (bk_dir / "files").resolve()
+    except (OSError, RuntimeError) as exc:
+        print(f"ERROR: Invalid snapshot backup entry 'files': {exc}", file=sys.stderr)
+        return 1
+    resolved_bk_files: dict[int, Path] = {}
+    for idx, entry in enumerate(manifest["files"]):
         if not entry["existed"]:
             continue
-        bk_file = (bk_dir / entry["backup_rel"]).resolve()
+        orig = Path(entry["original_path"])
+        if orig.is_dir():
+            print(f"ERROR: Restore target is a directory (refusing to overwrite): {orig}", file=sys.stderr)
+            return 1
+        try:
+            bk_file = (bk_dir / entry["backup_rel"]).resolve()
+        except (OSError, RuntimeError) as exc:
+            print(f"ERROR: Invalid snapshot backup entry '{entry['backup_rel']}': {exc}", file=sys.stderr)
+            return 1
         if not bk_file.is_relative_to(files_root):
             print(
                 f"ERROR: Backup manifest entry escapes snapshot files directory: {entry['backup_rel']}",
@@ -946,21 +1028,26 @@ def cmd_restore(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 1
+        resolved_bk_files[idx] = bk_file
 
     restored: list[str] = []
     removed: list[str] = []
-    for entry in manifest["files"]:
+    for idx, entry in enumerate(manifest["files"]):
         orig = Path(entry["original_path"])
         if entry["existed"]:
-            bk_file = (bk_dir / entry["backup_rel"]).resolve()
+            bk_file = resolved_bk_files[idx]
             if not args.dry_run:
                 orig.parent.mkdir(parents=True, exist_ok=True)
                 tmp_restore = orig.with_name(f".{orig.name}.restore.{os.getpid()}")
-                shutil.copy2(bk_file, tmp_restore)
-                orig_mode = entry.get("orig_mode")
-                if os.name != "nt" and isinstance(orig_mode, int):
-                    os.chmod(tmp_restore, orig_mode)
-                os.replace(tmp_restore, orig)
+                try:
+                    shutil.copy2(bk_file, tmp_restore)
+                    orig_mode = entry.get("orig_mode")
+                    if os.name != "nt" and isinstance(orig_mode, int) and not isinstance(orig_mode, bool):
+                        os.chmod(tmp_restore, orig_mode)
+                    os.replace(tmp_restore, orig)
+                except BaseException:
+                    tmp_restore.unlink(missing_ok=True)
+                    raise
             restored.append(str(orig))
         elif orig.is_file():
             if not args.dry_run:
@@ -1004,7 +1091,7 @@ def cmd_archive_round(args: argparse.Namespace) -> int:
                 return 1
             op = Path(raw_item)
             try:
-                op_parent_resolved = op.resolve().parent if op.parent != Path(".") else None
+                op_parent_resolved = op.parent.resolve() if op.parent != Path(".") else None
             except (OSError, RuntimeError) as exc:
                 print(f"ERROR: Invalid --only path '{raw_item}': {exc}", file=sys.stderr)
                 return 1
@@ -1030,13 +1117,17 @@ def cmd_archive_round(args: argparse.Namespace) -> int:
     ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
     suffix = f"_{re.sub(r'[^A-Za-z0-9_-]+', '_', args.label)}" if args.label else ""
     hist_root = rdir / "history"
+    hist_root.mkdir(parents=True, exist_ok=True)
     base_name = f"round_{ts}{suffix}"
     dest = hist_root / base_name
     counter = 2
-    while dest.exists():
-        dest = hist_root / f"{base_name}_{counter}"
-        counter += 1
-    dest.mkdir(parents=True, exist_ok=False)
+    while True:
+        try:
+            dest.mkdir(parents=False, exist_ok=False)
+            break
+        except FileExistsError:
+            dest = hist_root / f"{base_name}_{counter}"
+            counter += 1
 
     moved: list[str] = []
     for p in to_move:
@@ -1061,13 +1152,17 @@ DEFAULT_STUDIO_CONFIG: dict[str, bool] = {
 }
 
 
+def _default_global_config() -> Path:
+    return Path(__file__).resolve().parents[2] / "studio_config.json"
+
+
 def _default_global_config_path() -> Path:
     if "MS_STUDIO_GLOBAL_CONFIG" in os.environ:
         env_override = os.environ["MS_STUDIO_GLOBAL_CONFIG"].strip()
         if not env_override:
             raise ValueError("MS_STUDIO_GLOBAL_CONFIG environment variable is set but empty.")
         return Path(os.path.abspath(env_override))
-    return Path(__file__).resolve().parents[2] / "studio_config.json"
+    return _default_global_config()
 
 
 def _load_config_file(path: Path | None) -> dict[str, bool]:
@@ -1096,15 +1191,17 @@ def _load_config_file(path: Path | None) -> dict[str, bool]:
     return out
 
 
-def _validate_reports_dir(reports_dir: Path | None, *, require_parent: bool = False) -> None:
+def _validate_reports_dir(
+    reports_dir: Path | None, *, require_parent: bool = False, flag: str = "--reports-dir"
+) -> None:
     if reports_dir is None:
         return
     if reports_dir.is_symlink() and not reports_dir.exists():
-        raise ValueError(f"Broken symlink at --reports-dir: {reports_dir}")
+        raise ValueError(f"Broken symlink at {flag}: {reports_dir}")
     if reports_dir.exists() and not reports_dir.is_dir():
-        raise ValueError(f"--reports-dir is not a directory: {reports_dir}")
+        raise ValueError(f"{flag} is not a directory: {reports_dir}")
     if require_parent and not reports_dir.exists() and not reports_dir.parent.is_dir():
-        raise ValueError(f"Parent directory of --reports-dir does not exist: {reports_dir.parent}")
+        raise ValueError(f"Parent directory of {flag} does not exist: {reports_dir.parent}")
 
 
 def _slugify_run_part(raw: str, fallback: str, max_len: int = 40) -> str:
@@ -1153,7 +1250,7 @@ def cmd_init_run(args: argparse.Namespace) -> int:
         return 1
     raw_root = Path(os.path.abspath(args.reports_root))
     try:
-        _validate_reports_dir(raw_root, require_parent=True)
+        _validate_reports_dir(raw_root, require_parent=True, flag="--reports-root")
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -1276,7 +1373,7 @@ def check_write_allowed(
 
     flag = "--allow-manuscript-edits true" if action == "manuscript" else "--allow-plugin-edits true"
     cli_path = (Path(__file__).resolve().parent / "report_tools.py").resolve()
-    default_global = Path(__file__).resolve().parents[2] / "studio_config.json"
+    default_global = _default_global_config()
     re_cmds: list[str] = []
     if state["global_overrides"].get(key) is False:
         g_extra = f' --global-config "{gpath}"' if gpath != default_global else ""
@@ -1449,10 +1546,6 @@ def cmd_config(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 def cmd_compare_runs(args: argparse.Namespace) -> int:
-    skip_names = {"SYNTHESIS_PLAN.md", "EXPERIMENT_LOG.md", "IMPLEMENTATION_LOG.md", "DEFERRED_BACKLOG.md"}
-    skip_subdirs = {"history", "backups", "skill_feedback"}
-    generic_targets = {"", "whole manuscript", "general", "none"}
-
     raw_root = getattr(args, "reports_root", None)
     raw_runs = getattr(args, "run", None) or []
     if raw_root is not None and not str(raw_root).strip():
@@ -1476,21 +1569,18 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
             print(f"ERROR: --reports-root directory not found: {root_p}", file=sys.stderr)
             return 1
         for child in sorted(root_p.iterdir()):
-            if child.is_dir() and child.name not in skip_subdirs:
+            if child.is_dir() and child.name not in SKIP_SUBDIRS:
                 has_meta = (child / "run_meta.json").is_file()
-                has_md = any(p.is_file() and p.name not in skip_names for p in child.glob("*.md"))
+                has_md = any(p.is_file() and p.name not in SKIP_NAMES for p in child.glob("*.md"))
                 if active_only and not has_md:
                     continue
                 has_hist = (child / "history").is_dir() and any(
-                    (r.is_dir() and r.name.startswith("round_") and any(p.is_file() and p.name not in skip_names for p in r.glob("*.md")))
+                    (r.is_dir() and r.name.startswith("round_") and any(p.is_file() and p.name not in SKIP_NAMES for p in r.glob("*.md")))
                     for r in (child / "history").iterdir()
                 )
                 if has_meta and not has_md and not has_hist:
-                    try:
-                        meta_obj = json.loads(read_text_utf8(child / "run_meta.json"))
-                    except Exception:
-                        meta_obj = None
-                    if isinstance(meta_obj, dict) and meta_obj.get("label") in {"ms-format", "polish"}:
+                    meta_obj = _load_run_meta(child)
+                    if meta_obj is not None and meta_obj.get("label") in {"ms-format", "polish"}:
                         continue
                 if has_meta or has_md or has_hist:
                     try:
@@ -1524,15 +1614,7 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
     all_high_cards: list[dict[str, Any]] = []
 
     for rdir in run_dirs:
-        meta: dict[str, Any] = {}
-        mp = rdir / "run_meta.json"
-        if mp.is_file():
-            try:
-                loaded = json.loads(read_text_utf8(mp))
-                if isinstance(loaded, dict):
-                    meta = loaded
-            except Exception:
-                meta = {}
+        meta = _load_run_meta(rdir) or {}
         run_id = str(meta.get("run_id") or rdir.name)
         agent = str(meta.get("agent") or "unknown")
         model = str(meta.get("model") or "unknown")
@@ -1540,12 +1622,12 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
 
         # Merge latest report per filename across archived rounds (oldest->newest) and active reports
         # so staged Wave-1 + Wave-2 /ms-studio runs compare all specialist reports without double-counting.
-        active_mds = sorted(p for p in rdir.glob("*.md") if p.is_file() and p.name not in skip_names)
+        active_mds = sorted(p for p in rdir.glob("*.md") if p.is_file() and p.name not in SKIP_NAMES)
         by_name: dict[str, tuple[Path, str]] = {}
         if not active_only and (rdir / "history").is_dir():
             rounds = sorted(p for p in (rdir / "history").iterdir() if p.is_dir() and p.name.startswith("round_"))
             for cand_round in rounds:
-                cand_mds = sorted(p for p in cand_round.glob("*.md") if p.is_file() and p.name not in skip_names)
+                cand_mds = sorted(p for p in cand_round.glob("*.md") if p.is_file() and p.name not in SKIP_NAMES)
                 for cp in cand_mds:
                     by_name[cp.name] = (cp, cand_round.name)
         for ap in active_mds:
@@ -1592,7 +1674,7 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
                     "target_key": tkey,
                     "title": c["title"],
                 }
-                if tkey not in generic_targets:
+                if tkey not in GENERIC_TARGETS:
                     target_hits[tkey][str(rdir)].append(card_rec)
                 if pr == "HIGH":
                     all_high_cards.append(card_rec)

@@ -15,7 +15,7 @@ description: >-
 
 Review real-world friction captured during manuscript reviews or synthesis runs (`<manuscript_dir>/manuscript_reports/*/skill_feedback/*.md`, legacy flat `manuscript_reports/skill_feedback/*.md`, or direct user feedback) and apply **minimal, generalizable, test-verified improvements** to the `manuscript-studio` plugin itself. **Strictly read-only on manuscript files; the sole skill authorized to edit `<plugin_dir>`.**
 
-*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
+*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md`; see `report_contract.md` §0 for cross-agent tool mappings.)*
 
 Read [report_contract.md](../../shared/references/report_contract.md) §5 before starting.
 

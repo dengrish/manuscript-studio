@@ -40,12 +40,12 @@ Use **bold pipe-delimited captions** for all figures and tables (optionally prec
 - **Supplementary Figure & Note:**
   - `**Supplementary Fig. S1 | Declarative title.** Legend text.`
   - `## Supplementary Note 1 | Descriptive title`
-- **Multi-panel breaks inside a legend:** Use bold lowercase panel labels (`**a**,`, `**b–c**,`) on continuation lines rather than headings or nested bullet lists.
+- **Multi-panel breaks & venue house styles:** *Nature*-style labels (`**a**,`, `**b–c**,`, `Supplementary Fig. S1`, `Supplementary Table 1`, `Supplementary Note 1`) are the default canonical format (placed on continuation lines rather than headings or nested bullet lists); *Science*/*Cell*/*PLOS* house styles ([venue_guides.md](venue_guides.md) §1: uppercase `**A, B, C**`, `Fig. S1`/`Table S1`, `Figure S1`, `S1 Fig`/`S1 Table`/`S1 Text`) are natively supported by `report_tools.py` and should be preserved when targeting those venues.
 - **Unrendered figures:** Use the delimited `<!-- FIGURE-PLACEHOLDER: Fig. N | status: pending-render -->` block defined in [report_contract.md](report_contract.md) §3.
 - **Avoid:** Heading-style legends (`### Fig. 1 | ...`), bullet-list legends (`- **Figure 1 | ...**`), or standalone bare-bold anchors (`**Fig. 1**` with no title/separator).
 
 ## 4. Canonical In-Text Cross-References
-Always use explicit, unambiguous prefixes matching the anchor family:
+Always use explicit, unambiguous prefixes matching the anchor family (*Nature* default below; preserve venue-native *Science* `Fig. S1`/`Table S1`, *Cell* `Figure S1`/`Table S1`, or *PLOS* `S1 Fig`/`S1 Table`/`S1 Text` styles when targeting those venues):
 - Main: `Fig. 1`, `Fig. 1a`, `Figs. 1–2`, `Table 1`
 - Extended Data: `Extended Data Fig. 1`, `Extended Data Figs. 1–3`, `Extended Data Table 1` *(avoid `ED Fig. 1` / `ED Table 1` shorthand)*
 - Supplement: `Supplementary Fig. S1`, `Supplementary Table 1`, `Supplementary Note 1` *(never use bare `Table 8` inside `SUPPLEMENTARY.md` when referring to `Supplementary Table 8`)*
@@ -64,9 +64,10 @@ Always use explicit, unambiguous prefixes matching the anchor family:
 
 ---
 
-## 7. `report_tools.py preflight` Gate Boundary: Hard Blockers vs. Advisory Warnings
+## 7. `report_tools.py` Gate Boundary: Hard Blockers vs. Advisory Warnings
 
 | Category | Status | Examples |
 |---|---|---|
-| **Deterministic Hard Blockers** (`HARD_INVARIANTS.passed == false`) | Blocking (exit `1`) | Unclosed fences/math/comments/placeholders; `audit-diff --strict-no-numeric-change` numeric drift or dropped `{{template}}` tokens; missing/null `numbers.json` keys or malformed `{{...}}`; unresolved prose leaks (`[AUTHOR ADVISORY...]`, `[TODO...]`, `[CITE]`, `[REF]`, `TODO:`, `FIXME`, `TBD`); GFM table column mismatches; malformed citation ranges (`[3–1]`) or missing numeric citation IDs; explicitly passed `--spelling uk\|us` or `--max-*-words` caps; write-lock or manifest integrity errors. |
+| **`preflight` Hard Blockers** (`HARD_INVARIANTS.passed == false`) | Blocking (exit `1`) | Unclosed fences/math/comments/placeholders; missing/null `numbers.json` keys or malformed `{{...}}`; unresolved prose leaks (`[AUTHOR ADVISORY...]`, `[TODO...]`, `[CITE]`, `[REF]`, `TODO:`, `FIXME`, `TBD`); GFM table column mismatches; malformed citation ranges (`[3–1]`) or missing numeric citation IDs; explicitly passed `--spelling uk\|us` or `--max-*-words` caps. |
+| **`audit-diff` & CLI Gates** (`audit-diff` `passed == false`, or CLI exit `1`) | Blocking (exit `1`) | All `preflight` hard blockers plus `audit-diff` checks (`--strict-no-numeric-change` numeric drift, dropped `{{template}}` tokens); CLI exit-`1` write-lock (`config check`, `renumber`, `restore`), snapshot manifest integrity/path-containment, and `validate`/`inventory --strict` schema errors. |
 | **Advisory Warnings** (`[WARN]`, non-blocking by default) | Advisory (exit `0`; pass `--strict-crossrefs` to block on cross-refs) | Display-item cross-reference & placeholder-panel mismatches (verified semantically by `/ms-consistency`); sequential first-appearance order issues; orphaned references; `--spelling auto` mix notices; unfilled `[AUTHOR TO INSERT: ...]` pre-submission sign-off markers; missing local figure asset links; **format-conformance notices** with `file:line` hits (Pandoc all-H1 sections, Pandoc `:::figure` fenced divs, heading/bullet/standalone captions, `ED Fig.` shorthand, trailing ATX hashes, multi-paragraph `## Abstract` missing `<!-- END-ABSTRACT -->`) recommending `/ms-format`. |

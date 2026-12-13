@@ -13,13 +13,13 @@ description: >-
 
 Review all current analyses alongside available project data, code, and public resources to propose concrete **new analyses** that elevate the manuscript's evidence, mechanistic depth, generalizability, or benchmarking strength. Distinct from `/ms-scrutinize` (which tests whether existing claims are airtight), `/ms-expand` asks what *new* experiments will make the paper materially stronger. **Strictly read-only on manuscript and code files.**
 
-*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
+*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md`; see `report_contract.md` §0 for cross-agent tool mappings.)*
 
 Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2, §5) and [venue_guides.md](../../shared/references/venue_guides.md) before starting.
 
 ## Guardrails
 
-1. **Read-Only on Manuscript & Codebase:** Write ONLY `<run_dir>/05_analysis_expand.md` (plus optional `<run_dir>/skill_feedback/ms-expand.md` per `report_contract.md` §5, where `<run_dir>` is passed by `/ms-studio`/`/ms-review` or initialized standalone via `report_tools.py init-run`). Never execute new analyses or edit files (approved experiments run in `/ms-synthesize` Stage 1).
+1. **Read-Only on Manuscript & Codebase:** Write ONLY `<run_dir>/05_analysis_expand.md` (plus optional `<run_dir>/skill_feedback/ms-expand.md` per `report_contract.md` §5). Never execute new analyses or edit files (approved experiments run in `/ms-synthesize` Stage 1).
 2. **Grounded in Real Data & Feasibility:** Inspect the workspace data/code inventory first. Clearly separate **locally runnable computational analyses** (using existing workspace data or accessible public datasets) from **optional external/wet-lab experiments** so proposals stay practical.
 3. **Falsificationist Design (Zero p-Hacking):** Frame every proposed analysis to test a sharp scientific hypothesis or stress-test a boundary condition—never suggest fishing across thresholds/subsets until something becomes significant. Every proposal must state what happens if the result is null.
 
@@ -27,7 +27,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2
 
 ### Step 1 — Inventory Manuscript Gaps & Workspace Assets
 1. Read `draft.md`, `SUPPLEMENTARY*.md`, and `SHELVED_RESULTS.md` (if present, so you do not re-propose already-done shelved work). Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --agent "<antigravity|claude|codex>" --model "<active_model_id>" --label ms-expand` per `report_contract.md` §1) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
-2. **Optional Wave-1 Context (Standalone-Safe):** If active Wave-1 reports exist in `<run_dir>/`, read them as factual context (`01` novelty gaps, `09` Major Revision blockers, `10` tool benchmarks, `11` conceptual leaps; avoiding duplicates of `04` verification checks or `06` rescues). If Wave 1 was already synthesized and archived (or a prior completed run exists), read the latest `IMPLEMENTATION_LOG.md`, `EXPERIMENT_LOG.md`, and root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` (or legacy `<run_dir>/DEFERRED_BACKLOG.md`) so you build on verified outcomes and never re-propose already-run, falsified, `INTENTIONALLY_DEFERRED_R1`, or user-rejected analyses (emit `0` cards if local analyses are already complete). Verify paths directly, record active Wave-1 IDs in `Depends On` / `Potential Conflicts`, and never treat unexecuted proposals as settled facts.
+2. **Optional Wave-1 Context (Standalone-Safe):** Per `report_contract.md` §1, read active Wave-1 reports in `<run_dir>/` (`01` gaps, `09` blockers, `10` benchmarks, `11` leaps; avoiding `04`/`06` duplicates) plus latest `IMPLEMENTATION_LOG.md`, `EXPERIMENT_LOG.md`, and root `manuscript_reports/DEFERRED_BACKLOG.md` (emitting `0` cards if local analyses are complete); verify paths and cite active IDs in `Depends On` / `Potential Conflicts`.
 3. Inspect the workspace directory (`data/`, `results/`, `src/`, `scripts/`, `README.md`, environment specs) to see what raw datasets, embeddings, models, annotations, and compute resources are already available on disk.
 
 ### Step 2 — Identify High-Leverage Strengthening Opportunities

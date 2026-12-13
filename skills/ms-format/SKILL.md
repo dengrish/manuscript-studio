@@ -14,7 +14,7 @@ description: >-
 
 Safely normalize an existing or imported Markdown manuscript (and optional Supplements) into the canonical `manuscript-studio` format so word counts, legend caps, cross-reference checks, and downstream review skills operate cleanly with zero format drift. **Strictly mechanical formatting only — never rewrites prose, alters numbers, or changes scientific claims.**
 
-*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
+*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md`; see `report_contract.md` §0 for cross-agent tool mappings.)*
 
 Read [manuscript_format.md](../../shared/references/manuscript_format.md) and [report_contract.md](../../shared/references/report_contract.md) before starting.
 

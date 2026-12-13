@@ -165,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
         print("ERROR: --home cannot be empty.", file=sys.stderr)
         return 1
     try:
-        home = Path(args.home).resolve() if args.home is not None else Path.home()
+        home = Path(args.home).expanduser().resolve() if args.home is not None else Path.home()
     except (OSError, RuntimeError) as exc:
         print(f"ERROR: Invalid --home path '{args.home}': {exc}", file=sys.stderr)
         return 1
@@ -206,8 +206,16 @@ def main(argv: list[str] | None = None) -> int:
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     _create_symlink(src, dst)
                 elif op == "replace":
-                    dst.unlink()
-                    _create_symlink(src, dst)
+                    tmp_link = dst.with_name(f".{dst.name}.tmp.{os.getpid()}")
+                    tmp_link.unlink(missing_ok=True)
+                    try:
+                        _create_symlink(src, tmp_link)
+                        if os.name == "nt":
+                            dst.unlink()
+                        os.replace(tmp_link, dst)
+                    except BaseException:
+                        tmp_link.unlink(missing_ok=True)
+                        raise
                 elif op == "unlink":
                     dst.unlink()
             actions.append(f"[{name}] {msg}")

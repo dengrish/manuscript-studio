@@ -15,13 +15,13 @@ description: >-
 
 Read the manuscript with **fresh, unprimed eyes**—like a sharp senior colleague reading a draft over coffee and asking *"how do we turn this from a solid paper into an unforgettable one?"* Deliberately avoids narrow rubrics so it catches forest-for-the-trees opportunities, unstated assumptions, buried headlines, and cross-disciplinary leaps that checklist-driven specialists miss. **Strictly read-only on manuscript and code files.**
 
-*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
+*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md`; see `report_contract.md` §0 for cross-agent tool mappings.)*
 
 Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2, §5) before starting.
 
 ## Guardrails
 
-1. **Read-Only on Manuscript & Codebase:** Write ONLY `<run_dir>/11_open_review.md` (plus optional `<run_dir>/skill_feedback/ms-open.md` per `report_contract.md` §5, where `<run_dir>` is passed by `/ms-studio`/`/ms-review` or initialized standalone via `report_tools.py init-run`). Never edit manuscript files, Supplements, or code.
+1. **Read-Only on Manuscript & Codebase:** Write ONLY `<run_dir>/11_open_review.md` (plus optional `<run_dir>/skill_feedback/ms-open.md` per `report_contract.md` §5). Never edit manuscript files, Supplements, or code.
 2. **Anti-Checklist / Anti-Filler Discipline:** Do **NOT** repeat routine copyediting, formatting, typo/spelling checks, or generic boilerplate (*"tighten the Abstract, clarify figure labels, discuss limitations"*) unless tied directly to a major leap in scientific impact.
 3. **Selectivity & Convergence (0–7 Ideas Max):** Emit **0–7** genuinely high-leverage recommendations. If the paper's framing, ambition, and synthesis are already strong and converged (e.g., on a repeat review pass), emit **`0` cards** (`report_contract.md` §2C)—never invent artificial reframings to fill a quota. Respect any root `manuscript_reports/DEFERRED_BACKLOG.md` `INTENTIONALLY_DEFERRED_R1` or `SETTLED_DECISIONS` items unless new evidence invalidates them.
 4. **Epistemic Independence (Wave 1 Blind):** When invoked inside `/ms-review` Wave 1, do **NOT** read sibling specialist reports in `<run_dir>`. Preserve an uncontaminated first-principles read.

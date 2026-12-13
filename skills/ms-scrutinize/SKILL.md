@@ -18,20 +18,20 @@ Adversarially scrutinize every analysis, statistical test, control, **falsificat
 
 *(Scope boundary: `/ms-scrutinize` audits the paper's statistical analyses, study design, and figure/result scripts; for the released software package/CLI/packaging/release hygiene, run `/ms-tool` → `10_tool_audit.md`.)*
 
-*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
+*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md`; see `report_contract.md` §0 for cross-agent tool mappings.)*
 
 Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2, §5) before starting.
 
 ## Guardrails
 
-1. **Read-Only on Manuscript & Codebase:** Write ONLY `<run_dir>/04_analysis_audit.md` (plus optional `<run_dir>/skill_feedback/ms-scrutinize.md` per `report_contract.md` §5, where `<run_dir>` is passed by `/ms-studio`/`/ms-review` or initialized standalone via `report_tools.py init-run`). Never edit scripts, run modifying pipelines, or alter manuscript files (verification experiments are executed later by `/ms-synthesize` Stage 1 after user approval).
+1. **Read-Only on Manuscript & Codebase:** Write ONLY `<run_dir>/04_analysis_audit.md` (plus optional `<run_dir>/skill_feedback/ms-scrutinize.md` per `report_contract.md` §5). Never edit scripts, run modifying pipelines, or alter manuscript files (verification experiments are executed later by `/ms-synthesize` Stage 1 after user approval).
 2. **Verify Directly on Code & Raw Outputs:** Never rely on manuscript prose alone when analysis scripts, notebooks, cached tables, or `numbers.json` exist in the workspace. Cite exact script paths and line numbers for every finding.
 3. **Falsificationist Discipline:** Every proposed verification experiment must specify an explicit **falsification criterion**—what empirical outcome supports the claim vs. overturns or narrows it.
 
 ## Procedure
 
 ### Step 1 — Map Claims to Underlying Scripts & Outputs
-1. Discover the manuscript bundle (`draft.md`, `SUPPLEMENTARY*.md`, `numbers.json`) and locate the corresponding analysis scripts, notebooks, and output tables in the workspace. Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --agent "<antigravity|claude|codex>" --model "<active_model_id>" --label ms-scrutinize` per `report_contract.md` §1) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
+1. Discover the manuscript bundle (`draft.md`, `SUPPLEMENTARY*.md`, `numbers.json`, plus root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` read-only if present so settled/R1-deferred items aren't redundantly re-flagged) and locate the corresponding analysis scripts, notebooks, and output tables in the workspace. Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --agent "<antigravity|claude|codex>" --model "<active_model_id>" --label ms-scrutinize` per `report_contract.md` §1) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
 2. Build an **Analysis Traceability Table** mapping every major Results claim to its script(s), raw output file(s), statistical test, sample size/unit, and reported values. Flag any headline number or test that has no traceable script/output on disk. On large repositories (`>15` analysis scripts), shard read-only code inspection cleanly by analysis domain (via bounded read-only subagents or domain batches) and write long reports in `<=8–10 KB` chunks (`Append: true`) to avoid transport timeouts or stream EOFs.
 
 ### Step 2 — Adversarial Statistical, Code & Falsification Diagnostics Checklist

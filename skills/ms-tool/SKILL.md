@@ -17,20 +17,20 @@ Audit the **computational tool, package, CLI, pipeline, or pretrained model repo
 
 *(Distinct from `/ms-scrutinize`, which audits the paper's statistical analyses and experiment scripts: `/ms-tool` audits the released software artifact that external users and referees will install and run.)*
 
-*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
+*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md`; see `report_contract.md` §0 for cross-agent tool mappings.)*
 
 Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2, §5) and [venue_guides.md](../../shared/references/venue_guides.md) before starting.
 
 ## Guardrails
 
-1. **Read-Only on Manuscript & Tool Repo:** Write ONLY `<run_dir>/10_tool_audit.md` (plus optional `<run_dir>/skill_feedback/ms-tool.md` per `report_contract.md` §5, where `<run_dir>` is passed by `/ms-studio`/`/ms-review` or initialized standalone via `report_tools.py init-run`). Never edit source code, configs, `README.md`, or manuscript files (fixes execute in `/ms-synthesize` after Gate 1 approval).
+1. **Read-Only on Manuscript & Tool Repo:** Write ONLY `<run_dir>/10_tool_audit.md` (plus optional `<run_dir>/skill_feedback/ms-tool.md` per `report_contract.md` §5). Never edit source code, configs, `README.md`, or manuscript files (fixes execute in `/ms-synthesize` after Gate 1 approval).
 2. **Zero-Side-Effect Read-Only Execution:** Before running any read-only check (`pytest`, `--help`, version/import checks), inspect `pyproject.toml`/`pytest.ini`/`tests/` for side effects (coverage files, fixture writes, weight downloads) and check `git status --porcelain` before and after. Always run Python/pytest with `PYTHONDONTWRITEBYTECODE=1 pytest -p no:cacheprovider -o addopts=""` and route any temporary test outputs to `/tmp` so zero `.pytest_cache/`, `__pycache__/`, or `.coverage` artifacts mutate the tool repository. Never install into global environments or launch long/expensive compute.
 3. **Zero Speculative Bug Reports:** Every bug or code–manuscript mismatch MUST cite exact file paths, line numbers, and verbatim quotes from both the tool code and the manuscript.
 
 ## Procedure
 
 ### Step 1 — Discover Manuscript Claims & Tool Repository Scope
-1. Locate `draft.md` (or `*.template.md`), `SUPPLEMENTARY*.md`, `METHODS`, `Code Availability`, and the accompanying tool repository/directory (`src/`, `pyproject.toml`/`setup.py`/`DESCRIPTION`, `environment.yml`/`requirements.txt`/`Dockerfile`, CLI entrypoints, `README.md`, `tests/`, example data/tutorials, model weight download scripts).
+1. Locate `draft.md` (or `*.template.md`), `SUPPLEMENTARY*.md`, `METHODS`, `Code Availability`, root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` (read-only if present, so settled/R1-deferred items aren't redundantly re-flagged), and the accompanying tool repository/directory (`src/`, `pyproject.toml`/`setup.py`/`DESCRIPTION`, `environment.yml`/`requirements.txt`/`Dockerfile`, CLI entrypoints, `README.md`, `tests/`, example data/tutorials, model weight download scripts).
 2. Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --agent "<antigravity|claude|codex>" --model "<active_model_id>" --label ms-tool` per `report_contract.md` §1) and generate exact manuscript SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <manuscript_files...>`. Also record the tool repository path (`tool_repo: "<path>"`), current `git rev-parse HEAD` SHA (`tool_git_head: "<sha>"`), and boolean dirty state (`tool_git_dirty: true|false`, derived from whether `git status --porcelain` is non-empty—never paste raw multi-line `git status` output into YAML frontmatter) so `/ms-synthesize` can detect tool-repo drift between audit and synthesis.
 3. Extract every manuscript claim about the tool:
    - Algorithm steps, model architecture, statistical formulas, and filtering thresholds;

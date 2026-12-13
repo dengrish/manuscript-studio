@@ -14,13 +14,13 @@ description: >-
 
 Audit every number, claim, unit, cross-reference, citation, acronym, figure placeholder, and venue requirement across the entire manuscript bundle to catch silent drift before submission. **Strictly read-only on manuscript files.**
 
-*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
+*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md`; see `report_contract.md` §0 for cross-agent tool mappings.)*
 
 Read [report_contract.md](../../shared/references/report_contract.md) (§§0–3, §5), [manuscript_format.md](../../shared/references/manuscript_format.md), [writing_contract.md](../../shared/references/writing_contract.md) §5, and [venue_guides.md](../../shared/references/venue_guides.md) before starting.
 
 ## Guardrails
 
-1. **Read-Only on Manuscript Files:** Write ONLY `<run_dir>/08_consistency_audit.md` (plus optional `<run_dir>/skill_feedback/ms-consistency.md` per `report_contract.md` §5, where `<run_dir>` is passed by `/ms-studio`/`/ms-review` or initialized standalone via `report_tools.py init-run`). Never edit manuscript files or `numbers.json`.
+1. **Read-Only on Manuscript Files:** Write ONLY `<run_dir>/08_consistency_audit.md` (plus optional `<run_dir>/skill_feedback/ms-consistency.md` per `report_contract.md` §5). Never edit manuscript files or `numbers.json`.
 2. **Hard Invariants vs. Human-Only Style Diagnostics:** Strictly preserve the separation from `report_tools.py preflight`—never escalate human-only style diagnostics (sentence cadence, inline numeric density, soft margins) into `HIGH` blockers.
 3. **Exact Evidence Quotes:** Every contradiction or inconsistency must quote the exact conflicting passages, files, and line numbers verbatim. Never guess which conflicting number is correct unless a canonical `numbers.json` or raw output script proves it.
 
@@ -28,7 +28,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) (§§0–3
 
 ### Step 1 — Deterministic Preflight Check
 1. Discover `draft.md` (or `*.template.md`), `SUPPLEMENTARY*.md`, `REFERENCES*.md`, `numbers.json`, `FIGURE_SPEC.md`, `COVER_LETTER*.md`, `REPORTING_SUMMARY*.md`, `Source_Data_*`, and any local `verify_*.py`. Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --agent "<antigravity|claude|codex>" --model "<active_model_id>" --label ms-consistency` per `report_contract.md` §1) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`. If a sibling `*.template.md` exists alongside a build-rendered `.md`, audit the `*.template.md` source (noting any companion rendered `.md`).
-2. Run `report_tools.py preflight` with active venue hard caps (`--max-main-words`, `--max-abstract-words`, `--max-legend-words`, `--spelling`, `--allow-spelling`):
+2. Run `report_tools.py preflight` with active venue hard caps (`--max-main-words`, `--max-abstract-words`, `--max-legend-words`, `--max-ed-legend-words`, `--spelling`, `--allow-spelling`):
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
   --draft "<draft_path>" [--supp "<supp_path>" ...] [--refs "<refs_path>"] \
@@ -45,7 +45,7 @@ Audit all 7 dimensions across Abstract ↔ Main Text ↔ Tables ↔ Figures/Plac
 3. **Claim-Strength Calibration Across Sections:** Check whether the Title, Abstract, Discussion, or Cover Letter overstates a finding relative to the actual Results, controls, or CIs (e.g., association in Results upgraded to causation in Abstract).
 4. **Terminology & Acronym Consistency ("Banana Rule"):** Verify group names, model names, variable names, and abbreviations match Methods identically across all sections; verify non-universal acronyms are defined at first use in both Abstract and Main Text; flag leaked raw codebase/pipeline IDs (`Track-B`, `exp042`, column names).
 5. **Cross-Reference, Citation & Placeholder Completeness:**
-   - Semantically verify every advisory `[WARN]` cross-reference, missing local figure asset, or placeholder-panel mismatch emitted by `preflight` (pass `--strict-crossrefs` only if you want them reported as hard blockers) to separate real broken `Fig.` / `Extended Data Fig.` / `Table` / `Supplementary Note` anchors from benign prose idioms, plus surface out-of-order sequential numbering (`sequential_order_issues`), orphaned references, and any format-conformance notices (including Pandoc `:::figure` divs) recommending `/ms-format`;
+   - Semantically verify every advisory `[WARN]` cross-reference or placeholder-panel mismatch emitted by `preflight` (pass `--strict-crossrefs` only if you want those reported as hard blockers)—plus any advisory `[WARN]` missing local figure asset—to separate real broken `Fig.` / `Extended Data Fig.` / `Table` / `Supplementary Note` anchors from benign prose idioms, surface out-of-order sequential numbering (`sequential_order_issues`), orphaned references, and flag format-conformance notices (including Pandoc `:::figure` divs) recommending `/ms-format`;
    - List all pending `<!-- FIGURE-PLACEHOLDER: Fig. N -->` blocks from `PLACEHOLDER_STATUS` and unfilled `[AUTHOR TO INSERT: ...]` markers cleanly in the dashboard as pre-submission reminders—**not** as `HIGH` drafting defects (and skip redundant cards if already tracked under `PRE_FREEZE_RENDER_LOCK` / `AUTHOR_SIGNOFF_ONLY` in root `manuscript_reports/DEFERRED_BACKLOG.md`);
    - Run a **Telephone-Game Citation Check** flagging key empirical statistics cited only via secondary reviews rather than primary papers, and verify 1:1 citation-to-cohort/method accuracy.
 6. **Template & Companion Sync:** On `*.template.md` drafts, confirm all `{{placeholder}}` tokens are intact; check whether changed titles/claims drifted out of sync with `COVER_LETTER*.md`, `REPORTING_SUMMARY*.md`, or `FIGURE_SPEC.md`.

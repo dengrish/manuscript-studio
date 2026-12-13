@@ -13,13 +13,13 @@ description: >-
 
 Review `SHELVED_RESULTS.md` (and legacy `CUT_FINDINGS.md`), past revision history, project `docs/`, experiment logs, `results/`, and bounded `git log` history to find earlier analyses worth revisiting now—either **solid shelved results newly relevant** to the evolved story, or **abandoned experiments that can now be rescued** with a concrete fix. **Strictly read-only on manuscript and code files.**
 
-*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md` so symlinks in `~/.claude/skills/` or `~/.codex/skills/` reach `<plugin_dir>/shared/...`; see `report_contract.md` §0 for Antigravity, Claude Code, and Codex tool mappings.)*
+*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md`; see `report_contract.md` §0 for cross-agent tool mappings.)*
 
 Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2, §4–5) before starting.
 
 ## Guardrails
 
-1. **Read-Only on Manuscript & Codebase:** Write ONLY `<run_dir>/06_archive_rescue.md` (plus optional `<run_dir>/skill_feedback/ms-rescue.md` per `report_contract.md` §5, where `<run_dir>` is passed by `/ms-studio`/`/ms-review` or initialized standalone via `report_tools.py init-run`). Never edit the manuscript, `SHELVED_RESULTS.md`, or scripts.
+1. **Read-Only on Manuscript & Codebase:** Write ONLY `<run_dir>/06_archive_rescue.md` (plus optional `<run_dir>/skill_feedback/ms-rescue.md` per `report_contract.md` §5). Never edit the manuscript, `SHELVED_RESULTS.md`, or scripts.
 2. **Prevent Zombie Resurrections:** Never recommend reviving a shelved or failed experiment unless you explicitly state **(a) why it was originally shelved or abandoned** and **(b) what concretely changed** (shifted thesis, new dataset, fixed bug, cleaner cohort/model, anticipated reviewer critique) that resolves the original reason.
 3. **Bounded History Scan:** Keep `git log` inspection bounded (e.g., last ~30 relevant commits on manuscript/analysis directories) so archaeology stays high-signal rather than drowning in noise.
 
