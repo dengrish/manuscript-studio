@@ -173,12 +173,12 @@ def parse_report(path: Path) -> dict[str, Any]:
             if k not in fm or fm[k] is None:
                 errors.append(f"Missing required frontmatter key: '{k}'.")
         skill = fm.get("skill")
-        if skill is not None and skill not in SKILL_PREFIX_MAP:
+        if skill is not None and (not isinstance(skill, str) or skill not in SKILL_PREFIX_MAP):
             errors.append(
                 f"Unknown specialist skill '{skill}' (expected one of {sorted(SKILL_PREFIX_MAP)})."
             )
         srs = fm.get("self_review_status")
-        if srs is not None and srs not in VALID_SELF_REVIEW:
+        if srs is not None and (not isinstance(srs, str) or srs not in VALID_SELF_REVIEW):
             errors.append(
                 f"Invalid self_review_status '{srs}' (expected one of {sorted(VALID_SELF_REVIEW)})."
             )
@@ -489,14 +489,20 @@ def cmd_inventory(args: argparse.Namespace) -> int:
     live_hashes_exact: dict[str, str] = {}
     live_hashes_basename: dict[str, str] = {}
     ms_basename_counts = collections.Counter(p.name for p in ms_resolved)
-    ms_parent_counts = collections.Counter(f"{p.parent.name}/{p.name}" for p in ms_resolved)
+    ms_suffix_counts: collections.Counter[str] = collections.Counter()
+    ms_suffixes: dict[Path, list[str]] = {}
+    for p in ms_resolved:
+        parts = p.parts
+        sufs = ["/".join(parts[k:]) for k in range(1, len(parts) - 1)]
+        ms_suffixes[p] = sufs
+        ms_suffix_counts.update(sufs)
     for p in ms_resolved:
         h = sha256_file(p).lower()
         live_hashes_exact[str(p)] = h
         live_hashes_exact[str(p).replace("\\", "/")] = h
-        p_key = f"{p.parent.name}/{p.name}"
-        if ms_parent_counts[p_key] == 1:
-            live_hashes_exact[p_key] = h
+        for suf in ms_suffixes[p]:
+            if ms_suffix_counts[suf] == 1:
+                live_hashes_exact[suf] = h
         if ms_basename_counts[p.name] == 1:
             live_hashes_basename[p.name] = h
 
@@ -1004,6 +1010,13 @@ def cmd_restore(args: argparse.Namespace) -> int:
         if not entry["existed"]:
             continue
         orig = Path(entry["original_path"])
+        for anc in orig.parents:
+            if (anc.exists() or anc.is_symlink()) and not anc.is_dir():
+                print(
+                    f"ERROR: Restore parent path component is not a directory: {anc} (for target {orig})",
+                    file=sys.stderr,
+                )
+                return 1
         if orig.is_dir():
             print(f"ERROR: Restore target is a directory (refusing to overwrite): {orig}", file=sys.stderr)
             return 1
@@ -1032,27 +1045,72 @@ def cmd_restore(args: argparse.Namespace) -> int:
 
     restored: list[str] = []
     removed: list[str] = []
-    for idx, entry in enumerate(manifest["files"]):
-        orig = Path(entry["original_path"])
-        if entry["existed"]:
-            bk_file = resolved_bk_files[idx]
-            if not args.dry_run:
-                orig.parent.mkdir(parents=True, exist_ok=True)
-                tmp_restore = orig.with_name(f".{orig.name}.restore.{os.getpid()}")
-                try:
+    if args.dry_run:
+        for entry in manifest["files"]:
+            orig = Path(entry["original_path"])
+            if entry["existed"]:
+                restored.append(str(orig))
+            elif orig.is_file():
+                removed.append(str(orig))
+    else:
+        staged: list[tuple[Path, Path]] = []
+        to_remove: list[Path] = []
+        created_dirs: list[Path] = []
+        try:
+            for idx, entry in enumerate(manifest["files"]):
+                orig = Path(entry["original_path"])
+                if entry["existed"]:
+                    bk_file = resolved_bk_files[idx]
+                    if not orig.parent.exists():
+                        cur = orig.parent
+                        while not cur.exists() and cur != cur.parent:
+                            created_dirs.append(cur)
+                            cur = cur.parent
+                        orig.parent.mkdir(parents=True, exist_ok=True)
+                    tmp_restore = orig.with_name(f".{orig.name}.restore.{os.getpid()}")
+                    staged.append((tmp_restore, orig))
                     shutil.copy2(bk_file, tmp_restore)
                     orig_mode = entry.get("orig_mode")
                     if os.name != "nt" and isinstance(orig_mode, int) and not isinstance(orig_mode, bool):
                         os.chmod(tmp_restore, orig_mode)
-                    os.replace(tmp_restore, orig)
-                except BaseException:
+                elif orig.is_file():
+                    to_remove.append(orig)
+        except BaseException:
+            for tmp_restore, _ in staged:
+                try:
                     tmp_restore.unlink(missing_ok=True)
-                    raise
-            restored.append(str(orig))
-        elif orig.is_file():
-            if not args.dry_run:
-                orig.unlink()
-            removed.append(str(orig))
+                except OSError:
+                    pass
+            for d in sorted(set(created_dirs), key=lambda p: len(p.parts), reverse=True):
+                try:
+                    d.rmdir()
+                except OSError:
+                    pass
+            raise
+
+        committed_idx: set[int] = set()
+        try:
+            for s_i, (tmp_restore, orig) in enumerate(staged):
+                os.replace(tmp_restore, orig)
+                committed_idx.add(s_i)
+                restored.append(str(orig))
+            for orig in to_remove:
+                if orig.is_file():
+                    orig.unlink()
+                    removed.append(str(orig))
+        except BaseException:
+            for s_i, (tmp_restore, _) in enumerate(staged):
+                if s_i not in committed_idx:
+                    try:
+                        tmp_restore.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            for d in sorted(set(created_dirs), key=lambda p: len(p.parts), reverse=True):
+                try:
+                    d.rmdir()
+                except OSError:
+                    pass
+            raise
 
     result = {
         "backup_dir": str(bk_dir),
@@ -1502,6 +1560,7 @@ def cmd_config(args: argparse.Namespace) -> int:
                 )
                 return 1
 
+            _effective_config(global_path, reports_dir)
             write_text_atomic(target_path, json.dumps(current, indent=2) + "\n")
             state = _effective_config(global_path, reports_dir)
             state.pop("_parent_entries", None)
@@ -1580,7 +1639,8 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
                 )
                 if has_meta and not has_md and not has_hist:
                     meta_obj = _load_run_meta(child)
-                    if meta_obj is not None and meta_obj.get("label") in {"ms-format", "polish"}:
+                    lbl = meta_obj.get("label") if meta_obj is not None else None
+                    if isinstance(lbl, str) and lbl in {"ms-format", "polish"}:
                         continue
                 if has_meta or has_md or has_hist:
                     try:

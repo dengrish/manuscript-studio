@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import os
 import re
 import sys
 from pathlib import Path
@@ -26,7 +27,6 @@ from ms_core import (
     resolve_path,
     scan_markdown,
     unmask_spans,
-    write_text_atomic,
 )
 from ms_manuscript import (
     CITE_DISPLAY_PATTERNS,
@@ -1211,19 +1211,24 @@ def cmd_renumber(args: argparse.Namespace) -> int:
     no_reorder = bool(getattr(args, "no_reorder_sections", False))
 
     buffers: dict[Path, str] = {draft_path: read_text_utf8(draft_path)}
-    file_crlf: dict[Path, bool] = {draft_path: b"\r\n" in draft_path.read_bytes()}
+    original_raw_bytes: dict[Path, bytes] = {draft_path: draft_path.read_bytes()}
+    file_crlf: dict[Path, bool] = {draft_path: b"\r\n" in original_raw_bytes[draft_path]}
     for sp in supp_paths:
         if not sp.is_file():
             print(f"ERROR: Supplement file not found: {sp}", file=sys.stderr)
             return 1
         buffers[sp] = read_text_utf8(sp)
-        file_crlf[sp] = b"\r\n" in sp.read_bytes()
+        raw_sp = sp.read_bytes()
+        original_raw_bytes[sp] = raw_sp
+        file_crlf[sp] = b"\r\n" in raw_sp
     if refs_path is not None:
         if not refs_path.is_file():
             print(f"ERROR: References file not found: {refs_path}", file=sys.stderr)
             return 1
         buffers[refs_path] = read_text_utf8(refs_path)
-        file_crlf[refs_path] = b"\r\n" in refs_path.read_bytes()
+        raw_refs = refs_path.read_bytes()
+        original_raw_bytes[refs_path] = raw_refs
+        file_crlf[refs_path] = b"\r\n" in raw_refs
     original_buffers = dict(buffers)
 
     draft_scan, d_unc_f, d_unc_m = scan_markdown(buffers[draft_path])
@@ -1490,10 +1495,59 @@ def cmd_renumber(args: argparse.Namespace) -> int:
     )
 
     if not args.dry_run:
+        changed_writes: list[tuple[Path, str, bytes]] = []
         for path, content in buffers.items():
-            if content != original_buffers.get(path):
+            orig_content = original_buffers.get(path, "")
+            if content != orig_content:
                 out_content = content.replace("\r\n", "\n").replace("\n", "\r\n") if file_crlf.get(path) else content
-                write_text_atomic(path, out_content)
+                changed_writes.append((path, out_content, original_raw_bytes[path]))
+
+        staged: list[tuple[Path, Path, bytes, int | None]] = []
+        try:
+            for path, out_content, orig_bytes in changed_writes:
+                tmp = path.parent / f".{path.name}.tmp.{os.getpid()}"
+                orig_mode = (path.stat().st_mode & 0o777) if (os.name != "nt" and path.exists()) else None
+                staged.append((tmp, path, orig_bytes, orig_mode))
+                with tmp.open("w", encoding="utf-8", newline="") as fh:
+                    fh.write(out_content)
+                if orig_mode is not None:
+                    os.chmod(tmp, orig_mode)
+        except BaseException:
+            for tmp, _, _, _ in staged:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
+
+        committed: list[tuple[Path, bytes, int | None]] = []
+        try:
+            for tmp, path, orig_bytes, orig_mode in staged:
+                os.replace(tmp, path)
+                committed.append((path, orig_bytes, orig_mode))
+        except BaseException:
+            committed_paths = {p for p, _, _ in committed}
+            for tmp, path, _, _ in staged:
+                if path not in committed_paths:
+                    try:
+                        tmp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            for path, orig_bytes, orig_mode in committed:
+                rb_tmp = path.parent / f".{path.name}.rollback.{os.getpid()}"
+                try:
+                    with rb_tmp.open("wb") as fh:
+                        fh.write(orig_bytes)
+                    if orig_mode is not None:
+                        os.chmod(rb_tmp, orig_mode)
+                    os.replace(rb_tmp, path)
+                except BaseException as rb_exc:
+                    try:
+                        rb_tmp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    print(f"WARNING: Rollback failed for '{path}': {rb_exc}", file=sys.stderr)
+            raise
 
     result: dict[str, Any] = {
         "dry_run": bool(args.dry_run),

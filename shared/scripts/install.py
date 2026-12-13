@@ -165,7 +165,16 @@ def main(argv: list[str] | None = None) -> int:
         print("ERROR: --home cannot be empty.", file=sys.stderr)
         return 1
     try:
-        home = Path(args.home).expanduser().resolve() if args.home is not None else Path.home()
+        if args.home is not None:
+            raw_home = Path(args.home).expanduser()
+            for p in (raw_home, *raw_home.parents):
+                if p.is_symlink() and not p.exists():
+                    kind = "is a broken symlink" if p == raw_home else "has a broken symlink ancestor"
+                    print(f"ERROR: --home {kind}: {p}", file=sys.stderr)
+                    return 1
+            home = raw_home.resolve()
+        else:
+            home = Path.home()
     except (OSError, RuntimeError) as exc:
         print(f"ERROR: Invalid --home path '{args.home}': {exc}", file=sys.stderr)
         return 1

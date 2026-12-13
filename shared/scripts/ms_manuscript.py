@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import collections
 import datetime
+import glob
 import json
 import re
 import sys
@@ -1610,9 +1611,14 @@ def run_preflight_analysis(
                 "unused_count": len(all_unused_keys),
                 "unused_keys_truncated": unused_truncated,
             }
-    sibling_templates = [str(p) for p in draft_path.parent.glob(f"{draft_path.stem}.template.md")]
+    sibling_templates: list[str] = []
+    sib = draft_path.parent / f"{draft_path.stem}.template.md"
+    if sib.is_file():
+        sibling_templates.append(str(sib))
     if (draft_path.parent.parent / "src").is_dir():
-        sibling_templates.extend(str(p) for p in (draft_path.parent.parent / "src").glob(f"**/{draft_path.stem}.template.md"))
+        for p in (draft_path.parent.parent / "src").glob(f"**/{glob.escape(draft_path.stem)}.template.md"):
+            if p.is_file() and str(p) not in sibling_templates:
+                sibling_templates.append(str(p))
 
     # 5. Cross-reference anchors, placeholder panels & read-only sequential order verification
     # Advisory [WARN] by default (semantically verified by /ms-consistency); hard [BLOCKER] when --strict-crossrefs is passed
@@ -2269,6 +2275,7 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
         supp_after = [resolve_path(p, "--supp") for p in (args.supp or [])]
         refs_after = resolve_path(args.refs, "--refs") if args.refs is not None else None
         shelved_path = resolve_path(args.shelved, "--shelved") if args.shelved is not None else None
+        explicit_shelved = shelved_path
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -2278,6 +2285,9 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
         return 1
     if numbers_path is not None and not numbers_path.is_file():
         print(f"ERROR: Numbers JSON file not found: {numbers_path}", file=sys.stderr)
+        return 1
+    if shelved_path is not None and shelved_path.is_dir():
+        print(f"ERROR: --shelved path is a directory: {shelved_path}", file=sys.stderr)
         return 1
     before_nums: collections.Counter[str] = collections.Counter()
     after_nums: collections.Counter[str] = collections.Counter()
@@ -2320,7 +2330,7 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
         tracked_live_paths.add(live_res)
         role = _classify_filename_role(orig)
 
-        if shelved_path is not None and live_res == shelved_path:
+        if explicit_shelved is not None and live_res == explicit_shelved:
             role = "shelved"
         elif explicit_draft is not None and live_res == explicit_draft:
             role = "draft"
@@ -2329,6 +2339,8 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
             role = "refs"
         elif live_res in explicit_supp_set:
             role = "supp"
+        elif explicit_shelved is not None and role == "shelved":
+            role = "companion"
         elif explicit_draft is not None and role == "supp" and live_res.parent != explicit_draft.parent:
             # Companion tool-repo docs (e.g. tool_repo/docs/appendix.md) must not be merged as manuscript Supplements
             role = "companion"

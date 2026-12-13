@@ -7217,5 +7217,380 @@ class TestWholePluginHardeningAudit(unittest.TestCase):
                 self.assertEqual(Path(os.path.realpath(existing_link)), other_dir.resolve())
 
 
+class TestThirdOrderHardening(unittest.TestCase):
+    def test_r3_high1_renumber_two_phase_commit_stage_and_commit_rollback(self) -> None:
+        import ms_renumber  # type: ignore[import-not-found]
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            supp = root / "supp.md"
+            draft_orig = (
+                "# Study\r\n\r\n## Results\r\nCite [2] before [1].\r\n\r\n"
+                "## References\r\n\r\n1. First ref.\r\n2. Second ref.\r\n"
+            )
+            supp_orig = "# Supplement\n\nShared ref [2] and [1].\n"
+            draft.write_bytes(draft_orig.encode("utf-8"))
+            supp.write_bytes(supp_orig.encode("utf-8"))
+            if os.name != "nt":
+                os.chmod(draft, 0o640)
+                os.chmod(supp, 0o640)
+
+            # Phase 1 failure: 2nd file fails during staging -> 0 target files mutated, 0 .tmp. files left
+            if os.name != "nt":
+                real_chmod = os.chmod
+                chmod_calls = 0
+
+                def _fail_second_chmod(path, mode):
+                    nonlocal chmod_calls
+                    chmod_calls += 1
+                    if chmod_calls == 2:
+                        raise OSError("chmod boom")
+                    return real_chmod(path, mode)
+
+                with mock.patch.object(ms_renumber.os, "chmod", side_effect=_fail_second_chmod):
+                    cp_stage = run_cli("renumber", "--draft", str(draft), "--supp", str(supp), "--citations")
+                self.assertEqual(cp_stage.returncode, 1)
+                self.assertIn("ERROR: chmod boom", cp_stage.stderr)
+                self.assertNotIn("Traceback", cp_stage.stderr)
+                self.assertEqual(draft.read_bytes(), draft_orig.encode("utf-8"))
+                self.assertEqual(supp.read_bytes(), supp_orig.encode("utf-8"))
+                self.assertFalse(any(".tmp." in p.name for p in root.iterdir()))
+
+            # Phase 2 failure: 1st os.replace commits, 2nd raises -> 1st file restored byte-for-byte (incl. CRLF), 0 .tmp. left
+            real_replace = os.replace
+            replace_calls = 0
+
+            def _fail_second_replace(src, dst):
+                nonlocal replace_calls
+                replace_calls += 1
+                if replace_calls == 2:
+                    raise OSError("replace boom")
+                return real_replace(src, dst)
+
+            with mock.patch.object(ms_renumber.os, "replace", side_effect=_fail_second_replace):
+                cp_commit = run_cli("renumber", "--draft", str(draft), "--supp", str(supp), "--citations")
+            self.assertEqual(cp_commit.returncode, 1)
+            self.assertIn("ERROR: replace boom", cp_commit.stderr)
+            self.assertNotIn("Traceback", cp_commit.stderr)
+            self.assertEqual(draft.read_bytes(), draft_orig.encode("utf-8"))
+            self.assertEqual(supp.read_bytes(), supp_orig.encode("utf-8"))
+            self.assertFalse(any(".tmp." in p.name for p in root.iterdir()))
+
+            # Clean commit preserves CRLF, LF, and permissions
+            cp_ok = run_cli("renumber", "--draft", str(draft), "--supp", str(supp), "--citations", "--json")
+            self.assertEqual(cp_ok.returncode, 0, cp_ok.stdout + cp_ok.stderr)
+            self.assertIn(b"Cite [1] before [2].\r\n", draft.read_bytes())
+            self.assertIn(b"Shared ref [1] and [2].\n", supp.read_bytes())
+            self.assertNotIn(b"\r\n", supp.read_bytes())
+            if os.name != "nt":
+                self.assertEqual(draft.stat().st_mode & 0o777, 0o640)
+                self.assertEqual(supp.stat().st_mode & 0o777, 0o640)
+            self.assertFalse(any(".tmp." in p.name for p in root.iterdir()))
+
+    def test_r3_high2_audit_diff_shelved_dir_and_explicit_shelved_priority(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            legacy = root / "CUT_FINDINGS.md"
+            shelved = root / "SHELVED_RESULTS.md"
+            shelved_dir = root / "shelved_dir"
+            shelved_dir.mkdir()
+
+            draft.write_text("# Study\n\n## Results\nRetention metric was 42.7% and baseline 11.2%.\n", encoding="utf-8")
+            legacy.write_text("# Legacy Cut Findings\n\nOld text 5.5%.\n", encoding="utf-8")
+            bk = root / "bk"
+            self.assertEqual(run_cli("snapshot", "--files", str(draft), str(legacy), "--out", str(bk)).returncode, 0)
+
+            # 1. --shelved pointing to a directory fails cleanly with ERROR:
+            cp_dir = run_cli("audit-diff", "--before", str(bk), "--draft", str(draft), "--shelved", str(shelved_dir))
+            self.assertEqual(cp_dir.returncode, 1)
+            self.assertIn("ERROR: --shelved path is a directory:", cp_dir.stderr)
+            self.assertNotIn("Traceback", cp_dir.stderr)
+
+            # 2. Snapshotted legacy CUT_FINDINGS.md must NOT hijack explicit --shelved SHELVED_RESULTS.md
+            draft.write_text("# Study\n\n## Results\nBaseline was 11.2%.\n", encoding="utf-8")
+            shelved.write_text(
+                "# Shelved Results\n\n## [CUT-01] Off-story retention\n\n"
+                "### Verbatim Shelved Content\n\nRetention metric was 42.7%.\n",
+                encoding="utf-8",
+            )
+            cp_ok = run_cli(
+                "audit-diff", "--before", str(bk), "--draft", str(draft),
+                "--shelved", str(shelved), "--strict-no-numeric-change", "--json",
+            )
+            self.assertEqual(cp_ok.returncode, 0, cp_ok.stdout + cp_ok.stderr)
+            res_ok = json.loads(cp_ok.stdout)
+            self.assertTrue(res_ok["passed"])
+            self.assertIn("42.7%", res_ok["numeric_diff"]["moved_to_shelved_tokens"])
+
+            # 3. Conversely, numbers appended only to legacy CUT_FINDINGS.md must NOT credit explicit --shelved
+            bk2 = root / "bk2"
+            self.assertEqual(
+                run_cli("snapshot", "--files", str(draft), str(legacy), str(shelved), "--out", str(bk2)).returncode, 0
+            )
+            draft.write_text("# Study\n\n## Results\nSummary only.\n", encoding="utf-8")
+            legacy.write_text("# Legacy Cut Findings\n\nOld text 5.5%. Baseline was 11.2%.\n", encoding="utf-8")
+            cp_no_hijack = run_cli(
+                "audit-diff", "--before", str(bk2), "--draft", str(draft),
+                "--shelved", str(shelved), "--strict-no-numeric-change", "--json",
+            )
+            self.assertEqual(cp_no_hijack.returncode, 1)
+            res_nh = json.loads(cp_no_hijack.stdout)
+            self.assertIn("11.2%", res_nh["numeric_diff"]["vanished_dropped_tokens"])
+
+            # 4. Without explicit --shelved, BOTH snapshotted CUT_FINDINGS.md and SHELVED_RESULTS.md stay role="shelved"
+            legacy.write_text("# Legacy Cut Findings\n\nOld text 5.5%.\n", encoding="utf-8")
+            shelved.write_text(
+                "# Shelved Results\n\n## [CUT-01] Off-story retention\n\n"
+                "### Verbatim Shelved Content\n\nRetention metric was 42.7%.\n\n"
+                "## [CUT-02] Baseline\n\n### Verbatim Shelved Content\n\nBaseline was 11.2%.\n",
+                encoding="utf-8",
+            )
+            cp_both = run_cli(
+                "audit-diff", "--before", str(bk2), "--draft", str(draft),
+                "--strict-no-numeric-change", "--json",
+            )
+            self.assertEqual(cp_both.returncode, 0, cp_both.stdout + cp_both.stderr)
+            res_both = json.loads(cp_both.stdout)
+            self.assertTrue(res_both["passed"])
+            self.assertIn("11.2%", res_both["numeric_diff"]["moved_to_shelved_tokens"])
+
+    def test_r3_med1_synthesize_skip_polish_defers_word_caps_contract(self) -> None:
+        syn = (PLUGIN_ROOT / "skills" / "ms-synthesize" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("--max-*-words", syn)
+        self.assertIn("deferring cap enforcement until Wave 2 pruning/polish", syn)
+        self.assertIn("omit `--max-*-words` caps under `--skip-polish`", syn)
+
+    def test_r3_med2_unhashable_yaml_and_run_meta_fields_do_not_crash(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            draft.write_text("# Study\n", encoding="utf-8")
+            sha = hashlib.sha256(draft.read_bytes()).hexdigest()
+
+            rep = root / "01_bad_types.md"
+            rep.write_text(
+                "---\n"
+                "skill:\n  - ms-novelty\n"
+                'generated_at: "2026-12-13T00:00:00Z"\n'
+                "manuscript_files:\n  - draft.md\n"
+                f'manuscript_sha256:\n  draft.md: "{sha}"\n'
+                'target_venue: "Nature"\n'
+                "self_review_status:\n  - PASSED\n"
+                "recommendation_count: 0\n"
+                "---\n\n## Recommendations\nNone.\n\n## Self-Review Audit Log\n- Checked.\n",
+                encoding="utf-8",
+            )
+            cp_val = run_cli("validate", str(rep), "--json")
+            self.assertEqual(cp_val.returncode, 1)
+            self.assertNotIn("Traceback", cp_val.stderr)
+            errs = "\n".join(json.loads(cp_val.stdout)["errors"])
+            self.assertIn("Unknown specialist skill", errs)
+            self.assertIn("Invalid self_review_status", errs)
+
+            rroot = root / "manuscript_reports"
+            run_list = rroot / "2026-12-13_000001_claude_listlbl"
+            run_dict = rroot / "2026-12-13_000002_codex_dictlbl"
+            run_list.mkdir(parents=True)
+            run_dict.mkdir(parents=True)
+            (run_list / "run_meta.json").write_text(
+                json.dumps({"run_id": run_list.name, "agent": "claude", "model": "opus", "label": ["polish"]}),
+                encoding="utf-8",
+            )
+            (run_dict / "run_meta.json").write_text(
+                json.dumps({"run_id": run_dict.name, "agent": "codex", "model": "gpt", "label": {"tag": "ms-format"}}),
+                encoding="utf-8",
+            )
+            cp_cmp = run_cli("compare-runs", "--reports-root", str(rroot), "--json")
+            self.assertEqual(cp_cmp.returncode, 0, cp_cmp.stdout + cp_cmp.stderr)
+            self.assertNotIn("Traceback", cp_cmp.stderr)
+            self.assertEqual(json.loads(cp_cmp.stdout)["run_count"], 2)
+
+    def test_r3_med3_config_set_validates_other_scope_before_writing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            rdir = root / "manuscript_reports"
+            rdir.mkdir()
+            corrupt_global = root / "corrupt_global.json"
+            corrupt_global.write_text("{not valid json", encoding="utf-8")
+
+            cp_loc = run_cli(
+                "config", "set", "--scope", "local", "--reports-dir", str(rdir),
+                "--global-config", str(corrupt_global), "--read-only",
+            )
+            self.assertEqual(cp_loc.returncode, 1)
+            self.assertIn("ERROR: Config failure:", cp_loc.stderr)
+            self.assertFalse((rdir / "studio_config.json").exists())
+
+            # Reverse direction: corrupt local config blocks writing fresh global config
+            (rdir / "studio_config.json").write_text("{broken", encoding="utf-8")
+            fresh_global = root / "fresh_global.json"
+            cp_glob = run_cli(
+                "config", "set", "--scope", "global", "--reports-dir", str(rdir),
+                "--global-config", str(fresh_global), "--read-only",
+            )
+            self.assertEqual(cp_glob.returncode, 1)
+            self.assertIn("ERROR: Config failure:", cp_glob.stderr)
+            self.assertFalse(fresh_global.exists())
+
+    def test_r3_med4_restore_non_dir_ancestor_and_two_phase_staging(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            a_file = root / "a.md"
+            sub_dir = root / "sub"
+            sub_dir.mkdir()
+            b_file = sub_dir / "b.md"
+            new_file = root / "created_later.md"
+            a_file.write_text("orig A\n", encoding="utf-8")
+            b_file.write_text("orig B\n", encoding="utf-8")
+
+            bk = root / "bk"
+            self.assertEqual(
+                run_cli("snapshot", "--files", str(a_file), str(b_file), str(new_file), "--out", str(bk)).returncode, 0
+            )
+
+            # 1. Existing non-directory ancestor of orig.parent fails before modifying any file
+            a_file.write_text("mutated A\n", encoding="utf-8")
+            new_file.write_text("newly created\n", encoding="utf-8")
+            b_file.unlink()
+            sub_dir.rmdir()
+            sub_dir.write_text("blocking file\n", encoding="utf-8")
+
+            for extra in (("--dry-run",), ()):
+                cp_anc = run_cli("restore", "--backup", str(bk), *extra)
+                self.assertEqual(cp_anc.returncode, 1)
+                self.assertIn("ERROR: Restore parent path component is not a directory:", cp_anc.stderr)
+                self.assertNotIn("Traceback", cp_anc.stderr)
+            self.assertEqual(a_file.read_text(encoding="utf-8"), "mutated A\n")
+            self.assertTrue(new_file.is_file())
+            self.assertFalse(any(".restore." in p.name for p in root.iterdir()))
+
+            # 2. Two-phase staging: failure on 2nd copy2 rolls back 1st temp file & leaves all targets + existed=False intact
+            sub_dir.unlink()
+            sub_dir.mkdir()
+            b_file.write_text("mutated B\n", encoding="utf-8")
+            real_copy2 = ms_reports.shutil.copy2
+            copy_calls = 0
+
+            def _fail_second_copy(src, dst, *args, **kwargs):
+                nonlocal copy_calls
+                copy_calls += 1
+                if copy_calls == 2:
+                    raise OSError("copy boom")
+                return real_copy2(src, dst, *args, **kwargs)
+
+            with mock.patch.object(ms_reports.shutil, "copy2", side_effect=_fail_second_copy):
+                cp_stg = run_cli("restore", "--backup", str(bk))
+            self.assertEqual(cp_stg.returncode, 1)
+            self.assertIn("ERROR: copy boom", cp_stg.stderr)
+            self.assertNotIn("Traceback", cp_stg.stderr)
+            self.assertEqual(a_file.read_text(encoding="utf-8"), "mutated A\n")
+            self.assertEqual(b_file.read_text(encoding="utf-8"), "mutated B\n")
+            self.assertTrue(new_file.is_file())
+            self.assertFalse(any(".restore." in p.name for p in root.iterdir()))
+            self.assertFalse(any(".restore." in p.name for p in sub_dir.iterdir()))
+
+    def test_r3_med5_inventory_multilevel_relative_hash_keys_match_manuscript(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            proj = root / "proj"
+            d1 = proj / "v1" / "sub" / "draft.md"
+            d2 = proj / "v2" / "sub" / "draft.md"
+            d1.parent.mkdir(parents=True)
+            d2.parent.mkdir(parents=True)
+            d1.write_text("# Draft V1\n", encoding="utf-8")
+            d2.write_text("# Draft V2\n", encoding="utf-8")
+
+            cp_h = run_cli("hash", "--base-dir", str(proj), str(d1), str(d2), "--json")
+            self.assertEqual(cp_h.returncode, 0, cp_h.stderr)
+            shas = json.loads(cp_h.stdout)["manuscript_sha256"]
+            self.assertEqual(set(shas.keys()), {"v1/sub/draft.md", "v2/sub/draft.md"})
+
+            # Place reports in an unrelated directory tree so rdir.parent.parent cannot find proj/
+            rdir = root / "detached_reports" / "run_01"
+            rdir.mkdir(parents=True)
+            (rdir / "01_lit_novelty.md").write_text(
+                "---\n"
+                "skill: ms-novelty\n"
+                'generated_at: "2026-12-13T00:00:00Z"\n'
+                "manuscript_files:\n  - v1/sub/draft.md\n  - v2/sub/draft.md\n"
+                "manuscript_sha256:\n"
+                f'  v1/sub/draft.md: "{shas["v1/sub/draft.md"]}"\n'
+                f'  v2/sub/draft.md: "{shas["v2/sub/draft.md"]}"\n'
+                'target_venue: "Nature"\n'
+                "self_review_status: PASSED\n"
+                "recommendation_count: 0\n"
+                "---\n\n## Recommendations\nNone.\n\n## Self-Review Audit Log\n- Checked.\n",
+                encoding="utf-8",
+            )
+            cp_inv = run_cli(
+                "inventory", "--reports-dir", str(rdir), "--manuscript", str(d1), "--manuscript", str(d2), "--json"
+            )
+            self.assertEqual(cp_inv.returncode, 0, cp_inv.stdout + cp_inv.stderr)
+            self.assertEqual(json.loads(cp_inv.stdout)["stale_reports"], [])
+
+            # Mutating d2 marks only v2/sub/draft.md stale (not "file not found")
+            d2.write_text("# Draft V2 modified\n", encoding="utf-8")
+            cp_inv2 = run_cli(
+                "inventory", "--reports-dir", str(rdir), "--manuscript", str(d1), "--manuscript", str(d2), "--json"
+            )
+            self.assertEqual(cp_inv2.returncode, 0, cp_inv2.stdout + cp_inv2.stderr)
+            stale = json.loads(cp_inv2.stdout)["stale_reports"]
+            self.assertEqual(len(stale), 1)
+            self.assertEqual(stale[0]["changed_files"], ["v2/sub/draft.md"])
+
+    def test_r3_low1_preflight_bracket_stem_sibling_and_src_templates(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            drafts = root / "drafts"
+            src_nested = root / "src" / "nested"
+            drafts.mkdir(parents=True)
+            src_nested.mkdir(parents=True)
+            draft = drafts / "paper[v1].md"
+            sib_tpl = drafts / "paper[v1].template.md"
+            src_tpl = src_nested / "paper[v1].template.md"
+            decoy_tpl = src_nested / "paperv.template.md"
+            draft.write_text("# Study\n\n## Results\nText.\n", encoding="utf-8")
+            sib_tpl.write_text("# Template\n", encoding="utf-8")
+            src_tpl.write_text("# Src Template\n", encoding="utf-8")
+            decoy_tpl.write_text("# Decoy\n", encoding="utf-8")
+
+            cp = run_cli("preflight", "--draft", str(draft), "--json")
+            self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+            detected = json.loads(cp.stdout)["PLACEHOLDER_STATUS"]["detected_template_sources"]
+            self.assertIn(str(sib_tpl.resolve()), detected)
+            self.assertIn(str(src_tpl.resolve()), detected)
+            self.assertNotIn(str(decoy_tpl.resolve()), detected)
+
+    def test_r3_low2_installer_broken_symlink_home_rejected(self) -> None:
+        if os.name == "nt":
+            self.skipTest("POSIX symlink test")
+        installer = SCRIPTS_DIR / "install.py"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            missing_target = root / "does_not_exist"
+            bad_home = root / "broken_home"
+            bad_home.symlink_to(missing_target)
+
+            for extra in ((), ("--status",)):
+                cp = subprocess.run(
+                    [sys.executable, str(installer), "--target", "claude", "--home", str(bad_home), *extra],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(cp.returncode, 1)
+                self.assertIn("ERROR: --home is a broken symlink:", cp.stderr)
+                self.assertFalse(missing_target.exists())
+
+            nested_under_broken = bad_home / "nested" / "home"
+            cp_anc = subprocess.run(
+                [sys.executable, str(installer), "--target", "claude", "--home", str(nested_under_broken)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(cp_anc.returncode, 1)
+            self.assertIn("ERROR: --home has a broken symlink ancestor:", cp_anc.stderr)
+            self.assertFalse(missing_target.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
