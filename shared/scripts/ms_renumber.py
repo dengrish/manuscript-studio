@@ -1077,45 +1077,52 @@ def _scan_external_artifact_refs(
     buffers: dict[Path, str],
     changed_tables: dict[int, int],
     changed_notes: dict[int, int],
+    changed_cites: dict[int, int] | None = None,
 ) -> list[str]:
-    """Identify external workbooks, CSVs, and scripts that may need manual sync after display-item renumbering."""
-    if not changed_tables and not changed_notes:
+    """Identify external workbooks, companion docs, and scripts that may need manual sync after renumbering."""
+    if not changed_tables and not changed_notes and not changed_cites:
         return []
     found_files: set[str] = set()
-    _rel_art_re = re.compile(r"(?:\.xlsx?$|table|supp|verify|build|source[_-]?data)", re.IGNORECASE)
-    for p in [draft_path] + list(supp_paths):
-        for m in _EXT_ARTIFACT_FILE_RE.finditer(buffers.get(p, "")):
-            tok = m.group(1)
-            if _rel_art_re.search(Path(tok).name):
-                found_files.add(tok)
+    if changed_tables or changed_notes:
+        _rel_art_re = re.compile(r"(?:\.xlsx?$|table|supp|verify|build|source[_-]?data)", re.IGNORECASE)
+        for p in [draft_path] + list(supp_paths):
+            for m in _EXT_ARTIFACT_FILE_RE.finditer(buffers.get(p, "")):
+                tok = m.group(1)
+                if _rel_art_re.search(Path(tok).name):
+                    found_files.add(tok)
 
-    # Non-intrusive sibling scan across draft AND supplement directories
-    check_dirs: list[Path] = []
-    for base_p in [draft_path] + list(supp_paths):
-        if base_p.parent not in check_dirs:
-            check_dirs.append(base_p.parent)
-        for sub in ("tables", "tables/csv", "source_data", "scripts"):
-            for root_d in (base_p.parent, base_p.parent.parent):
-                cand = root_d / sub
-                if cand.is_dir() and cand not in check_dirs:
-                    check_dirs.append(cand)
-    changed_tbl_ids = set(changed_tables.keys())
-    for d in check_dirs:
-        try:
-            for entry in sorted(d.iterdir()):
-                if not entry.is_file():
-                    continue
-                name = entry.name
-                if name.lower().endswith((".xlsx", ".xls")):
-                    found_files.add(name)
-                elif changed_tbl_ids:
-                    m_tn = re.search(r"(?:^|[_-])(?:Supplementary_)?Table[_-]?S?(\d+)(?:[_.-]|$)", name, re.IGNORECASE)
-                    if m_tn and int(m_tn.group(1)) in changed_tbl_ids:
+        # Non-intrusive sibling scan across draft AND supplement directories
+        check_dirs: list[Path] = []
+        for base_p in [draft_path] + list(supp_paths):
+            if base_p.parent not in check_dirs:
+                check_dirs.append(base_p.parent)
+            for sub in ("tables", "tables/csv", "source_data", "scripts"):
+                for root_d in (base_p.parent, base_p.parent.parent):
+                    cand = root_d / sub
+                    if cand.is_dir() and cand not in check_dirs:
+                        check_dirs.append(cand)
+        changed_tbl_ids = set(changed_tables.keys())
+        for d in check_dirs:
+            try:
+                for entry in sorted(d.iterdir()):
+                    if not entry.is_file():
+                        continue
+                    name = entry.name
+                    if name.lower().endswith((".xlsx", ".xls")):
                         found_files.add(name)
-        except OSError:
-            continue
+                    elif changed_tbl_ids:
+                        m_tn = re.search(r"(?:^|[_-])(?:Supplementary_)?Table[_-]?S?(\d+)(?:[_.-]|$)", name, re.IGNORECASE)
+                        if m_tn and int(m_tn.group(1)) in changed_tbl_ids:
+                            found_files.add(name)
+            except OSError:
+                continue
 
     warnings: list[str] = []
+    if changed_cites:
+        warnings.append(
+            f"EXTERNAL_SYNC_REQUIRED: Citation numbers changed ({len(changed_cites)} entries: {_format_int_remap(changed_cites)}); "
+            "verify companion files (Reporting Summary, Cover Letter, DEFERRED_BACKLOG.md) for explicit ref. N / Ref. [N] pointers."
+        )
     if changed_tables:
         pairs = ", ".join(f"{k}->{v}" for k, v in sorted(changed_tables.items()))
         artifacts = sorted(found_files)[:8]
@@ -1491,7 +1498,7 @@ def cmd_renumber(args: argparse.Namespace) -> int:
             changed_tables = fam_changed
 
     external_sync_warnings = _scan_external_artifact_refs(
-        draft_path, supp_paths, buffers, changed_tables, changed_notes
+        draft_path, supp_paths, buffers, changed_tables, changed_notes, changed_cites
     )
 
     if not args.dry_run:

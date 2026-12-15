@@ -31,6 +31,7 @@ Read [report_contract.md](../../shared/references/report_contract.md), [manuscri
 - **`--review-only`:** Read-only 2-wave `/ms-review` (Guardrail #2).
 - **`--single-synth`:** `Wave 1 → Wave 2`, then one full `/ms-synthesize` pass (for minor/late-stage revisions).
 - **Presets (`all`, `core`, `science`, `writing`, or explicit subset):** Forwarded to Wave 1 and Wave 2.
+- **`--external <path> [...]`:** Optional external `.md` review file(s) or folder(s), forwarded to Wave 1 `/ms-review` so read-only `/ms-ingest` (`12_external_reviews.md`) runs alongside blind Wave-1 audits.
 - **`--render-figures`:** Forwarded only to Phase 4 `/ms-synthesize` Stage 5 Step 3.
 - **`--autonomous`:** Proceeds through Gate 1/2 without pausing while keeping all snapshot, diagnostic, `audit-diff`, and diff-audit gates (**Autonomous policy:** see [ms-synthesize](../ms-synthesize/SKILL.md) Guardrail #2).
 
@@ -61,7 +62,7 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run \
    - **Default staged loop:** Execute Steps 1 → 5 inside `<run_dir>`.
 
 ### Step 1 — Phase 1: Wave 1 Blind Ground-Truth & Open-Ended Audits
-Follow [ms-review](../ms-review/SKILL.md) with `--wave 1` (forwarding venue and preset/subset) and present the Wave-1 triage summary (`inventory --strict --triage-md`).
+Follow [ms-review](../ms-review/SKILL.md) with `--wave 1` (forwarding venue, preset/subset, and `--external` if given) and present the Wave-1 triage summary (`inventory --strict --triage-md`).
 
 ### Step 2 — Phase 2: Wave-1 Science, Tool & Ground-Truth Synthesis (`--skip-polish`)
 Follow [ms-synthesize](../ms-synthesize/SKILL.md) in `--skip-polish` mode (deferring Stage 4 polish, Stage 5 renumbering, and `--render-figures` to Phase 4):

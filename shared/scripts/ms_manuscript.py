@@ -1202,6 +1202,39 @@ def _extract_reference_ids(scanned_sources: list[tuple[list[MdLine], bool]]) -> 
 # Style diagnostics, numeric tokens & template tokens
 # ---------------------------------------------------------------------------
 
+def _count_prose_dashes(text: str) -> tuple[int, int]:
+    """Count prose em dashes and spaced en dashes outside code/math/comments/tables/headings/refs/placeholders."""
+    if not text:
+        return 0, 0
+    scanned, _, _ = scan_markdown(text)
+    _, ph_lines, _ = extract_figure_placeholders(scanned, "")
+    excluded = ph_lines | {ln.lineno for ln in scanned if ln.in_refs}
+    prose = _extract_prose_only(scanned, excluded)
+    masked = "\n".join(
+        mask_spans(ln, mask_links=False, mask_urls=True, mask_code=True, mask_math=True)[0]
+        for ln in prose.splitlines()
+    )
+    cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", masked)
+    return len(re.findall(r"—", cleaned)), len(re.findall(r" – ", cleaned))
+
+
+def _append_supp_dash_warning(path: Path, before_text: str, after_text: str, warnings: list[str]) -> None:
+    if path.suffix.lower() != ".md":
+        return
+    b_em, b_en = _count_prose_dashes(before_text)
+    a_em, a_en = _count_prose_dashes(after_text)
+    if a_em > b_em or a_en > b_en:
+        dash_parts: list[str] = []
+        if a_em > b_em:
+            dash_parts.append(f"+{a_em - b_em} prose em dash(es)")
+        if a_en > b_en:
+            dash_parts.append(f"+{a_en - b_en} prose spaced en dash(es)")
+        warnings.append(
+            f"Supplement '{path.name}' introduced {', '.join(dash_parts)} vs snapshot "
+            "(writing_contract.md forbids prose em/spaced-en dashes)."
+        )
+
+
 def _compute_style_diagnostics(prose: str) -> dict[str, Any]:
     cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", prose)
     em_dashes = len(re.findall(r"—", cleaned))
@@ -2395,6 +2428,7 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
                 supp_after.append(live_res)
             if bk_file is not None and bk_file not in before_supp_bks:
                 before_supp_bks.append(bk_file)
+            _append_supp_dash_warning(live, before_text, after_text, extra_warnings)
         elif role in {"draft", "draft_candidate"}:
             if draft_after is None and live.is_file():
                 draft_after = live
@@ -2440,6 +2474,7 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
                 stext = read_text_utf8(sp)
                 after_nums += _extract_numeric_tokens(stext)
                 after_tpl += _extract_template_placeholders(stext)
+                _append_supp_dash_warning(sp, "", stext, extra_warnings)
             else:
                 stext = read_text_utf8(sp)
                 snums = _extract_numeric_tokens(stext)

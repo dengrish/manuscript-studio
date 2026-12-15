@@ -61,9 +61,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--json", action="store_true")
     p_init.set_defaults(func=cmd_init_run)
 
-    p_hash = sub.add_parser("hash", help="Compute SHA-256 frontmatter block for manuscript files.")
+    p_hash = sub.add_parser("hash", help="Compute SHA-256 frontmatter block for manuscript or external review files.")
     p_hash.add_argument("files", nargs="+")
     p_hash.add_argument("--base-dir", help="Optional base dir for relative keys.")
+    p_hash.add_argument("--external", action="store_true", help="Emit external_sources/external_sha256 keys for /ms-ingest.")
     p_hash.add_argument("--json", action="store_true")
     p_hash.set_defaults(func=cmd_hash)
 

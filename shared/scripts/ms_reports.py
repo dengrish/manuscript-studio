@@ -43,6 +43,7 @@ SKILL_PREFIX_MAP = {
     "ms-peer-review": "REV",
     "ms-tool": "TOOL",
     "ms-open": "OPEN",
+    "ms-ingest": "EXT",
 }
 
 REQUIRED_FM_KEYS = [
@@ -66,7 +67,8 @@ REQUIRED_CARD_FIELDS = [
     "Action",
     "Self-Review Check",
 ]
-CANONICAL_CARD_FIELD_SET = set(REQUIRED_CARD_FIELDS)
+OPTIONAL_CARD_FIELDS = ("Source",)
+CANONICAL_CARD_FIELD_SET = set(REQUIRED_CARD_FIELDS) | set(OPTIONAL_CARD_FIELDS)
 
 VALID_PRIORITIES = {"HIGH", "MEDIUM", "LOW"}
 VALID_STATUSES = {"proposed", "approved", "rejected"}
@@ -144,11 +146,14 @@ def cmd_hash(args: argparse.Namespace) -> int:
         print(f"ERROR: File(s) not found: {missing}", file=sys.stderr)
         return 1
 
-    data = {"manuscript_files": files_list, "manuscript_sha256": sha_map}
+    use_external = bool(getattr(args, "external", False))
+    files_key = "external_sources" if use_external else "manuscript_files"
+    sha_key = "external_sha256" if use_external else "manuscript_sha256"
+    data = {files_key: files_list, sha_key: sha_map}
     yaml_lines = (
-        ["manuscript_files:"]
+        [f"{files_key}:"]
         + [f"  - {json.dumps(f)}" for f in files_list]
-        + ["manuscript_sha256:"]
+        + [f"{sha_key}:"]
         + [f"  {json.dumps(k)}: {json.dumps(v)}" for k, v in sha_map.items()]
     )
     emit(data, args.json, yaml_lines)
@@ -207,6 +212,35 @@ def parse_report(path: Path) -> dict[str, Any]:
                     errors.append(
                         f"Frontmatter 'manuscript_files' entry '{mf}' has no corresponding hash in 'manuscript_sha256'."
                     )
+        if skill == "ms-ingest":
+            ext_sources = fm.get("external_sources")
+            ext_sha = fm.get("external_sha256")
+            if not isinstance(ext_sources, list) or len(ext_sources) == 0 or not all(
+                isinstance(x, str) and x.strip() for x in ext_sources
+            ):
+                errors.append("Frontmatter 'external_sources' must be a non-empty YAML list of file paths for ms-ingest.")
+            if not isinstance(ext_sha, dict) or len(ext_sha) == 0:
+                errors.append("Frontmatter 'external_sha256' must be a non-empty YAML mapping of file -> sha256 for ms-ingest.")
+            else:
+                for ek, ehv in ext_sha.items():
+                    if not isinstance(ehv, str) or not SHA256_HEX_RE.match(ehv):
+                        errors.append(f"Invalid SHA-256 hash for '{ek}' in external_sha256: '{ehv}'.")
+            if (
+                isinstance(ext_sources, list)
+                and ext_sources
+                and all(isinstance(x, str) and x.strip() for x in ext_sources)
+                and isinstance(ext_sha, dict)
+                and ext_sha
+            ):
+                ext_norm = {str(k).replace("\\", "/") for k in ext_sha}
+                ext_bases = {Path(k).name for k in ext_norm}
+                for ef in ext_sources:
+                    ef_norm = ef.replace("\\", "/")
+                    matched = ef_norm in ext_norm or ("/" not in ef_norm and Path(ef_norm).name in ext_bases)
+                    if not matched:
+                        errors.append(
+                            f"Frontmatter 'external_sources' entry '{ef}' has no corresponding hash in 'external_sha256'."
+                        )
 
     expected_prefix = SKILL_PREFIX_MAP.get(str(fm.get("skill", "")))
     scanned, unc_f, unc_m = scan_markdown(body)
@@ -309,10 +343,11 @@ def parse_report(path: Path) -> dict[str, Any]:
     elif not audit_log_lines:
         errors.append("'## Self-Review Audit Log' section is empty.")
 
+    card_req_fields = list(REQUIRED_CARD_FIELDS) + (["Source"] if fm.get("skill") == "ms-ingest" else [])
     for card in cards:
         cid = card["id"]
         fields = card["fields"]
-        for req in REQUIRED_CARD_FIELDS:
+        for req in card_req_fields:
             if req not in fields or not fields[req].strip():
                 errors.append(f"[{cid}] Missing or empty required field: '{req}'.")
         if "Priority" in fields and fields["Priority"].strip():
@@ -380,17 +415,27 @@ def _normalize_target_key(target: str) -> str:
     return scope
 
 
+_CUT_CAT_RE = re.compile(r"(?:^|[^a-z0-9])(?:cut|cuts|remove|removed|prune|pruned|pruning|bloat)(?:$|[^a-z0-9])")
+_EXT_SCR_CAT_RE = re.compile(
+    r"(?:compute_verification|tool_fix|scrutin|(?:^|[^a-z0-9])(?:bug|bugs|debug|debugging)(?:$|[^a-z0-9]))"
+)
+
+
 def _opposing_categories(cat_a: str, cat_b: str, id_a: str, id_b: str) -> str | None:
     pref_a, pref_b = id_a.split("-")[0], id_b.split("-")[0]
     ca, cb = cat_a.strip("` ").lower(), cat_b.strip("` ").lower()
     is_adj_a, is_adj_b = ca == "adjacent_insight", cb == "adjacent_insight"
-    is_cut_a = (pref_a == "CUT" and not is_adj_a) or any(k in ca for k in ("cut", "remove", "prune", "bloat"))
-    is_cut_b = (pref_b == "CUT" and not is_adj_b) or any(k in cb for k in ("cut", "remove", "prune", "bloat"))
-    is_scr_a = pref_a in {"SCR", "TOOL"} and not is_adj_a
-    is_scr_b = pref_b in {"SCR", "TOOL"} and not is_adj_b
+    is_scr_a = (pref_a in {"SCR", "TOOL"} and not is_adj_a) or (
+        pref_a == "EXT" and not is_adj_a and bool(_EXT_SCR_CAT_RE.search(ca))
+    )
+    is_scr_b = (pref_b in {"SCR", "TOOL"} and not is_adj_b) or (
+        pref_b == "EXT" and not is_adj_b and bool(_EXT_SCR_CAT_RE.search(cb))
+    )
+    is_cut_a = not is_scr_a and ((pref_a == "CUT" and not is_adj_a) or bool(_CUT_CAT_RE.search(ca)))
+    is_cut_b = not is_scr_b and ((pref_b == "CUT" and not is_adj_b) or bool(_CUT_CAT_RE.search(cb)))
     if (is_scr_a and is_cut_b) or (is_scr_b and is_cut_a):
         return "scrutinize_vs_cut"
-    keep_prefixes = {"EXP", "RES", "LIT", "STR", "FIG", "REV", "CON", "OPEN"}
+    keep_prefixes = {"EXP", "RES", "LIT", "STR", "FIG", "REV", "CON", "OPEN", "EXT"}
     is_keep_a = (pref_a in keep_prefixes or is_adj_a) and not is_cut_a
     is_keep_b = (pref_b in keep_prefixes or is_adj_b) and not is_cut_b
     if (is_cut_a and is_keep_b) or (is_cut_b and is_keep_a):
@@ -570,6 +615,8 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                 "depends_on": (flds.get("Depends On") or "none").strip("` \n"),
                 "declared_conflicts": (flds.get("Potential Conflicts") or "none").strip("` \n"),
             }
+            if "Source" in flds:
+                item["source"] = flds["Source"].strip("` \n")
             card_items.append(item)
             if st != "rejected":
                 all_active_cards.append(item)
@@ -609,7 +656,7 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                         "summary": f"{a['id']} ({a['category']}) vs {b['id']} ({b['category']}) on '{tkey}'",
                     })
 
-    rec_id_re = re.compile(r"\b(?:LIT|STR|CUT|SCR|EXP|RES|FIG|CON|REV|TOOL|OPEN)-\d{2,4}\b")
+    rec_id_re = re.compile(rf"\b(?:{'|'.join(sorted(SKILL_PREFIX_MAP.values()))})-\d{{2,4}}\b")
     id_set = {x["id"] for x in all_active_cards}
     dependencies: list[dict[str, Any]] = []
     dangling_dependencies: list[dict[str, Any]] = []

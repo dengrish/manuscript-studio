@@ -54,6 +54,7 @@ EXPECTED_SKILLS = [
     "ms-peer-review",
     "ms-tool",
     "ms-open",
+    "ms-ingest",
     "ms-studio",
     "ms-review",
     "ms-format",
@@ -202,7 +203,7 @@ class TestPluginPackaging(unittest.TestCase):
         self.assertIn("unittest", evo)
         self.assertIn("Never Touch Manuscript Files", evo)
         self.assertIn("/ms-evolve", syn)
-        self.assertIn("all 16:", (PLUGIN_ROOT / "shared" / "references" / "report_contract.md").read_text(encoding="utf-8"))
+        self.assertIn("all 17:", (PLUGIN_ROOT / "shared" / "references" / "report_contract.md").read_text(encoding="utf-8"))
         # v0.10.0 /ms-format & manuscript_format.md contract guards
         fmt = (PLUGIN_ROOT / "skills" / "ms-format" / "SKILL.md").read_text(encoding="utf-8")
         self.assertTrue((PLUGIN_ROOT / "shared" / "references" / "manuscript_format.md").is_file())
@@ -7590,6 +7591,428 @@ class TestThirdOrderHardening(unittest.TestCase):
             self.assertEqual(cp_anc.returncode, 1)
             self.assertIn("ERROR: --home has a broken symlink ancestor:", cp_anc.stderr)
             self.assertFalse(missing_target.exists())
+
+
+class TestExternalReviewIngest(unittest.TestCase):
+    def test_hash_external_yaml_json_and_disambiguation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            rev_a = root / "codex" / "review.md"
+            rev_b = root / "claude" / "review.md"
+            rev_a.parent.mkdir(parents=True)
+            rev_b.parent.mkdir(parents=True)
+            rev_a.write_text("# Codex review\n", encoding="utf-8")
+            rev_b.write_text("# Claude review\n", encoding="utf-8")
+
+            cp_yaml = run_cli("hash", "--external", str(rev_a), str(rev_b))
+            self.assertEqual(cp_yaml.returncode, 0, cp_yaml.stderr)
+            self.assertIn("external_sources:", cp_yaml.stdout)
+            self.assertIn("external_sha256:", cp_yaml.stdout)
+            self.assertNotIn("manuscript_files:", cp_yaml.stdout)
+            self.assertIn('"codex/review.md"', cp_yaml.stdout)
+            self.assertIn('"claude/review.md"', cp_yaml.stdout)
+
+            cp_json = run_cli("hash", "--external", "--json", str(rev_a), str(rev_b))
+            self.assertEqual(cp_json.returncode, 0, cp_json.stderr)
+            payload = json.loads(cp_json.stdout)
+            self.assertEqual(payload["external_sources"], ["codex/review.md", "claude/review.md"])
+            self.assertEqual(
+                payload["external_sha256"]["codex/review.md"],
+                hashlib.sha256(rev_a.read_bytes()).hexdigest(),
+            )
+
+            cp_miss = run_cli("hash", "--external", str(root / "missing.md"))
+            self.assertEqual(cp_miss.returncode, 1)
+            self.assertIn("ERROR: File(s) not found:", cp_miss.stderr)
+
+    def test_validate_ms_ingest_valid_empty_and_fail_closed_cases(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            ext = root / "ext_review.md"
+            draft.write_text("# Study\n\n## Results\nText.\n", encoding="utf-8")
+            ext.write_text("# External Notes\n\nFix baseline.\n", encoding="utf-8")
+            d_sha = hashlib.sha256(draft.read_bytes()).hexdigest()
+            e_sha = hashlib.sha256(ext.read_bytes()).hexdigest()
+
+            valid_rep = root / "12_external_reviews.md"
+            valid_rep.write_text(
+                "---\n"
+                "skill: ms-ingest\n"
+                'generated_at: "2026-12-13T14:30:00Z"\n'
+                "manuscript_files:\n  - draft.md\n"
+                f'manuscript_sha256:\n  draft.md: "{d_sha}"\n'
+                "external_sources:\n  - ext_review.md\n"
+                f'external_sha256:\n  ext_review.md: "{e_sha}"\n'
+                'target_venue: "Nature Methods"\n'
+                "self_review_status: PASSED\n"
+                "recommendation_count: 1\n"
+                "---\n\n"
+                "## Recommendations\n\n"
+                "### [EXT-01] Fix synthetic parity check\n"
+                "- **Priority:** HIGH\n"
+                "- **Category:** `tool_fix`\n"
+                "- **Target:** `draft.md :: Results — Section 4`\n"
+                "- **Status:** `proposed`\n"
+                "- **Depends On:** `none`\n"
+                "- **Potential Conflicts:** `none`\n"
+                "- **Source:** `ext_review.md :: §1.1`\n"
+                "- **Evidence & Rationale:** Verified synthetic array comparison in driver.\n"
+                "- **Action:** Replace synthetic self-comparison with real replicate inputs.\n"
+                "- **Self-Review Check:** `VERIFIED` — Confirmed against live script.\n\n"
+                "## Self-Review Audit Log\n"
+                "- Checked 1 item; 1 passed.\n",
+                encoding="utf-8",
+            )
+            cp_ok = run_cli("validate", str(valid_rep), "--json")
+            self.assertEqual(cp_ok.returncode, 0, cp_ok.stdout + cp_ok.stderr)
+            parsed = json.loads(cp_ok.stdout)
+            self.assertTrue(parsed["valid"])
+            self.assertEqual(parsed["cards"][0]["fields"]["Source"], "`ext_review.md :: §1.1`")
+
+            # Zero-card converged ms-ingest report also passes
+            zero_rep = root / "12_zero.md"
+            zero_rep.write_text(
+                "---\n"
+                "skill: ms-ingest\n"
+                'generated_at: "2026-12-13T14:30:00Z"\n'
+                "manuscript_files:\n  - draft.md\n"
+                f'manuscript_sha256:\n  draft.md: "{d_sha}"\n'
+                "external_sources:\n  - ext_review.md\n"
+                f'external_sha256:\n  ext_review.md: "{e_sha}"\n'
+                'target_venue: "Nature Methods"\n'
+                "self_review_status: PASSED\n"
+                "recommendation_count: 0\n"
+                "---\n\n## Recommendations\nNo changes recommended.\n\n"
+                "## Self-Review Audit Log\n- All external points already addressed.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(run_cli("validate", str(zero_rep)).returncode, 0)
+
+            # Fail-closed cases: missing external_sources/sha, malformed YAML types, bad hash, missing/empty Source, wrong prefix
+            base_text = valid_rep.read_text(encoding="utf-8")
+            bad_cases = [
+                (
+                    "missing_ext_meta",
+                    base_text.replace(f'external_sources:\n  - ext_review.md\nexternal_sha256:\n  ext_review.md: "{e_sha}"\n', ""),
+                    ("external_sources", "external_sha256"),
+                ),
+                (
+                    "empty_ext_sources_list",
+                    base_text.replace("external_sources:\n  - ext_review.md\n", "external_sources: []\n"),
+                    ("external_sources",),
+                ),
+                (
+                    "non_string_ext_source",
+                    base_text.replace("external_sources:\n  - ext_review.md\n", "external_sources:\n  - 123\n"),
+                    ("external_sources",),
+                ),
+                (
+                    "non_dict_ext_sha",
+                    base_text.replace(f'external_sha256:\n  ext_review.md: "{e_sha}"\n', "external_sha256: []\n"),
+                    ("external_sha256",),
+                ),
+                (
+                    "empty_ext_sha_dict",
+                    base_text.replace(f'external_sha256:\n  ext_review.md: "{e_sha}"\n', "external_sha256: {}\n"),
+                    ("external_sha256",),
+                ),
+                (
+                    "bad_ext_hash",
+                    base_text.replace(e_sha, "not-a-sha"),
+                    ("Invalid SHA-256 hash",),
+                ),
+                (
+                    "missing_hash_key",
+                    base_text.replace(
+                        "external_sources:\n  - ext_review.md\n",
+                        "external_sources:\n  - ext_review.md\n  - extra.md\n",
+                    ),
+                    ("no corresponding hash in 'external_sha256'",),
+                ),
+                (
+                    "missing_source_field",
+                    base_text.replace("- **Source:** `ext_review.md :: §1.1`\n", ""),
+                    ("Missing or empty required field: 'Source'",),
+                ),
+                (
+                    "empty_source_field",
+                    base_text.replace("- **Source:** `ext_review.md :: §1.1`\n", "- **Source:** \n"),
+                    ("Missing or empty required field: 'Source'",),
+                ),
+                (
+                    "wrong_prefix",
+                    base_text.replace("[EXT-01]", "[REV-01]"),
+                    ("expected 'EXT-NN'",),
+                ),
+            ]
+            for label, content, expected_errs in bad_cases:
+                bp = root / f"bad_{label}.md"
+                bp.write_text(content, encoding="utf-8")
+                cp_bad = run_cli("validate", str(bp), "--json")
+                self.assertEqual(cp_bad.returncode, 1, f"{label}: expected failure")
+                errs = "\n".join(json.loads(cp_bad.stdout)["errors"])
+                for expected_err in expected_errs:
+                    self.assertIn(expected_err, errs, f"{label}: unexpected errors {errs}")
+
+    def test_inventory_and_compare_runs_with_ext_cards_and_conflicts(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ms_dir = root / "manuscript"
+            ms_dir.mkdir()
+            draft = ms_dir / "draft.md"
+            draft.write_text("# Study\n\n## Results\nText.\n", encoding="utf-8")
+            d_sha = hashlib.sha256(draft.read_bytes()).hexdigest()
+
+            ext_dir = root / "outside_reviews"
+            ext_dir.mkdir()
+            ext_file = ext_dir / "codex_review.md"
+            ext_file.write_text("# Codex Review\n", encoding="utf-8")
+            e_sha = hashlib.sha256(ext_file.read_bytes()).hexdigest()
+
+            rdir = ms_dir / "manuscript_reports" / "2026-12-13_143000_antigravity_gemini-3.1-pro"
+            rdir.mkdir(parents=True)
+            (rdir / "run_meta.json").write_text(
+                json.dumps({"run_id": rdir.name, "agent": "antigravity", "model": "gemini-3.1-pro"}),
+                encoding="utf-8",
+            )
+            (rdir / "12_external_reviews.md").write_text(
+                "---\n"
+                "skill: ms-ingest\n"
+                'generated_at: "2026-12-13T14:30:00Z"\n'
+                "manuscript_files:\n  - draft.md\n"
+                f'manuscript_sha256:\n  draft.md: "{d_sha}"\n'
+                "external_sources:\n  - outside_reviews/codex_review.md\n"
+                f'external_sha256:\n  outside_reviews/codex_review.md: "{e_sha}"\n'
+                'target_venue: "Nature Methods"\n'
+                "self_review_status: PASSED\n"
+                "recommendation_count: 4\n"
+                "---\n\n## Recommendations\n\n"
+                "### [EXT-01] Fix parity check\n"
+                "- **Priority:** HIGH\n- **Category:** `tool_fix`\n- **Target:** `draft.md :: Fig. 4`\n"
+                "- **Status:** `proposed`\n- **Depends On:** `none`\n- **Potential Conflicts:** `none`\n"
+                "- **Source:** `codex_review.md :: §1.1`\n"
+                "- **Evidence & Rationale:** Verified.\n- **Action:** Fix script.\n- **Self-Review Check:** `VERIFIED`.\n\n"
+                "### [EXT-02] Clarify Fig. 4 caption\n"
+                "- **Priority:** MEDIUM\n- **Category:** `consistency_fix`\n- **Target:** `draft.md :: Fig. 4`\n"
+                "- **Status:** `proposed`\n- **Depends On:** `EXT-01`\n- **Potential Conflicts:** `none`\n"
+                "- **Source:** `codex_review.md :: §1.2`\n"
+                "- **Evidence & Rationale:** Verified.\n- **Action:** Update caption.\n- **Self-Review Check:** `VERIFIED`.\n\n"
+                "### [EXT-03] Trim redundant sensitivity\n"
+                "- **Priority:** MEDIUM\n- **Category:** `prune_cut`\n- **Target:** `draft.md :: Fig. 2`\n"
+                "- **Status:** `proposed`\n- **Depends On:** `none`\n- **Potential Conflicts:** `none`\n"
+                "- **Source:** `codex_review.md :: §2.3`\n"
+                "- **Evidence & Rationale:** Verified.\n- **Action:** Move to shelved.\n- **Self-Review Check:** `VERIFIED`.\n\n"
+                "### [EXT-04] Add null permutation test\n"
+                "- **Priority:** HIGH\n- **Category:** `new_analysis`\n- **Target:** `draft.md :: Fig. 1`\n"
+                "- **Status:** `proposed`\n- **Depends On:** `none`\n- **Potential Conflicts:** `none`\n"
+                "- **Source:** `codex_review.md :: §2.1`\n"
+                "- **Evidence & Rationale:** Verified.\n- **Action:** Run null test.\n- **Self-Review Check:** `VERIFIED`.\n\n"
+                "## Self-Review Audit Log\n- Checked 4 items; 4 passed.\n",
+                encoding="utf-8",
+            )
+            (rdir / "03_prune_cut.md").write_text(
+                "---\n"
+                "skill: ms-prune\n"
+                'generated_at: "2026-12-13T14:31:00Z"\n'
+                "manuscript_files:\n  - draft.md\n"
+                f'manuscript_sha256:\n  draft.md: "{d_sha}"\n'
+                'target_venue: "Nature Methods"\n'
+                "self_review_status: PASSED\n"
+                "recommendation_count: 1\n"
+                "---\n\n## Recommendations\n\n"
+                "### [CUT-01] Shelf Fig. 4 demo\n"
+                "- **Priority:** MEDIUM\n- **Category:** `OFF_STORY`\n- **Target:** `draft.md :: Fig. 4`\n"
+                "- **Status:** `proposed`\n- **Depends On:** `EXT-01`\n- **Potential Conflicts:** `none`\n"
+                "- **Evidence & Rationale:** Long.\n- **Action:** Shelf.\n- **Self-Review Check:** `VERIFIED`.\n\n"
+                "## Self-Review Audit Log\n- Checked 1 item.\n",
+                encoding="utf-8",
+            )
+            (rdir / "05_analysis_expand.md").write_text(
+                "---\n"
+                "skill: ms-expand\n"
+                'generated_at: "2026-12-13T14:32:00Z"\n'
+                "manuscript_files:\n  - draft.md\n"
+                f'manuscript_sha256:\n  draft.md: "{d_sha}"\n'
+                'target_venue: "Nature Methods"\n'
+                "self_review_status: PASSED\n"
+                "recommendation_count: 1\n"
+                "---\n\n## Recommendations\n\n"
+                "### [EXP-01] Expand Fig. 2 analysis\n"
+                "- **Priority:** MEDIUM\n- **Category:** `new_analysis`\n- **Target:** `draft.md :: Fig. 2`\n"
+                "- **Status:** `proposed`\n- **Depends On:** `none`\n- **Potential Conflicts:** `none`\n"
+                "- **Evidence & Rationale:** Useful.\n- **Action:** Add curve.\n- **Self-Review Check:** `VERIFIED`.\n\n"
+                "## Self-Review Audit Log\n- Checked 1 item.\n",
+                encoding="utf-8",
+            )
+            (rdir / "04_analysis_audit.md").write_text(
+                "---\n"
+                "skill: ms-scrutinize\n"
+                'generated_at: "2026-12-13T14:33:00Z"\n'
+                "manuscript_files:\n  - draft.md\n"
+                f'manuscript_sha256:\n  draft.md: "{d_sha}"\n'
+                'target_venue: "Nature Methods"\n'
+                "self_review_status: PASSED\n"
+                "recommendation_count: 1\n"
+                "---\n\n## Recommendations\n\n"
+                "### [SCR-01] Audit Fig. 1 bootstrap\n"
+                "- **Priority:** HIGH\n- **Category:** `verification`\n- **Target:** `draft.md :: Fig. 1`\n"
+                "- **Status:** `proposed`\n- **Depends On:** `none`\n- **Potential Conflicts:** `none`\n"
+                "- **Evidence & Rationale:** Check CI.\n- **Action:** Re-run.\n- **Self-Review Check:** `VERIFIED`.\n\n"
+                "## Self-Review Audit Log\n- Checked 1 item.\n",
+                encoding="utf-8",
+            )
+
+            cp_inv = run_cli("inventory", "--reports-dir", str(rdir), "--manuscript", str(draft), "--strict", "--json")
+            self.assertEqual(cp_inv.returncode, 0, cp_inv.stdout + cp_inv.stderr)
+            inv = json.loads(cp_inv.stdout)
+            self.assertEqual(inv["stale_reports"], [])
+            self.assertEqual(inv["dangling_dependencies"], [])
+            dep_pairs = {(d["from"], d["depends_on"]) for d in inv["dependencies"]}
+            self.assertIn(("EXT-02", "EXT-01"), dep_pairs)
+            self.assertIn(("CUT-01", "EXT-01"), dep_pairs)
+
+            cmap = {tuple(sorted(c["ids"])): c["type"] for c in inv["conflicts"]}
+            self.assertEqual(cmap.get(("CUT-01", "EXT-01")), "scrutinize_vs_cut")
+            self.assertEqual(cmap.get(("CUT-01", "EXT-02")), "cut_vs_keep_or_expand")
+            self.assertEqual(cmap.get(("EXP-01", "EXT-03")), "cut_vs_keep_or_expand")
+            self.assertEqual(cmap.get(("EXT-04", "SCR-01")), "multi_skill_same_target")
+            self.assertNotIn(("EXT-01", "EXT-02"), cmap)
+
+            # Verify JSON card item["source"] present on ms-ingest cards and absent on other specialists
+            by_file = {r["file"]: r["cards"] for r in inv["reports"]}
+            self.assertEqual(by_file["12_external_reviews.md"][0].get("source"), "codex_review.md :: §1.1")
+            self.assertNotIn("source", by_file["03_prune_cut.md"][0])
+
+            # Direct _opposing_categories boundary & mutual-exclusion regression checks
+            self.assertEqual(ms_reports._opposing_categories("prune_cut", "verification", "EXT-01", "SCR-01"), "scrutinize_vs_cut")
+            self.assertEqual(ms_reports._opposing_categories("compute_verification", "OFF_STORY", "EXT-01", "CUT-01"), "scrutinize_vs_cut")
+            self.assertEqual(ms_reports._opposing_categories("adjacent_insight", "OFF_STORY", "EXT-01", "CUT-01"), "cut_vs_keep_or_expand")
+            self.assertEqual(ms_reports._opposing_categories("prune_cut", "adjacent_insight", "EXT-01", "EXT-02"), "cut_vs_keep_or_expand")
+            self.assertIsNone(ms_reports._opposing_categories("remove_bug", "remove_bug", "EXT-01", "EXT-02"))
+            self.assertEqual(ms_reports._opposing_categories("cutoff_sensitivity", "new_analysis", "EXT-01", "EXP-01"), "multi_skill_same_target")
+            self.assertIsNone(ms_reports._opposing_categories("execute_verification", "consistency_fix", "EXT-01", "EXT-02"))
+
+            # compare-runs picks up 12_external_reviews.md cleanly across runs
+            rdir2 = ms_dir / "manuscript_reports" / "2026-12-13_144000_claude_opus"
+            rdir2.mkdir(parents=True)
+            (rdir2 / "run_meta.json").write_text(
+                json.dumps({"run_id": rdir2.name, "agent": "claude", "model": "opus"}),
+                encoding="utf-8",
+            )
+            (rdir2 / "12_external_reviews.md").write_text(
+                (rdir / "12_external_reviews.md").read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            cp_cmp = run_cli("compare-runs", "--reports-root", str(ms_dir / "manuscript_reports"), "--strict", "--json")
+            self.assertEqual(cp_cmp.returncode, 0, cp_cmp.stdout + cp_cmp.stderr)
+            cmp_data = json.loads(cp_cmp.stdout)
+            self.assertEqual(cmp_data["run_count"], 2)
+            cons_keys = {c["target_key"] for c in cmp_data["consensus_targets"]}
+            self.assertIn("fig 4", cons_keys)
+
+    def test_v0130_ms_ingest_contract_and_manifest_parity(self) -> None:
+        ing = (PLUGIN_ROOT / "skills" / "ms-ingest" / "SKILL.md").read_text(encoding="utf-8")
+        for tok in (
+            "12_external_reviews.md",
+            "hash --external",
+            "external_sources",
+            "external_sha256",
+            "NEEDS_4_LEVEL_VERIFICATION",
+            "Filtered, Already-Addressed & Disputed External Points",
+            "skill_feedback/ms-ingest.md",
+            "adjacent_insight",
+        ):
+            self.assertIn(tok, ing, f"ms-ingest SKILL.md missing {tok}")
+
+        for rel, tok in (
+            ("skills/ms-review/SKILL.md", "--external"),
+            ("skills/ms-review/SKILL.md", "ms-ingest"),
+            ("skills/ms-studio/SKILL.md", "--external"),
+            ("skills/ms-synthesize/SKILL.md", "--external"),
+            ("skills/ms-synthesize/SKILL.md", "NEEDS_4_LEVEL_VERIFICATION"),
+            ("skills/ms-synthesize/SKILL.md", "one writer at a time"),
+            ("skills/ms-ingest/SKILL.md", "Chunk long reports"),
+            ("shared/references/report_contract.md", "12_external_reviews.md"),
+            ("README.md", "/ms-ingest"),
+        ):
+            self.assertIn(tok, (PLUGIN_ROOT / rel).read_text(encoding="utf-8"), f"{rel} missing {tok}")
+
+        versions = {
+            rel: json.loads((PLUGIN_ROOT / rel).read_text(encoding="utf-8"))["version"]
+            for rel in ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json")
+        }
+        self.assertEqual(set(versions.values()), {"0.13.0"}, f"Manifest version mismatch: {versions}")
+
+    def test_v0130_renumber_companion_ref_sync_and_supp_dash_diff_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            supp = root / "SUPPLEMENTARY.md"
+            rdir = root / "manuscript_reports" / "run1"
+            rdir.mkdir(parents=True)
+
+            # 1) Renumbering shifted citations emits EXTERNAL_SYNC_REQUIRED for companions; sequential does not.
+            draft.write_text(
+                "# Title\n\n## Abstract\n\nShort abstract.\n\n## Introduction\n\n"
+                "First claim [2] then second [1].\n\n## References\n\n"
+                "1. Alpha A. Paper one (2024).\n2. Beta B. Paper two (2025).\n",
+                encoding="utf-8",
+            )
+            cp_ren = run_cli("renumber", "--draft", str(draft), "--reports-dir", str(rdir), "--citations", "--json")
+            self.assertEqual(cp_ren.returncode, 0, cp_ren.stdout + cp_ren.stderr)
+            ren_data = json.loads(cp_ren.stdout)
+            self.assertTrue(
+                any("EXTERNAL_SYNC_REQUIRED" in w and "Citation numbers changed" in w and "Reporting Summary" in w for w in ren_data["external_sync_warnings"]),
+                ren_data["external_sync_warnings"],
+            )
+            cp_ren2 = run_cli("renumber", "--draft", str(draft), "--reports-dir", str(rdir), "--citations", "--json")
+            self.assertEqual(cp_ren2.returncode, 0, cp_ren2.stdout + cp_ren2.stderr)
+            ren_data2 = json.loads(cp_ren2.stdout)
+            self.assertFalse(
+                any("Citation numbers changed" in w for w in ren_data2["external_sync_warnings"]),
+                ren_data2["external_sync_warnings"],
+            )
+
+            # 2) audit-diff warns ONLY when a Supplement introduces NEW prose em/spaced-en dashes (not pre-existing or inline code).
+            supp.write_text(
+                "# Supplementary Information\n\n## Supplementary Note 1\n\n"
+                "Pre-existing archival note—kept intact.\n",
+                encoding="utf-8",
+            )
+            bk_dir = rdir / "backups" / "snap1"
+            cp_snap = run_cli("snapshot", "--files", str(draft), str(supp), "--out", str(bk_dir))
+            self.assertEqual(cp_snap.returncode, 0, cp_snap.stdout + cp_snap.stderr)
+
+            # Adding inline code, ref-title dash, and placeholder spec dash -> zero prose dash warning
+            supp.write_text(
+                "# Supplementary Information\n\n## Supplementary Note 1\n\n"
+                "Pre-existing archival note—kept intact. Code example `a — b` ok.\n\n"
+                "<!-- FIGURE-PLACEHOLDER: Supplementary Fig. 1 | status: pending-render -->\n"
+                "**Supplementary Fig. 1 | Example.**\n"
+                "- **Panel a (Schematic — SVG):** Layout note.\n"
+                "<!-- /FIGURE-PLACEHOLDER -->\n\n"
+                "## Supplementary References\n\n"
+                "1. Doe, J. Study title — subtitle. *J. Test* **1**, 1 (2025).\n",
+                encoding="utf-8",
+            )
+            cp_ok = run_cli("audit-diff", "--before", str(bk_dir), "--draft", str(draft), "--supp", str(supp), "--json")
+            self.assertEqual(cp_ok.returncode, 0, cp_ok.stdout + cp_ok.stderr)
+            ok_warns = json.loads(cp_ok.stdout)["preflight"]["HARD_INVARIANTS"]["warnings"]
+            self.assertFalse(any("prose em dash" in w or "spaced en dash" in w for w in ok_warns), ok_warns)
+
+            # Introducing one new prose em dash and one spaced en dash -> advisory warning emitted
+            supp.write_text(
+                "# Supplementary Information\n\n## Supplementary Note 1\n\n"
+                "Pre-existing archival note—kept intact. New edit—bad and also – bad.\n",
+                encoding="utf-8",
+            )
+            cp_warn = run_cli("audit-diff", "--before", str(bk_dir), "--draft", str(draft), "--supp", str(supp), "--json")
+            self.assertEqual(cp_warn.returncode, 0, cp_warn.stdout + cp_warn.stderr)
+            warn_list = json.loads(cp_warn.stdout)["preflight"]["HARD_INVARIANTS"]["warnings"]
+            self.assertTrue(
+                any("SUPPLEMENTARY.md" in w and "+1 prose em dash(es)" in w and "+1 prose spaced en dash(es)" in w for w in warn_list),
+                warn_list,
+            )
 
 
 if __name__ == "__main__":

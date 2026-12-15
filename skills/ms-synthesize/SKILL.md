@@ -45,6 +45,7 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" config check \
   --action manuscript --reports-dir "<run_dir>"
 ```
    - If non-zero (`LOCKED`), **STOP IMMEDIATELY**—create no run folder or plan, run no compute, edit no files; display the lock output and re-enable command.
+   - **Optional `--external <path> [...]` shorthand:** If external `.md` review file(s) or folder(s) were passed directly to `/ms-synthesize` and `<run_dir>/12_external_reviews.md` does not yet exist, initialize `<run_dir>` (if needed) and run read-only [ms-ingest](../ms-ingest/SKILL.md) first so grounded `[EXT-NN]` cards enter `inventory` and `SYNTHESIS_PLAN.md` normally.
 3. Run `report_tools.py inventory` and `report_tools.py preflight` (with active venue hard caps):
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" inventory \
@@ -70,10 +71,10 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
    - Read every report in `<run_dir>` (plus root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` and legacy `<run_dir>/DEFERRED_BACKLOG.md` if present), honoring user-marked `approved` / `rejected` statuses and flagging any **stale** (`manuscript_sha256` or `10_tool_audit.md` `tool_git_head` drift) or **`[INVALID]`** reports against current files.
    - Build `<run_dir>/SYNTHESIS_PLAN.md` containing:
      1. **Conflict Resolution Table:** Explicitly resolve every conflict detected by `inventory` or noticed across reports using scientific causality:
-        - `SCR-*` / `TOOL-*` vs. `CUT-*` -> Run verification or tool-bug check first (Stage 1), then decide cut vs. keep at Gate 2;
-        - `CUT-*` vs. `LIT-*` / `EXP-*` / `RES-*` / `FIG-*` / `REV-*` / `CON-*` / `TOOL-*` / `OPEN-*` -> Recommend a winner with rationale for Gate 1 override;
+        - `SCR-*` / `TOOL-*` / `EXT-*` (`tool_fix`, `compute_verification`) vs. `CUT-*` / `EXT-*` (`prune_cut`) -> Run verification or tool-bug check first (Stage 1), then decide cut vs. keep at Gate 2;
+        - `CUT-*` (or `EXT-*` `prune_cut`) vs. `LIT-*` / `EXP-*` / `RES-*` / `FIG-*` / `REV-*` / `CON-*` / `TOOL-*` / `OPEN-*` / `EXT-*` -> Recommend a winner with rationale for Gate 1 override;
         - `STR-*` Option A vs. Option B -> Recommend one clearly for Gate 1 confirmation.
-     2. **Ordered Execution Plan:** Map every proposed/approved `Rec-ID` across Stages 1–5 (routing `REV-*`, `TOOL-*`, `OPEN-*`, and `adjacent_insight` cards by action type; noting `render_figures: OFF` unless `--render-figures` was requested).
+     2. **Ordered Execution Plan:** Map every proposed/approved `Rec-ID` across Stages 1–5 (routing `REV-*`, `TOOL-*`, `OPEN-*`, `EXT-*`, and `adjacent_insight` cards by action type; noting `render_figures: OFF` unless `--render-figures` was requested).
      3. **Compute, Snapshot & Cap Budget:** List Stage 1 compute/tool patches, all Gate-1 snapshot targets (manuscript, companions, archive, `numbers.json`, scripts/tool files), venue caps, locked spelling, and renumbering policy (Stage 5 Step 1 transactional `renumber` + collision-safe display-item swaps).
 
 ### Gate 1 — User Approval & Pre-Edit Safety Snapshot
@@ -97,10 +98,10 @@ Record the printed rollback command for the final closeout report.
 *(Skip straight to Stage 2 if zero computational/experimental items were approved.)*
 
 1. Execute approved compute and result-affecting tool cards in causality order:
-   1. **`/ms-tool` (`TOOL-*` result-affecting `tool_bug` / `default_param_drift`):** Fix verified bugs affecting reported numbers/benchmarks first, re-run affected evaluations, and confirm unit tests pass.
-   2. **`/ms-scrutinize` (`SCR-*`):** Fix verified analysis bugs, run verification/sensitivity checks, and run approved `false_falsification_check` re-tests.
+   1. **`/ms-tool` (`TOOL-*`) & `/ms-ingest` (`EXT-*` `tool_fix`) result-affecting bugs / `default_param_drift`:** Fix verified bugs affecting reported numbers/benchmarks first, re-run affected evaluations, and confirm unit tests pass.
+   2. **`/ms-scrutinize` (`SCR-*`) & `/ms-ingest` (`EXT-*` `compute_verification`):** Fix verified analysis bugs, run verification/sensitivity checks, and run approved `false_falsification_check` re-tests (independently reproducing any external review pilot/reanalysis rather than copying external numbers verbatim).
    3. **`/ms-rescue` (`RES-*`):** Run approved `rescue_candidate` analyses.
-   4. **`/ms-expand` (`EXP-*`), `/ms-novelty` (`LIT-*` `novelty_analysis`), `/ms-peer-review` (`REV-*` `rebuttal_experiment` / `major_revision_blocker`), and compute-bearing `/ms-open` (`OPEN-*`):** Run approved new and reviewer-requested analyses.
+   4. **`/ms-expand` (`EXP-*`), `/ms-novelty` (`LIT-*` `novelty_analysis`), `/ms-peer-review` (`REV-*` `rebuttal_experiment` / `major_revision_blocker`), and compute-bearing `/ms-open` (`OPEN-*`) / `/ms-ingest` (`EXT-*` `new_analysis`):** Run approved new and reviewer-requested analyses.
 2. Enforce compute hygiene: one focused question per script, isolate heavy experiments to **one per subagent** and chunk long scripts (`<=100` lines/write), falsificationist framing (never tune to "confirm"), explicit in-code assertions (bounds, physical validity, `None` lookups), and log raw inputs, denominators, subgroups, and negative controls.
 3. **Mandatory Adversarial Diagnostics Gate:** Before updating `numbers.json` or prose, invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, Role `Adversarial Compute Auditor`) to audit every new script/output against the 9-point `/ms-scrutinize` checklist (including Axis 9); downgrade or flag any failing claim.
 4. Write `<run_dir>/EXPERIMENT_LOG.md` logging each `Rec-ID`, script path, raw/rounded metrics, units/denominators, statistical test, outcome (`CONFIRMED` / `PARTIAL_OR_NARROWED` / `FALSIFIED` / `NULL`), and audit verdict.
@@ -111,7 +112,7 @@ Record the printed rollback command for the final closeout report.
 ### Stage 2 — Scope Pruning & Archiving (`SHELVED_RESULTS.md`)
 *(Execute before structural/prose edits so cut text is never rewritten.)*
 
-1. For every approved substantive cut (`LENGTH_LIMIT`, `OFF_STORY`, `DENSITY_OVERLOAD`—excluding Main → Supplement/Display offloads in Stages 3–4—`REVIEWER_RESERVE`, `LOW_POWER_OR_UNRELIABLE`, or `GENERAL_BLOAT` marked to archive; never silently cutting a `MUST_RECONCILE_OR_QUALIFY` contradicting control without narrowing the retained claim):
+1. For every approved substantive cut (`CUT-*` or `EXT-*` `prune_cut`: `LENGTH_LIMIT`, `OFF_STORY`, `DENSITY_OVERLOAD`—excluding Main → Supplement/Display offloads in Stages 3–4—`REVIEWER_RESERVE`, `LOW_POWER_OR_UNRELIABLE`, or `GENERAL_BLOAT` marked to archive; never silently cutting a `MUST_RECONCILE_OR_QUALIFY` contradicting control without narrowing the retained claim):
    - Append **verbatim** cut content to `<manuscript_dir>/SHELVED_RESULTS.md` (or existing `CUT_FINDINGS.md` if migrating in place) using [report_contract.md](../../shared/references/report_contract.md) §4's metadata header.
    - Remove the passage and apply its 4-point ripple adjustments (first-use acronym expansions, Abstract/Discussion mentions, display anchors).
 2. Delete pure-prose `GENERAL_BLOAT` (zero unique findings, numbers, or reusable citations) cleanly without shelving.
@@ -121,23 +122,23 @@ Record the printed rollback command for the final closeout report.
 
 ### Stage 3 — Structure, Literature, Results, Peer-Review & Figure Placeholders
 Apply approved substantive/structural changes in order:
-1. **Macro-Structure, Moves & Density Offloads (`STR-*`, `CUT-*` `DENSITY_OVERLOAD` Main → Supplement):** Reorder/merge/split sections, execute Main ↔ Supplement moves (updating Supplement TOC and enforcing Transfer Precision Matching), and upgrade Title, declarative subheadings, and Figure Titles per [section_guidelines.md](../../shared/references/section_guidelines.md).
-2. **Literature & Verified Citations (`LIT-*`, `CON-*`):** Insert only 4-level-verified citations, replace secondary citations with primary sources, and apply truthful novelty reframings.
-3. **Integrate Results, Tool Alignment, Open-Review & Peer-Review Revisions (`SCR-*`, `RES-*`, `EXP-*`, `CON-*`, `REV-*`, `TOOL-*`, `OPEN-*`):**
-   - Write Gate-2-approved `EXPERIMENT_LOG.md` findings and `[CON-*]` (`IC-*`) reconciliations from locked exact values/units/denominators (preserving `{{placeholder}}` tokens on `*.template.md`).
-   - Apply approved non-result-changing `TOOL-*` fixes (packaging, CLI docs/tutorials, tests, hardcoded paths, `LICENSE`/`CITATION.cff`) and align Methods defaults, CLI examples, scaling claims, and `Code Availability` with the tool.
-   - Apply approved `REV-*` actions (`r1_reserve_match` from `SHELVED_RESULTS.md`, `desk_reject_risk` / `minor_reviewer_concern` / `rebuttal_edit`, and `RESPONSE_TO_REVIEWERS.md` in External Rebuttal Mode).
-4. **Embed Figure Placeholders (`FIG-*`) & Sync Companions:** Insert/update approved `<!-- FIGURE-PLACEHOLDER: Fig. N | status: pending-render -->` blocks (`report_contract.md` §3) and align in-text `Fig. Na` callouts—**without rendering images**. Prefer surgical `edit_file` hunks (or `<=8–10 KB` chunks) and sync `COVER_LETTER*.md`, `REPORTING_SUMMARY*.md`, and `FIGURE_SPEC.md`.
+1. **Macro-Structure, Moves & Density Offloads (`STR-*`, `EXT-*` `structure_move`, `CUT-*` `DENSITY_OVERLOAD` Main → Supplement):** Reorder/merge/split sections, execute Main ↔ Supplement moves (updating Supplement TOC and enforcing Transfer Precision Matching), and upgrade Title, declarative subheadings, and Figure Titles per [section_guidelines.md](../../shared/references/section_guidelines.md).
+2. **Literature & Verified Citations (`LIT-*`, `CON-*`, `EXT-*` `add_citation`):** Insert only 4-level-verified citations (running a fresh online 4-level check first on any `EXT-*` citation tagged `NEEDS_4_LEVEL_VERIFICATION`), replace secondary citations with primary sources, and apply truthful novelty reframings.
+3. **Integrate Results, Tool Alignment, Open-Review, External-Review & Peer-Review Revisions (`SCR-*`, `RES-*`, `EXP-*`, `CON-*`, `REV-*`, `TOOL-*`, `OPEN-*`, `EXT-*`):**
+   - Write Gate-2-approved `EXPERIMENT_LOG.md` findings and `[CON-*]` / `[EXT-*]` (`consistency_fix`, `IC-*`) reconciliations from locked exact values/units/denominators (preserving `{{placeholder}}` tokens on `*.template.md`).
+   - Apply approved non-result-changing `TOOL-*` / `EXT-*` (`tool_fix`) updates (packaging, CLI docs/tutorials, tests, hardcoded paths, `LICENSE`/`CITATION.cff`) and align Methods defaults, CLI examples, scaling claims, and `Code Availability` with the tool.
+   - Apply approved `REV-*` / `EXT-*` (`rebuttal_pushback`) actions (`r1_reserve_match` from `SHELVED_RESULTS.md`, `desk_reject_risk` / `minor_reviewer_concern` / `rebuttal_edit`, and `RESPONSE_TO_REVIEWERS.md` in External Rebuttal Mode).
+4. **Embed Figure Placeholders (`FIG-*`, `EXT-*` `figure_change`) & Sync Companions:** Insert/update approved `<!-- FIGURE-PLACEHOLDER: Fig. N | status: pending-render -->` blocks (`report_contract.md` §3) and align in-text `Fig. Na` callouts—**without rendering images**. Prefer surgical `edit_file` hunks (or `<=8–10 KB` chunks) and sync `COVER_LETTER*.md`, `REPORTING_SUMMARY*.md`, and `FIGURE_SPEC.md`. On multi-card (`>=5` cards) or large (`>25 KB`) syntheses, never apply monolithic edits to `draft.md` in the main chat—delegate disjoint files (Supplement, companions) in parallel and chunk `draft.md` strictly sequentially (one writer at a time, `<=2–3` sections per subagent).
 
 ---
 
 ### Stage 4 — Unified Density, Clarity & Voice Pass (`scidedense` + `/sciwrite` + `/humanizer`)
 *(Skipped under `--skip-polish` so Wave-2 structural/pruning edits are not prematurely polished; still keep Stage 3 new text clear and free of em dashes or AI puffery.)*
 
-Load [writing_contract.md](../../shared/references/writing_contract.md) §§2–5 (plus `/sciwrite` and `/humanizer` `SKILL.md` if installed) and revise edited/new Main-Body sections and placeholder titles/`Draft legend` text (or full Main Body in polish-only mode) via surgical `edit_file` calls:
+Load [writing_contract.md](../../shared/references/writing_contract.md) §§2–5 (plus `/sciwrite` and `/humanizer` `SKILL.md` if installed) and revise edited/new Main-Body sections, approved `EXT-*` `prose_clarity` edits, and placeholder titles/`Draft legend` text (or full Main Body in polish-only mode) via surgical `edit_file` calls:
 - **Contract:** Enforce `writing_contract.md` §§2–5 (`scidedense`, `/sciwrite`, `/humanizer`, 8 semantic/provenance locks, archival Supplement humanizer ban).
 - **Density offload (`scidedense` Rule 2):** Outside `--strict-no-numeric-change` polish, when near the word cap or `nums/sent >= 3.5` (or sentences with `>= 8` numbers / `>= 3` parenthetical stats), offload redundant secondary stats already verbatim in `SUPPLEMENTARY*.md`, Tables, or Figure legends (`vanished=0`; never editing archival Supplements unapproved).
-- **Context hygiene:** On large drafts/multi-report passes, delegate Stage 4 polish (front/back halves if needed) to a fresh subagent to avoid `>250K`-context EOFs.
+- **Context hygiene:** On large drafts/multi-report passes, delegate Stage 4 polish sequentially in `<=2`-section chunks (one writer at a time on `draft.md`, passing concise inline style/word caps rather than reloading redundant full-skill manuals) to avoid `>250K`-context EOFs.
 
 ---
 
@@ -160,11 +161,11 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" audit-diff \
   [--max-ed-legend-words <N>] [--spelling <auto|uk|us>] [--allow-spelling "<term>"] \
   --strict-crossrefs [--strict-no-numeric-change]
 ```
-Also run local `verify_*.py` (reminding the user to run `build.py` on `*.template.md` before rendered-only verifiers) and tool unit/smoke tests if `TOOL-*` modified the tool repo.
+Also run local `verify_*.py` (reminding the user to run `build.py` on `*.template.md` before rendered-only verifiers) and tool unit/smoke tests if `TOOL-*` / `EXT-*` (`tool_fix`) modified the tool repo.
 3. **Optional Final Figure Rendering (`--render-figures` ONLY when explicitly requested):**
    - Run **after** Steps 1–2 and **before** Step 4: execute [ms-figures](../ms-figures/SKILL.md) **Mode 2 (`render`)** on finalized placeholders (including `read_file` PNG inspection), swap in `![Fig. N](...)` + legends, and re-run Step 2 (`audit-diff`).
 4. **Fresh-Context Adversarial Diff Review (Mandatory):** Invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `self` strictly read-only if `--render-figures` PNGs need `read_file`, else `research`, Role `Synthesis Diff & Integrity Auditor`) with snapshot paths, edited files, `audit-diff` output, and (in Synthesis Mode) `SYNTHESIS_PLAN.md` + `EXPERIMENT_LOG.md` (Gate-2 placements supersede `SYNTHESIS_PLAN.md`):
-   - **Synthesis Mode:** Confirm approved `Rec-ID`s (including `TOOL-*`) were applied and rejected ones stayed untouched; trace added/`vanished` (`vanished_dropped_tokens`) numbers to `EXPERIMENT_LOG.md`, `[CON-*]`, or `SHELVED_RESULTS.md`; verify `still_present_dedup` (`count_reduced_dropped_tokens`) Rule-2 offloads stay verbatim at their cited target; verify tool defaults match Methods and placeholder `Source:`/panel letters match across files.
+   - **Synthesis Mode:** Confirm approved `Rec-ID`s (including `TOOL-*`) were applied and rejected ones stayed untouched; trace added/`vanished` (`vanished_dropped_tokens`) numbers to `EXPERIMENT_LOG.md`, `[CON-*]` / `[EXT-*]`, or `SHELVED_RESULTS.md`; verify `still_present_dedup` (`count_reduced_dropped_tokens`) Rule-2 offloads stay verbatim at their cited target; verify tool defaults match Methods and placeholder `Source:`/panel letters match across files.
    - **Both modes:** Verify `writing_contract.md` §§2–5 (all 8 locks, zero prose em/spaced-en dashes, zero AI puffery, archival Supplement humanizer ban) and rendered figure legends.
 5. Fix any `BLOCKER` or `MAJOR` audit finding and re-verify (max **2 rounds**).
 6. **Log & Archive Completed Round (Report Synthesis Mode only):**
