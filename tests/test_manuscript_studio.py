@@ -6607,13 +6607,30 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
         prune = (PLUGIN_ROOT / "skills" / "ms-prune" / "SKILL.md").read_text(encoding="utf-8")
         struct = (PLUGIN_ROOT / "skills" / "ms-structure" / "SKILL.md").read_text(encoding="utf-8")
         synth = (PLUGIN_ROOT / "skills" / "ms-synthesize" / "SKILL.md").read_text(encoding="utf-8")
+        figs = (PLUGIN_ROOT / "skills" / "ms-figures" / "SKILL.md").read_text(encoding="utf-8")
         for txt in (wc, prune, struct, synth):
-            self.assertIn("nums/sent >= 3.5", txt)
-            self.assertIn(">= 8", txt)
+            self.assertIn("nums/sent >= 2.5", txt)
+            self.assertIn(">= 5", txt)
         self.assertIn("--strict-no-numeric-change", wc)
-        self.assertIn("never editing archival Supplements unapproved", wc)
+        self.assertIn("No Telegraphic Compression", wc)
+        self.assertIn("at most 1 headline metric", wc)
+        self.assertIn("verbatim additive entries/tables only", wc)
         self.assertIn("count_reduced_dropped_tokens", wc)
         self.assertIn("count_reduced_dropped_tokens", synth)
+        self.assertIn("Blind Cold-Reader Gate", synth)
+        self.assertIn("inline excerpt", synth)
+        self.assertIn("already tracked in the pre-edit snapshot", synth)
+        self.assertIn("full Main Body", synth)
+        self.assertIn("tangential side-studies", synth)
+        self.assertIn("build-spec bullets", synth)
+        self.assertIn("Readability Override", struct)
+        self.assertIn("whole secondary analyses", struct)
+        self.assertIn("Readability Override", prune)
+        self.assertIn("disposition tier", prune)
+        self.assertIn("One visual question per Main panel", figs)
+        self.assertIn("SETTLED_DECISIONS", struct)
+        self.assertIn("SETTLED_DECISIONS", prune)
+        self.assertIn("`LOW_POWER_OR_UNRELIABLE`, `OFF_STORY`, and `DENSITY_OVERLOAD`", prune)
         self.assertIn("[writing_contract.md](../../shared/references/writing_contract.md)", prune)
         self.assertIn("[writing_contract.md](../../shared/references/writing_contract.md)", struct)
 
@@ -6631,10 +6648,124 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
             )
             cp = run_cli("preflight", "--draft", str(draft), "--json")
             self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
-            sd = json.loads(cp.stdout)["STYLE_DIAGNOSTICS"]
+            payload = json.loads(cp.stdout)
+            sd = payload["STYLE_DIAGNOSTICS"]
             # Sent 1 has 1 data number (12.5%); Sent 2 has 4 data numbers (120, 0.05, 3, 12) -> mean = 2.5
             self.assertEqual(sd["sentence_count"], 2)
             self.assertEqual(sd["nums_per_sentence"], 2.5)
+            self.assertTrue(payload["HARD_INVARIANTS"]["passed"])
+            self.assertTrue(
+                any("High Main Body numeric density (nums/sent=2.50 >= 2.5)" in w for w in payload["HARD_INVARIANTS"]["warnings"]),
+                payload["HARD_INVARIANTS"]["warnings"],
+            )
+
+    def test_preflight_and_audit_diff_density_warning_threshold(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            bk = root / "bk"
+            # Below threshold (< 2.5): 2 numbers across 2 sentences -> nums/sent = 1.0 (no density warning)
+            draft.write_text(
+                "# Study\n\n## Results\nAccuracy rose by 12.5% across cohorts [1]. Control precision stayed at 0.80.\n\n## References\n1. Ref.\n",
+                encoding="utf-8",
+            )
+            cp_low = run_cli("preflight", "--draft", str(draft), "--json")
+            self.assertEqual(cp_low.returncode, 0, cp_low.stdout + cp_low.stderr)
+            hi_low = json.loads(cp_low.stdout)["HARD_INVARIANTS"]
+            self.assertTrue(hi_low["passed"])
+            self.assertFalse(any("High Main Body numeric density" in w for w in hi_low["warnings"]), hi_low["warnings"])
+
+            # Snapshot before bumping density >= 2.5 -> audit-diff must emit non-blocking [WARN]
+            cp_snap = run_cli("snapshot", "--files", str(draft), "--out", str(bk))
+            self.assertEqual(cp_snap.returncode, 0, cp_snap.stdout + cp_snap.stderr)
+            draft.write_text(
+                "# Study\n\n## Results\nAccuracy rose from 0.61 to 0.78 across 120 samples with 14 controls (0.01) [1]. "
+                "Control precision stayed at 0.80 across 30 sites and 5 strata.\n\n## References\n1. Ref.\n",
+                encoding="utf-8",
+            )
+            cp_high = run_cli("preflight", "--draft", str(draft))
+            self.assertEqual(cp_high.returncode, 0, cp_high.stdout + cp_high.stderr)
+            self.assertIn("[WARN]    High Main Body numeric density", cp_high.stdout)
+            cp_ad = run_cli("audit-diff", "--before", str(bk), "--draft", str(draft), "--json")
+            self.assertEqual(cp_ad.returncode, 0, cp_ad.stdout + cp_ad.stderr)
+            ad_payload = json.loads(cp_ad.stdout)
+            self.assertTrue(ad_payload["passed"])
+            hi_ad = ad_payload["preflight"]["HARD_INVARIANTS"]
+            self.assertTrue(hi_ad["passed"])
+            self.assertEqual(hi_ad["format_warnings"], [])
+            self.assertTrue(
+                any("High Main Body numeric density" in w for w in hi_ad["warnings"]),
+                hi_ad["warnings"],
+            )
+
+    def test_style_diagnostics_masks_code_urls_templates_and_excludes_zero_body_refs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 1) Inline code, bare URLs, and {{template:fmt}} must not inflate nums/sent or prose_em_dashes.
+            draft = root / "draft.md"
+            draft.write_text(
+                "# Study\n\n## Results\n"
+                "We ran `tool --threads 8 --min-len 100 — demo` on 12 cohorts and deposited data at "
+                "https://doi.org/10.1038/s41592-025-02612-3.\n"
+                "We analyzed {{n_genomes_2025:0.2f}} genomes across {{n_cohorts_v2}} cohorts with $P = 0.001$.\n",
+                encoding="utf-8",
+            )
+            cp = run_cli("preflight", "--draft", str(draft), "--json")
+            self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+            payload = json.loads(cp.stdout)
+            sd = payload["STYLE_DIAGNOSTICS"]
+            # Sent 1 has 1 data number (12); Sent 2 has 1 data number (0.001) -> mean = 1.0, 0 prose em dashes
+            self.assertEqual(sd["prose_em_dashes"], 0)
+            self.assertEqual(sd["nums_per_sentence"], 1.0)
+            self.assertFalse(
+                any("High Main Body numeric density" in w for w in payload["HARD_INVARIANTS"]["warnings"]),
+                payload["HARD_INVARIANTS"]["warnings"],
+            )
+
+            # 2) Abstract + Methods + References stub (Main Body = 0w) must NOT fire density warning or ingest refs.
+            stub = root / "stub.md"
+            stub.write_text(
+                "# Stub\n\n## Abstract\n\nBrief summary.\n\n<!-- END-ABSTRACT -->\n\n"
+                "## Methods\n\nRun with parameters 1, 2, 3, 4, 5, 6.\n\n"
+                "## References\n\n1. Doe, J. Paper (2025) 10, 100-110.\n2. Roe, R. Study (2026) 20, 200-220.\n",
+                encoding="utf-8",
+            )
+            cp_stub = run_cli("preflight", "--draft", str(stub), "--json")
+            self.assertEqual(cp_stub.returncode, 0, cp_stub.stdout + cp_stub.stderr)
+            p_stub = json.loads(cp_stub.stdout)
+            self.assertEqual(p_stub["word_counts"]["main_body_words"], 0)
+            self.assertFalse(
+                any("High Main Body numeric density" in w for w in p_stub["HARD_INVARIANTS"]["warnings"]),
+                p_stub["HARD_INVARIANTS"]["warnings"],
+            )
+
+            # 3) Unsnapshotted modified Supplement warns cleanly without bogus "vs snapshot" dash delta.
+            bk = root / "bk"
+            supp = root / "SUPPLEMENTARY.md"
+            supp.write_text("# SI\n\n## Supplementary Note 1\n\nArchival—note with 42.\n", encoding="utf-8")
+            cp_snap = run_cli("snapshot", "--files", str(draft), "--out", str(bk))
+            self.assertEqual(cp_snap.returncode, 0, cp_snap.stdout + cp_snap.stderr)
+            # Touch supp mtime slightly after snapshot without adding it to snapshot
+            supp.write_text("# SI\n\n## Supplementary Note 1\n\nArchival—note with 42 and 99.\n", encoding="utf-8")
+            st_s = supp.stat()
+            os.utime(supp, (st_s.st_atime + 5, st_s.st_mtime + 5))
+            cp_ad = run_cli("audit-diff", "--before", str(bk), "--draft", str(draft), "--supp", str(supp), "--json")
+            self.assertEqual(cp_ad.returncode, 0, cp_ad.stdout + cp_ad.stderr)
+            ad_warns = json.loads(cp_ad.stdout)["preflight"]["HARD_INVARIANTS"]["warnings"]
+            self.assertTrue(any("without being included in 'snapshot --files'" in w for w in ad_warns), ad_warns)
+            self.assertFalse(any("prose em dash(es) vs snapshot" in w for w in ad_warns), ad_warns)
+
+            # 4) parse_report rejects non-string/blank manuscript_files entries.
+            bad_rep = root / "02_structure_cohesion.md"
+            bad_rep.write_text(
+                "---\nskill: ms-structure\nrun_id: r1\nagent: codex\nmodel: m\ncreated_at: 2026-01-01T00:00:00Z\n"
+                "manuscript_files: [123]\nmanuscript_sha256:\n  draft.md: " + ("a" * 64) + "\n"
+                "self_review_status: pass\nrecommendation_count: 0\n---\n\n## Executive Summary\nOk.\n\n## Self-Review Audit Log\nOk.\n",
+                encoding="utf-8",
+            )
+            cp_val = run_cli("validate", str(bad_rep))
+            self.assertEqual(cp_val.returncode, 1)
+            self.assertIn("non-empty YAML list of non-empty strings", cp_val.stdout + cp_val.stderr)
 
 
 class TestWholePluginHardeningAudit(unittest.TestCase):
@@ -7931,6 +8062,10 @@ class TestExternalReviewIngest(unittest.TestCase):
             ("skills/ms-synthesize/SKILL.md", "--external"),
             ("skills/ms-synthesize/SKILL.md", "NEEDS_4_LEVEL_VERIFICATION"),
             ("skills/ms-synthesize/SKILL.md", "one writer at a time"),
+            ("skills/ms-structure/SKILL.md", "12_external_reviews.md"),
+            ("skills/ms-prune/SKILL.md", "12_external_reviews.md"),
+            ("skills/ms-expand/SKILL.md", "12_external_reviews.md"),
+            ("skills/ms-figures/SKILL.md", "12_external_reviews.md"),
             ("skills/ms-ingest/SKILL.md", "Chunk long reports"),
             ("shared/references/report_contract.md", "12_external_reviews.md"),
             ("README.md", "/ms-ingest"),
@@ -7941,7 +8076,7 @@ class TestExternalReviewIngest(unittest.TestCase):
             rel: json.loads((PLUGIN_ROOT / rel).read_text(encoding="utf-8"))["version"]
             for rel in ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json")
         }
-        self.assertEqual(set(versions.values()), {"0.13.0"}, f"Manifest version mismatch: {versions}")
+        self.assertEqual(set(versions.values()), {"0.13.1"}, f"Manifest version mismatch: {versions}")
 
     def test_v0130_renumber_companion_ref_sync_and_supp_dash_diff_warning(self) -> None:
         with tempfile.TemporaryDirectory() as td:

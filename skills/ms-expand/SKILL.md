@@ -27,7 +27,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2
 
 ### Step 1 — Inventory Manuscript Gaps & Workspace Assets
 1. Read `draft.md`, `SUPPLEMENTARY*.md`, and `SHELVED_RESULTS.md` (if present, so you do not re-propose already-done shelved work). Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --agent "<antigravity|claude|codex>" --model "<active_model_id>" --label ms-expand` per `report_contract.md` §1) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
-2. **Optional Wave-1 Context (Standalone-Safe):** Per `report_contract.md` §1, read active Wave-1 reports in `<run_dir>/` (`01` gaps, `09` blockers, `10` benchmarks, `11` leaps; avoiding `04`/`06` duplicates) plus latest `IMPLEMENTATION_LOG.md`, `EXPERIMENT_LOG.md`, and root `manuscript_reports/DEFERRED_BACKLOG.md` (emitting `0` cards if local analyses are complete); verify paths and cite active IDs in `Depends On` / `Potential Conflicts`.
+2. **Optional Wave-1 Context (Standalone-Safe):** Per `report_contract.md` §1, read active Wave-1 reports in `<run_dir>/` (`01` gaps, `09` blockers, `10` benchmarks, `11` leaps, `12` `12_external_reviews.md` when present; avoiding `04`/`06`/`12` duplicates) plus latest `IMPLEMENTATION_LOG.md`, `EXPERIMENT_LOG.md`, and root `manuscript_reports/DEFERRED_BACKLOG.md` (emitting `0` cards if local analyses are complete); verify paths and cite active IDs in `Depends On` / `Potential Conflicts`.
 3. Inspect the workspace directory (`data/`, `results/`, `src/`, `scripts/`, `README.md`, environment specs) to see what raw datasets, embeddings, models, annotations, and compute resources are already available on disk.
 
 ### Step 2 — Identify High-Leverage Strengthening Opportunities
@@ -55,7 +55,7 @@ Evaluate the manuscript against its active **Paper Archetype** (`venue_guides.md
 ### Step 4 — Mandatory Independent Self-Review Pass
 Invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, Role `Experiment Feasibility & Novelty Verifier`) to audit every `[EXP-*]` card:
 1. **Data & Tool Existence Check:** Verify every referenced local path, dataset, or tool actually exists on disk (drop or relabel any proposal assuming nonexistent data).
-2. **Non-Duplication Check:** Confirm none of the proposals already exist in `SUPPLEMENTARY*.md`, `SHELVED_RESULTS.md`, `04_analysis_audit.md`, or `06_archive_rescue.md`.
+2. **Non-Duplication Check:** Confirm none of the proposals already exist in `SUPPLEMENTARY*.md`, `SHELVED_RESULTS.md`, `04_analysis_audit.md`, `06_archive_rescue.md`, or `12_external_reviews.md`.
 3. **Rigor & Scope Check:** Flag and remove any proposal that smells like threshold-fishing, adds low-value bloat, or lacks a clear falsification criterion.
 
 Apply verifier edits, append `## Self-Review Audit Log`, write `<run_dir>/05_analysis_expand.md`, and validate:

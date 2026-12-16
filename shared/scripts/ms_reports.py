@@ -188,8 +188,12 @@ def parse_report(path: Path) -> dict[str, Any]:
                 f"Invalid self_review_status '{srs}' (expected one of {sorted(VALID_SELF_REVIEW)})."
             )
         if "manuscript_files" in fm:
-            if not isinstance(fm["manuscript_files"], list) or len(fm["manuscript_files"]) == 0:
-                errors.append("Frontmatter 'manuscript_files' must be a non-empty YAML list.")
+            if (
+                not isinstance(fm["manuscript_files"], list)
+                or len(fm["manuscript_files"]) == 0
+                or not all(isinstance(x, str) and x.strip() for x in fm["manuscript_files"])
+            ):
+                errors.append("Frontmatter 'manuscript_files' must be a non-empty YAML list of non-empty strings.")
         if "manuscript_sha256" in fm:
             if not isinstance(fm["manuscript_sha256"], dict) or len(fm["manuscript_sha256"]) == 0:
                 errors.append("Frontmatter 'manuscript_sha256' must be a non-empty YAML mapping of file -> sha256.")

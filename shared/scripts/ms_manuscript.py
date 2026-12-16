@@ -1237,8 +1237,12 @@ def _append_supp_dash_warning(path: Path, before_text: str, after_text: str, war
 
 def _compute_style_diagnostics(prose: str) -> dict[str, Any]:
     cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", prose)
-    em_dashes = len(re.findall(r"—", cleaned))
-    spaced_en_dashes = len(re.findall(r" – ", cleaned))
+    dash_masked = "\n".join(
+        mask_spans(ln, mask_links=False, mask_urls=True, mask_code=True, mask_math=True)[0]
+        for ln in cleaned.splitlines()
+    )
+    em_dashes = len(re.findall(r"—", dash_masked))
+    spaced_en_dashes = len(re.findall(r" – ", dash_masked))
 
     sent_lengths: list[int] = []
     num_counts: list[int] = []
@@ -1258,7 +1262,9 @@ def _compute_style_diagnostics(prose: str) -> dict[str, Any]:
             if w < 3:
                 continue
             sent_lengths.append(w)
-            s_no_cite = BRACKET_CITE_RE.sub(" ", s)
+            s_masked = mask_spans(s, mask_links=False, mask_urls=True, mask_code=True, mask_math=False)[0]
+            s_masked = TEMPLATE_TOKEN_RE.sub(" ", re.sub(r"\x00MSK\d+\x00", " ", s_masked))
+            s_no_cite = BRACKET_CITE_RE.sub(" ", s_masked)
             s_no_refs = _SUPP_NOTE_SUBSEC_RE.sub(" ", s_no_cite)
             for pat, bucket in CITE_DISPLAY_PATTERNS:
                 s_no_refs = re.sub(pat, " ", s_no_refs, flags=0 if bucket in {"fig", "table"} else re.IGNORECASE)
@@ -1936,7 +1942,8 @@ def run_preflight_analysis(
         if ph_txt:
             spelling_chunks.append(ph_txt)
 
-    body_prose = "\n\n".join(main_prose_chunks) if main_prose_chunks else _extract_prose_only(draft_scan, prose_excluded_lines)
+    ref_lines = {ln.lineno for ln in draft_scan if ln.in_refs}
+    body_prose = "\n\n".join(main_prose_chunks) if main_prose_chunks else _extract_prose_only(draft_scan, prose_excluded_lines | ref_lines)
     raw_spelling = "\n\n".join(spelling_chunks) if spelling_chunks else body_prose
     spelling_prose = "\n".join(
         PROPER_NOUN_SPELLING_EXEMPT_RE.sub(" ", mask_spans(ln, defined_link_refs=all_link_refs)[0])
@@ -2097,6 +2104,12 @@ def run_preflight_analysis(
             f"Missing local figure asset(s) referenced in Markdown ({len(missing_img_locs)} hit(s), e.g., {_fmt_locs(missing_img_locs)})."
         )
     warnings.extend(format_warnings)
+    style_diag = _compute_style_diagnostics(body_prose)
+    if main_prose_chunks and style_diag["nums_per_sentence"] >= 2.5:
+        warnings.append(
+            f"High Main Body numeric density (nums/sent={style_diag['nums_per_sentence']:.2f} >= 2.5); "
+            "offload secondary numbers to Supplement/Display per writing_contract.md Rule 2."
+        )
 
     # Lightweight venue-cap telemetry (title chars, Results subheadings, unique Main vs Total refs)
     title_chars = 0
@@ -2147,7 +2160,7 @@ def run_preflight_analysis(
             "detected_template_sources": sibling_templates,
             "numbers_binding": numbers_binding,
         },
-        "STYLE_DIAGNOSTICS": _compute_style_diagnostics(body_prose),
+        "STYLE_DIAGNOSTICS": style_diag,
     }
 
 
@@ -2474,7 +2487,10 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
                 stext = read_text_utf8(sp)
                 after_nums += _extract_numeric_tokens(stext)
                 after_tpl += _extract_template_placeholders(stext)
-                _append_supp_dash_warning(sp, "", stext, extra_warnings)
+                extra_warnings.append(
+                    f"'{sp.name}' was modified or created after snapshot without being included in 'snapshot --files'; "
+                    "include it in pre-edit snapshots for rollback and exact numeric/archival-Supplement deltas."
+                )
             else:
                 stext = read_text_utf8(sp)
                 snums = _extract_numeric_tokens(stext)
