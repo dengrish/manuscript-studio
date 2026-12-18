@@ -3246,6 +3246,18 @@ recommendation_count: 1
             self.assertEqual(sub_pj["name"], root_pj["name"])
             self.assertEqual(sub_pj["version"], root_pj["version"])
 
+        codex_pj = json.loads((PLUGIN_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(codex_pj.get("interface", {}).get("displayName"), "Manuscript Studio")
+        for mrel, expected_src in (
+            (".agents/plugins/marketplace.json", {"source": "local", "path": "./"}),
+            (".claude-plugin/marketplace.json", "./"),
+        ):
+            mpath = PLUGIN_ROOT / mrel
+            self.assertTrue(mpath.is_file(), f"Missing {mrel}")
+            mdata = json.loads(mpath.read_text(encoding="utf-8"))
+            self.assertEqual(mdata["name"], root_pj["name"])
+            self.assertTrue(any(p["name"] == root_pj["name"] and p["source"] == expected_src for p in mdata["plugins"]))
+
         installer = PLUGIN_ROOT / "shared" / "scripts" / "install.py"
         self.assertTrue(installer.is_file())
         with tempfile.TemporaryDirectory() as td:

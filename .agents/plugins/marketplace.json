@@ -1,0 +1,20 @@
+{
+  "name": "manuscript-studio",
+  "interface": {
+    "displayName": "Manuscript Studio"
+  },
+  "plugins": [
+    {
+      "name": "manuscript-studio",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

@@ -2,12 +2,27 @@
   "name": "manuscript-studio",
   "version": "0.13.1",
   "description": "Modular scientific manuscript review, formatting, analysis, and synthesis suite for Markdown papers (Antigravity, Claude Code, and OpenAI Codex compatible): single-command /ms-studio staged loop, 12 focused read-only specialists (incl. /ms-open and /ms-ingest), read-only 2-wave /ms-review, opt-in mechanical /ms-format normalizer, single writer /ms-synthesize, and opt-in /ms-evolve—with timestamped agent/model-labeled run folders and toggleable read-only locks.",
-  "skills": "./skills",
+  "skills": "./skills/",
   "author": {
     "name": "Dennis Grishin",
     "url": "https://github.com/dengrish"
   },
   "homepage": "https://github.com/dengrish/manuscript-studio",
   "repository": "https://github.com/dengrish/manuscript-studio",
-  "license": "MIT"
+  "license": "MIT",
+  "keywords": ["manuscript", "science", "peer-review", "writing", "editing"],
+  "interface": {
+    "displayName": "Manuscript Studio",
+    "shortDescription": "Scientific manuscript review, analysis, and synthesis suite",
+    "longDescription": "Modular scientific manuscript review, formatting, analysis, and synthesis suite for Markdown papers: single-command /ms-studio staged loop, 12 focused read-only specialists, read-only 2-wave /ms-review, mechanical /ms-format normalizer, single writer /ms-synthesize, and opt-in /ms-evolve.",
+    "developerName": "Dennis Grishin",
+    "category": "Productivity",
+    "capabilities": ["Read", "Write"],
+    "websiteUrl": "https://github.com/dengrish/manuscript-studio",
+    "defaultPrompt": [
+      "Run /ms-studio on my manuscript draft to execute the full staged Wave 1 -> science synthesis -> Wave 2 -> final polish loop.",
+      "Run a strictly read-only 2-wave review on my manuscript with /ms-review.",
+      "Audit my manuscript and accompanying tool for bugs, falsification risks, and consistency with /ms-scrutinize, /ms-tool, and /ms-consistency."
+    ]
+  }
 }
