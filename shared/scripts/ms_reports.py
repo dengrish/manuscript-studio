@@ -1081,8 +1081,13 @@ def cmd_restore(args: argparse.Namespace) -> int:
         if orig.is_dir():
             print(f"ERROR: Restore target is a directory (refusing to overwrite): {orig}", file=sys.stderr)
             return 1
+        backup_path = bk_dir / entry["backup_rel"]
         try:
-            bk_file = (bk_dir / entry["backup_rel"]).resolve()
+            # From Python 3.13, non-strict resolution silently stops at symlink loops.
+            bk_file = backup_path.resolve(strict=True)
+        except FileNotFoundError:
+            print(f"ERROR: Backup file missing: {backup_path}", file=sys.stderr)
+            return 1
         except (OSError, RuntimeError) as exc:
             print(f"ERROR: Invalid snapshot backup entry '{entry['backup_rel']}': {exc}", file=sys.stderr)
             return 1

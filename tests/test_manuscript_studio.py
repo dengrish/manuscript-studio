@@ -7285,6 +7285,23 @@ class TestWholePluginHardeningAudit(unittest.TestCase):
                 any("using it as its own untouched baseline" in w for w in res["preflight"]["HARD_INVARIANTS"]["warnings"])
             )
 
+    def test_restore_missing_backup_is_distinct_from_invalid_link(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            draft = root / "draft.md"
+            draft.write_text("Original", encoding="utf-8")
+            backup = root / "backup"
+            self.assertEqual(run_cli("snapshot", "--out", str(backup), "--files", str(draft)).returncode, 0)
+            (backup / "files" / "00_draft.md").unlink()
+            draft.write_text("Revised", encoding="utf-8")
+            for flags in (("--dry-run",), ()):
+                with self.subTest(flags=flags):
+                    result = run_cli("restore", "--backup", str(backup), *flags)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("ERROR: Backup file missing:", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertEqual(draft.read_text(encoding="utf-8"), "Revised")
+
     def test_r2_med3_restore_symlink_loop_fails_cleanly(self) -> None:
         if os.name == "nt":
             self.skipTest("POSIX symlink test")
