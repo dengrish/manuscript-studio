@@ -28,6 +28,8 @@ Write `claims.json`. Give each substantive assertion an ID and tie it to the fro
 
 ## Four competing manuscripts
 
+Also compare the [scientific theses](positioning.md) separately. These four versions test how to present the evidence. They do not exhaust the possible discoveries.
+
 Prepare comparable, connected versions of the central argument with a concrete opening and a proposed sequence of sections and displays. A full rewrite is unnecessary. Use the same evidence, audience and budget rules. For each version disclose its strongest objection and any narrowing of the claim. Preserve nulls, essential caveats and methodological prerequisites. Explain what stays, moves or disappears and account for displaced material. Make each a serious contender. Test a genuine distinction even if the preferred final structure is unchanged.
 
 | Key | Task |

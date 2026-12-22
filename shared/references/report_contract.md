@@ -59,6 +59,8 @@ The coordinator consolidates one report per specialist in coordinated reviews. S
 
 **Coordinated reviews.** [The eight-wave protocol](deep_review.md) governs every ms-studio and ms-review run. Apply the [shared specialist procedure](specialists.md) to all twelve rubrics. The coordinator assigns tasks, controls exposure and writes one report per selected lens. Workers return a single receipt and never launch nested teams or write reports. The last wave supplies the independent Self-Review. Apply the [placement protocol](placement.md) even under the word cap.
 
+**Scientific choice.** For new reviews preserve `deep/theses.json`, `deep/strategy.json` and `deep/POSITIONING.md` under the [positioning protocol](positioning.md). Record the author choice separately. After experiments retain the logged markers and `regression/reassessment.json` across archive operations.
+
 **Records.** Keep responses, drafts, snapshots, claims, verification, alternatives and placements under `<run_dir>/deep/`. Do not expose prior opinions, dispositions, `IMPLEMENTATION_LOG.md`, `EXPERIMENT_LOG.md` or `DEFERRED_BACKLOG.md` until fresh assessments are recorded. Then reconcile evidence and record differences. An explicit veto blocks implementation. It cannot retroactively invalidate a finding. Preserve the deep records after archiving.
 
 Files written by `/ms-synthesize` (with `backups/` also written by `/ms-format` as `pre_format_*` and standalone `/ms-figures render` as `pre_render_*`):

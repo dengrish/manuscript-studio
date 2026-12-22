@@ -8085,7 +8085,7 @@ class TestExternalReviewIngest(unittest.TestCase):
             rel: json.loads((PLUGIN_ROOT / rel).read_text(encoding="utf-8"))["version"]
             for rel in ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json")
         }
-        self.assertEqual(set(versions.values()), {"0.19.0"}, f"Manifest version mismatch: {versions}")
+        self.assertEqual(set(versions.values()), {"0.20.0"}, f"Manifest version mismatch: {versions}")
 
     def test_whole_manuscript_gate_contract_and_documented_examples(self) -> None:
         import ms_comprehension as story

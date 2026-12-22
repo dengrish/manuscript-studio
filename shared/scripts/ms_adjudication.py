@@ -120,6 +120,10 @@ def balanced_checks(plan, cards, claims, readers, openings):
     if len(ids) > 1:
         assign("abstracts:challenge", 5, [abstract])
         assign("competition:challenge", 6, [competition])
+    if plan["schema"] >= 6:
+        primary = assign("position", 8)
+        if len(ids)>1:
+            assign("position:challenge", 8, [primary])
     free = [tag for tag in ids if not work[tag]]
     for section in plan["sections"]:
         assign("clarity:" + section, 2, prefer=free)

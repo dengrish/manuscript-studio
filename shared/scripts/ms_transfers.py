@@ -1,4 +1,4 @@
-"""Schema 5 transfer proofs. Verify scoped changes against the approved snapshot."""
+"""Schema 5+ transfer proofs. Verify scoped changes against the approved snapshot."""
 from pathlib import Path
 import re
 

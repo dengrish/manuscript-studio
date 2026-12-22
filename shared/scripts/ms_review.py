@@ -13,6 +13,7 @@ import tempfile
 
 import ms_adjudication as audit
 import ms_clarity
+import ms_position as position
 import ms_transfers
 import ms_contribution as contribution
 import ms_comprehension as story
@@ -137,10 +138,10 @@ def allocate(n, blocks=0, sections=0, evidence=0, skills=0):
     require(type(n) is int and n >= 1, "Choose a positive integer worker count.")
     if n < 8:
         return [1]*8
-    # Reserve distinct abstract, architecture, shorter and section comparisons first.
+    # Reserve distinct thesis, abstract, architecture, shorter and section comparisons first.
     # Allow for ~one claim and one proposal per section, then balance actual checks in W8.
     checks = blocks + 3*sections + skills + evidence
-    reserve = max(6, (checks+23)//24, (n+7)//8)
+    reserve = max(8, (checks+23)//24, (n+7)//8)
     final = min(n-7, max(1, 2*n//5), reserve)
     extra = n - 7 - final
     weights = [row[1] for row in WAVES[:-1]]
@@ -263,7 +264,8 @@ def create(a, deep):
                          or (f["role"] == "external" and "ms-ingest" in job["skills"])]
     story.assign(assignments, a.workers)
     contribution.assign(assignments)
-    plan = dict(schema=5, allocation=counts, run=deep.parent.name, created=now(), venue=a.venue, workers=a.workers,
+    position.assign(assignments)
+    plan = dict(schema=6, allocation=counts, run=deep.parent.name, created=now(), venue=a.venue, workers=a.workers,
                 parallel=min(a.parallel, a.workers), archive_excluded=a.no_archive, shorter_version=True,
                 skills=sorted(skills), sources=files, blocks=items,
                 sections=sections, jobs=assignments)
@@ -283,7 +285,7 @@ def load_plan(deep, live=True):
     path = deep/"plan.json"
     require(sha256_file(path) == read_text_utf8(deep/"plan.sha256").strip(), "Plan changed.")
     plan = read(path)
-    require(plan["run"] == deep.parent.name and plan["schema"] in (1, 2, 3, 4, 5), "Wrong run or schema.")
+    require(plan["run"] == deep.parent.name and plan["schema"] in (1, 2, 3, 4, 5, 6), "Wrong run or schema.")
     if live:
         for f in plan["sources"]:
             src = Path(f["path"])
@@ -532,6 +534,8 @@ def gates(deep, plan, advance=False):
             tag = job["id"]
             receipt = read(deep/"inbox"/(tag+".json"))
             check_result(job, receipt, agents, gate, private)
+            if wave==6 and plan["schema"] >= 6:
+                position.hypothesis(job,receipt,plan["blocks"])
             received[tag] = receipt
         if wave == 6 and plan["schema"] >= 4:
             hierarchy = read(deep/"hierarchy.json")
@@ -548,6 +552,10 @@ def gates(deep, plan, advance=False):
                 claims = audit.validate_claims(plan, matrix, received, cards, ledger)
                 candidates = read(deep/"architectures.json")
                 audit.validate_candidates(candidates, claims)
+                if plan["schema"] >= 6:
+                    pitches = read(deep/"theses.json")
+                    position.validate(pitches,claims)
+                    prior["theses"] = digest(pitches)
                 prior.update(claims=digest(matrix), architectures=digest(candidates))
                 if plan["schema"] >= 4:
                     proposals = read(deep/"presentation.json")
@@ -581,6 +589,8 @@ def gates(deep, plan, advance=False):
                 blockers = blocking_checks(plan, decisions)
                 require(not blockers, "Final wave remains unsealed. Mandatory coverage missing: "
                         + ", ".join(blockers) + ". Preserve dissent and resolve coverage before approval.")
+            if plan["schema"] >= 6:
+                position.eligible(pitches, decisions)
             if "abstracts:challenge" in decisions and not any(
                     decisions[k].get("recused") for k in ("abstracts","abstracts:challenge")):
                 require(decisions["abstracts"]["order"] != decisions["abstracts:challenge"]["order"],
@@ -633,8 +643,14 @@ def status(deep, plan):
             try:
                 receipt = read(path)
                 check_result(job, receipt, agents, gate, private)
+                if wave==6 and plan["schema"] >= 6:
+                    position.hypothesis(job,receipt,plan["blocks"])
                 if wave == 8:
                     checks = adjudications(receipt, assigned[tag], received, private)
+                    if plan["schema"] >= 6:
+                        for target in position.CHECKS:
+                            if target in checks:
+                                position.check_comparisons(read(deep/"theses.json")["finalists"],[checks[target]])
                     if plan["schema"] >= 5:
                         errors.extend(f"{tag}: unresolved coverage for {k}" for k in blocking_checks(plan, checks))
                 continue
@@ -644,7 +660,7 @@ def status(deep, plan):
         if wave == 8 and plan["schema"] >= 2:
             # Give the coordinator an explicit dispatch order, without revealing expected answers.
             item["read_first"] = [k for k in item["verify"]
-                                  if k.startswith(("clarity:", "competition", "abstracts")) or k == "shorter"]
+                                  if k.startswith(("clarity:", "competition", "abstracts", "position")) or k == "shorter"]
             if plan["schema"] >= 5:
                 item["overlap_risk"] = len({key.split(":")[0] for key in item["read_first"]}) > 1
             lenses = {prefix:skill for skill,prefix in SKILL_PREFIX_MAP.items()}
@@ -655,7 +671,12 @@ def status(deep, plan):
     if (deep/"final.json").exists():
         state = "closed"
     due = {6: "hierarchy.json", 7: "presentation.json"} if plan["schema"] >= 4 else {}
-    return dict(run=plan["run"], state=state, contribution_file_due=due.get(wave),
+    strategy = {}
+    if plan["schema"] >= 6:
+        strategy["position_due"] = {7:"theses.json",9:"strategy.json"}.get(wave) if state!="closed" else None
+        if wave==9:
+            strategy["eligible_theses"] = position.eligible(read(deep/"theses.json"), decisions)
+    return dict(run=plan["run"], state=state, contribution_file_due=due.get(wave), **strategy,
                 comprehension=storytelling(deep, plan, received, decisions) if wave == 9 else None,
                 wave=wave if group else None, workers=plan["workers"],
                 distinct_recorded=len(set(agents)-{0}), parallel=plan["parallel"],
@@ -734,6 +755,11 @@ def publish_summary(deep, plan, results, ledger, decisions, cards, priorities=()
                       "", f"{outcome['independent_complete']} complete blind readings. "
                       + ("This applies only to the frozen manuscript." if outcome["verdict"] == "pass"
                          else "Withhold storytelling sign-off regardless of section scores."), ""]
+    if plan["schema"] >= 6:
+        brief = read(deep/"strategy.json")
+        lines[7:7] = ["## Scientific direction", "",
+                      "[Which paper should we write?](POSITIONING.md) · "+brief["choice"]+" — "+
+                      audit.safe(brief["reason"]), ""]
     lines[7:7] = priorities
     for row in ledger:
         src=plan["blocks"][row["ids"][0]]["tier"]
@@ -822,9 +848,23 @@ def close(deep, plan, check_only):
         priorities = audit.editorial(data, cards, decisions, REC_ID_RE)
         sealed["priorities"] = digest(data)
         sealed["coherent"] = data["coherent"]
+    if plan["schema"] >= 6:
+        pitches = read(deep/"theses.json")
+        strategy = read(deep/"strategy.json")
+        options = position.eligible(pitches, decisions)
+        position.advise(strategy, options)
+        validated = [cid for cid in read(deep/"claims.json")["claims"] if
+                     decisions["claim:"+cid]["verdict"]=="pass" and
+                     decisions.get("challenge:"+cid, {"verdict":"pass"})["verdict"]=="pass"]
+        sealed.update(strategy=digest(strategy), direction=strategy["choice"], eligible=options,
+                      verified_claims=validated)
+        if not check_only:
+            publish_once(deep/"POSITIONING.md", position.render(pitches,strategy,decisions,results,options))
     if not check_only:
         publish_summary(deep, plan, results, ledger, decisions, cards, priorities)
     outputs = ["SUMMARY.md", "PLACEMENT.md"]
+    if plan["schema"] >= 6:
+        outputs.append("POSITIONING.md")
     if "sections" in plan:
         outputs.append("CLARITY.md")
     if plan["schema"] >= 2:
@@ -853,6 +893,7 @@ def close(deep, plan, check_only):
             stats["kept"] += 1
     return dict(workers=plan["workers"],jobs=len(results),cards=len(cards),placement_groups=len(ledger),
                 comprehension=sealed.get("comprehension"),coherent=sealed.get("coherent"),
+                direction=sealed.get("direction"),eligible_theses=sealed.get("eligible"),
                 clarity=ms_clarity.counts(plan,decisions) if "sections" in plan else None,
                 placement_summary=stats,exposure=collections.Counter(r["exposure"] for r in results.values()),
                 unresolved=[k for k,v in decisions.items() if v["verdict"]=="hold"],

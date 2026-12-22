@@ -20,6 +20,26 @@ import ms_reports
 import ms_adjudication as audit
 import ms_comprehension as story
 import ms_contribution as advance
+import ms_position as pos
+
+
+def position_package():
+    return dict(screen={k:dict(status="finalist" if k in ("incumbent","hidden") else "reject",
+                               reason="Compared the measured effects.") for k in pos.LENSES},
+                finalists={k:dict({a:"Fixture "+k+" "+a for a in pos.BRIEF},claims=["C1"])
+                           for k in ("incumbent","hidden")})
+
+
+def compare_position(keys,reverse=False):
+    return dict(blind=True,order=list(keys)[::-1 if reverse else 1],
+                screen="Checked all exclusions.",bias="Reversed labels and tested false novelty.",
+                ratings={name:dict({k:"Evidence for "+k for k in pos.CRITERIA},
+                                  readback="Recalled "+name,supported=True) for name in keys},
+                choice=next(iter(keys),"hold"),verdict="pass",reason="Verified the original comparison.")
+
+
+def strategy(choice="incumbent"):
+    return dict({k:"Fixture "+k for k in pos.ADVICE},choice=choice)
 
 
 def save(path, data):
@@ -49,7 +69,7 @@ class Workflow(unittest.TestCase):
     def call(self, cmd, *args, fail=False):
         if cmd=="config":
             args=(args[0],"--reports-dir",self.r,*args[1:])
-        elif cmd!="init-run":
+        elif cmd not in ("init-run","snapshot"):
             args=("--reports-dir",self.r,*args)
         out,err=StringIO(),StringIO()
         with redirect_stdout(out),redirect_stderr(err):
@@ -126,6 +146,11 @@ class Workflow(unittest.TestCase):
             receipt.update(exposure="blind",opening=dict(stage=stage,complete=complete,unclear=[],
                 answers={k:"Reader infers "+k for k in advance.OPENINGS[stage]},
                 breakdown="None" if complete else "Opening unavailable"))
+        if j["wave"]==6 and self.p["schema"]>=6:
+            receipt.update(hypotheses={key:dict(proposition="Test "+key, distinction="Different mechanism.",
+                    challenge="Check the baseline.",reason="Measured in these groups.",status="pursue",
+                    blocks=[next(iter(self.p["blocks"]))],access="evidence-only" if j["clean_start"] else "exposed")
+                    for key in j["theses"]})
         if j["wave"]==8:
             receipt.update(checks={key:dict(verdict="pass",reason="Checked fixture.") for key in j["verify"]})
             for target in j["verify"]:
@@ -147,6 +172,9 @@ class Workflow(unittest.TestCase):
                         p:dict(grade="clear",reason="Verified "+p) for p in story.TESTS}
                 if target.startswith(("claim:", "challenge:")):
                     receipt["checks"][target].update(source="Fixture rows", test="Recount", result="Agrees")
+                if target in pos.CHECKS:
+                    pitch=review.read(self.d/"theses.json")
+                    check.update(compare_position(pitch["finalists"],target.endswith(":challenge")))
                 if target.startswith("competition"):
                     receipt["checks"][target].update(
                         readbacks={k:"Read "+k for k in audit.CANDIDATES},
@@ -174,6 +202,9 @@ class Workflow(unittest.TestCase):
 
     def publish(self,final=False,skip=()):
         folder=self.r if final else self.d/"drafts"
+        if final and self.p["schema"] >= 6:
+            available=self.call("review-status").get("eligible_theses",[])
+            save(self.d/"strategy.json",strategy("incumbent" if "incumbent" in available else "hold"))
         if final and self.p["schema"] >= 5:
             save(self.d/"priorities.json",dict(top=[],preserve="Protect the controls.",avoid="No optional edits.",
                  experiments="No further tests.",shorter="Keep the full control.",combined="Compatible.",coherent=True))
@@ -222,6 +253,8 @@ class Workflow(unittest.TestCase):
             (folder/review.REPORTS[skill]).write_text(text,encoding="utf-8")
 
     def matrix(self):
+        if self.p["schema"]>=6:
+            save(self.d/"theses.json",position_package())
         if self.p["schema"]>=4:
             self.presentation()
         if self.p["schema"] == 1:
@@ -540,7 +573,7 @@ class Workflow(unittest.TestCase):
 
     def test_mandatory_whole_paper_before_dispatch(self):
         plan = self.plan(100, "--preset", "writing")
-        self.assertEqual(self.p["schema"], 5)
+        self.assertEqual(self.p["schema"], 6)
         self.assertEqual(plan["whole_readers"], ["W1-0001","W1-0002","W1-0003"])
         path = self.d/"story.json"
         key = review.read(path)
@@ -927,7 +960,7 @@ class Workflow(unittest.TestCase):
         self.plan(8)
         self.before_wave(8)
         j=self.batch()[0]
-        self.assertEqual(len(j["verify"]),len(self.p["skills"])+6+6+2+len(self.p["sections"])+6+1+2+8)
+        self.assertEqual(len(j["verify"]),len(self.p["skills"])+6+6+2+len(self.p["sections"])+6+1+2+8+1)
         for bad in [{},{"other":{}},None]:
             save(self.d/"inbox"/(j["id"]+".json"),dict(self.worker(j),checks=bad))
             self.call("review-advance",fail=True)
@@ -1618,7 +1651,7 @@ First column.
         for job in self.batch():
             seen.update(job["skills"])
             for k in job["verify"]:
-                self.assertEqual(k in job["read_first"],k.startswith(("competition","clarity:","shorter","abstracts")))
+                self.assertEqual(k in job["read_first"],k.startswith(("competition","clarity:","shorter","abstracts","position")))
         self.assertTrue(set(self.p["skills"]) <= seen)
 
     def test_shared_contracts_match_new_history_and_json_examples(self):

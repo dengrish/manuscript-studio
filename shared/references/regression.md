@@ -26,7 +26,7 @@ python3 shared/scripts/report_tools.py regression-plan --reports-dir "$run" \
   --workers "$panel" --editor "$editor"
 ~~~
 
-Repeat or omit `--supp` and `--figure` as appropriate. Name all prospective new files in the snapshot too. Repeat `--editor` to exclude the coordinator's real identity, co-editors, informed helpers and any earlier readers outside this run. Deep review identities are automatically excluded. Optionally select the relevant preceding `--prior "$previous/regression/STRENGTHS.md"` by provenance alone. Withhold its contents until the blind lock. Never search unrelated runs for a flattering baseline.
+For schema 6 append the [approved scientific direction and any planned experiments](positioning.md) to the command above. Run `position-check` after Stage 1. Reserve fresh comparison readers for material new findings separately from this panel. Repeat or omit `--supp` and `--figure` as appropriate. Name all prospective new files in the snapshot too. Repeat `--editor` to exclude the coordinator's real identity, co-editors, informed helpers and any earlier readers outside this run. Deep review identities are automatically excluded. Optionally select the relevant preceding `--prior "$previous/regression/STRENGTHS.md"` by provenance alone. Withhold its contents until the blind lock. Never search unrelated runs for a flattering baseline.
 
 ## Freeze the candidate and collect independent readings
 
@@ -77,6 +77,7 @@ A fresh independent Diff & Integrity Auditor adjudicates after lock. Trace each 
 
 Write `regression/round-i/decision.json` with these fields.
 
+- For schema 6 or reassessed experiments include `direction` from `position-check` and `alignment` tracing the approved claim through the manuscript and companions.
 - `auditor`, `choice` (`previous`, `revised`, `tie` or `uncertain`), `reason` answering the submission question, `tradeoffs`, `strengths` with specific examples, locations and their limits to carry forward, and `prior` describing what survived from the earlier record or why none applies.
 - `axes` maps every dimension above to `outcome` (`better`, `same`, `mixed`, `worse` or `uncertain` relative to the original) and `reason` grounded in both texts. Include `tradeoff` for mixed or worse.
 - `checks` maps `science`, `integrity`, `readability`, `figures` and `scope` to `status` (`pass` or `hold`) and `evidence`. Cite the findings and saved check outputs. Cover scientific support, numeric and citation checks, diff, local verifiers, movement receipts, fresh comprehension and contribution, rendered visuals and author permissions. Explain genuine non-applicability. Missing required checks are holds.

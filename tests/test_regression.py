@@ -106,6 +106,8 @@ class Comparison(unittest.TestCase):
                 action="restore" if earlier or fix else "keep",evidence="Compared sections 1 and 2.",
                 reason="The example is necessary.",status="fixed" if earlier else "repair" if fix else "dismissed"))
         self.decision=self.folder/"decision.json"
+        if (self.run_dir/"deep"/"theses.json").exists():
+            data.update(direction="incumbent",alignment="Verified the original question.")
         write(self.decision,data)
         return data
 
@@ -272,6 +274,7 @@ class Comparison(unittest.TestCase):
         self.main.write_bytes(original)
         self.args=["--before",self.backup,"--draft",self.main,"--editor","author","--workers",8]
         self.call("regression-plan",*self.args,fail=True)
+        self.args.extend(["--thesis","incumbent","--authority","author","--approval","Approved the current direction."])
         self.plan("--supp",self.supp)
         self.start()
         self.fill()

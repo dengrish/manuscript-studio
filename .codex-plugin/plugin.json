@@ -1,7 +1,7 @@
 {
   "name": "manuscript-studio",
-  "version": "0.19.0",
-  "description": "Eight-wave manuscript review with claim-level verification, four competing narratives, evidence placement across the article, supplement and archive, and a controlled revision.",
+  "version": "0.20.0",
+  "description": "Eight-wave manuscript review with competing scientific theses, claim-level verification, evidence placement, author-approved revision and blind comparison of drafts.",
   "skills": "./skills/",
   "author": {
     "name": "Dennis Grishin",
@@ -20,7 +20,7 @@
   "interface": {
     "displayName": "Manuscript Studio",
     "shortDescription": "Deep scientific review and evidence placement",
-    "longDescription": "Eight-wave scientific manuscript review with a user-selected worker count, independent verification, evidence placement across the main text, supplement and archive, and a single controlled revision.",
+    "longDescription": "Choose the review workforce for eight waves of evidence checks. Compare competing discoveries, review the scientific direction after new results and test the approved revision against the previous draft.",
     "developerName": "Dennis Grishin",
     "category": "Productivity",
     "capabilities": [

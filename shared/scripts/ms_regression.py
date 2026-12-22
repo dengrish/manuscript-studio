@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from pathlib import Path
 import secrets
 import sys
 
+import ms_position as position
 from ms_adjudication import exact, fields, refs, require, safe, text
 from ms_clarity import sections
 from ms_core import load_snapshot_manifest, sha256_file
@@ -61,6 +63,12 @@ def baseline(plan):
         require(file_hash(Path(plan["prior"]))==plan["prior_hash"], "Earlier strengths changed.")
 
 
+def active_structure(rdir):
+    from ms_review import REPORTS
+    from ms_reports import parse_report
+    return parse_report(rdir/REPORTS["ms-structure"])["cards"]
+
+
 def create(root, args):
     require(not root.exists(), "Use regression-status to resume this comparison.")
     require(args.workers >= 3, "Reserve a separate reader for each of the three roles.")
@@ -72,12 +80,34 @@ def create(root, args):
     blocked = {"coordinator", *[x.strip() for x in args.editor]}
     deep = root.parent/"deep"
     frozen = {}
+    strategy = None
     if (deep/"plan.json").exists():
         review = load_plan(deep)
-        close(deep,review,True)
+        approved = close(deep,review,True)
+        if review["schema"]>=6:
+            position.authorisation(args.thesis,args.authority,args.approval,
+                                   approved["eligible_theses"],approved["direction"])
+            strategy = dict(choice=args.thesis, authority=args.authority, approval=args.approval,
+                            advice=approved["direction"], final=file_hash(deep/"final.json"),
+                            claims=read(deep/"final.json")["verified_claims"])
+            if args.authority=="autonomous":
+                require(not any(c["fields"]["Category"].strip("` ")=="full_rearchitecture"
+                                and c["fields"]["Status"].strip("` ").lower()=="approved"
+                                for c in active_structure(deep.parent)),
+                        "Do not auto-approve a full rearchitecture.")
         blocked.update(read(deep/"inbox"/(job["id"]+".json"))["agent"] for job in review["jobs"])
         frozen = {Path(f["path"]):f["role"] for f in review["sources"] if f["role"] in ("main","supplement")}
 
+    if not strategy:
+        require(not (args.thesis or args.authority or args.approval),
+                "A new scientific direction requires a completed positioning review.")
+        strategy = dict(choice="incumbent",claims=[])
+    require(len(set(args.experiment))==len(args.experiment) and
+            all(re.fullmatch(r"[A-Z][A-Z0-9_-]*",tag) and tag not in strategy["claims"]
+                for tag in args.experiment), "Choose distinct experiment IDs.")
+    require(strategy["choice"]!="pending" or args.experiment,
+            "Defer the direction only when an approved experiment is still pending.")
+    strategy["experiments"] = args.experiment
     files, selected = [], {}
     for role, paths in (("main",[args.draft]), ("supplement",args.supp), ("figure",args.figure)):
         for path in paths:
@@ -100,13 +130,13 @@ def create(root, args):
     prior = Path(args.prior).resolve(strict=True) if args.prior else None
     if prior:
         require(prior.name=="STRENGTHS.md" and prior.parent!=root, "Select a previous strengths record.")
-    plan = dict(run=root.parent.name, workers=args.workers, excluded=sorted(blocked), files=files,
+    plan = dict(run=root.parent.name, workers=args.workers, position=strategy, excluded=sorted(blocked), files=files,
                 prior=str(prior) if prior else None, prior_hash=file_hash(prior) if prior else None,
                 backup=str(backup), manifest=file_hash(backup/"manifest.json"), nonce=secrets.token_hex(16))
     baseline(plan)
     root.mkdir()
     saved(root,"plan.json",plan)
-    return dict(workers=args.workers, state="baseline frozen", next="regression-open after synthesis",
+    return dict(workers=args.workers, state="baseline frozen", next="position-check after analyses, before editing",
                 suggested_workers=suggested(review["workers"]) if frozen else None)
 
 
@@ -263,7 +293,7 @@ def judge(decision, excluded, issues, cycle, compromised, retest):
     return ("repair" if decision["repair"] and cycle<MAX_REPAIRS and not compromised else "withheld"), problems
 
 
-def report(rows, plan):
+def report(rows, plan, strategy=None):
     first, last = rows[0], rows[-1]
     decision = last["decision"]
     lines = ["# Comparative regression review", "", f"**{last['state'].upper()}** · "
@@ -274,6 +304,12 @@ def report(rows, plan):
              "The adjudicator must resolve objections on their merits.", "",
              "| Dimension | First revision | Final vs original | Evidence and trade-off |",
              "|---|---|---|---|"]
+    if strategy and "alignment" in decision and "direction" in decision:
+        lines[4:4] = ["**Scientific direction** — "+safe(strategy.get("thesis",decision["direction"]))+
+                      " · "+safe(decision["alignment"]), ""]
+        if strategy["material"]:
+            lines[6:6] = ["[Evidence reassessment](reassessment.json) · "+
+                          ", ".join(strategy["material"])+" — "+safe(strategy["change"]), ""]
     for axis in AXES:
         comparison = decision["axes"][axis]
         lines.append(f"| {axis} | {first['decision']['axes'][axis]['outcome']} | {comparison['outcome']} | "
@@ -339,15 +375,64 @@ def read_batch(folder, draft, excluded, previous):
     return responses,pending
 
 
+def scientific_direction(root, plan):
+    """Bind the final author choice and any later evidence to every candidate."""
+    base = plan["position"]
+    if "final" in base:
+        deep = root.parent/"deep"
+        require(file_hash(deep/"final.json")==base["final"], "Original positioning decision changed.")
+        final = read(deep/"final.json")
+        require(file_hash(deep/"wave-8.json")==final["wave8"], "Verification record changed.")
+        seals = read(deep/"wave-8.json")["digests"]
+        for name in ("theses", "claims"):
+            require(digest(read(deep/(name+".json")))==seals[name], f"Changed {name} after review.")
+        require(file_hash(deep/"POSITIONING.md")==final["POSITIONING.md"] and
+                digest(read(deep/"strategy.json"))==final["strategy"], "Original strategic advice changed.")
+    original = {}
+    if "final" in base and base["choice"]!="pending":
+        original["thesis"] = read(deep/"theses.json")["finalists"][base["choice"]]["thesis"]
+    log = root.parent/"EXPERIMENT_LOG.md"
+    path = root/"reassessment.json"
+    require(not path.is_symlink() and not log.is_symlink(), "Refusing linked evidence.")
+    if not path.exists() and not log.exists():
+        require(not base["experiments"] and base["choice"]!="pending",
+                "Resolve the deferred thesis and account for planned analyses before editing.")
+        return dict(choice=base["choice"],material=[],reviewers=[],**original)
+    data = read(path)
+    if not log.exists() and (root/"REGRESSION.md").is_file():
+        # archive-round moves active logs into history. Match only this exact digest.
+        history = root.parent/"history"
+        require(not history.is_symlink(), "Refusing linked history.")
+        matches = [p for p in history.glob("round_*/EXPERIMENT_LOG.md")
+                   if not p.parent.is_symlink() and file_hash(p)==data["log_sha256"]]
+        require(len(matches)==1, "Cannot identify the archived experiment log.")
+        log = matches[0]
+    require(file_hash(log)==data["log_sha256"], "Experiment log changed. Reassess the scientific direction.")
+    markers = position.outcomes(read_text(log))
+    state = position.reconsider(base,markers,data["assessment"],set(plan["excluded"]))
+    if "finalists" in data["assessment"]:
+        original.update(thesis=data["assessment"]["finalists"][state["choice"]]["thesis"],
+                        change=data["assessment"]["change"])
+    return dict(state, record=digest(data), **original)
+
+
 def execute(root, command):
     """Replay the immutable chain. Earlier rounds attest to the draft each panel saw."""
     require(root.is_dir() and not root.is_symlink(),"Start with regression-plan.")
     plan = load(root,"plan.json")
     require(plan["run"]==root.parent.name,"Wrong review.")
     baseline(plan)
-    chain = digest(plan)
+    strategy = scientific_direction(root,plan) if "position" in plan else None
+    if command=="position":
+        require(strategy, "This historical synthesis predates the positioning challenge.")
+        if (root/"round-0").exists():
+            execute(root, "status")
+        return dict(state="ready", **strategy)
+    chain = digest([plan,strategy]) if strategy else digest(plan)
     rows, issues, previous = [], {}, {}
     excluded = set(plan["excluded"])
+    if strategy:
+        excluded.update(strategy["reviewers"])
     last_files = {f["id"]: f["hash"] for f in plan["files"]}
     retest = False
     for cycle in range(MAX_REPAIRS+1):
@@ -368,7 +453,7 @@ def execute(root, command):
         expected = digest([chain,cycle,draft["files"],draft["jobs"]])
         require(draft["gate"]==expected,"Draft or earlier evidence changed.")
         finished = (folder/"verdict.json").exists()
-        responses,pending = read_batch(folder,draft,plan["excluded"],previous)
+        responses,pending = read_batch(folder,draft,set(plan["excluded"]) | set(strategy["reviewers"] if strategy else []),previous)
         seal = folder/"readings.json"
         if not finished:
             require(files_at(plan["files"])==draft["files"],"Draft changed during review. Restore the reviewed files.")
@@ -391,6 +476,9 @@ def execute(root, command):
                         next=f"Write round-{cycle}/decision.json and run regression-finish.")
         require(finished or command=="finish","Decision outstanding.")
         dec = read(folder/"decision.json")
+        if strategy and ("final" in plan["position"] or strategy.get("record")):
+            require(dec.get("direction")==strategy["choice"], "Check the actual draft against the authorised thesis.")
+            fields(dec, ("alignment",), "Trace thesis, evidence, figures, conclusions and companions")
         excluded.update(previous.values())
         state, problems = judge(dec, excluded, issues, cycle, compromised, retest)
         retest = dec["checks"]["readability"]["status"]!="pass"
@@ -414,7 +502,7 @@ def execute(root, command):
             continue
         require(command in ("status","finish","check"),"This comparison has ended.")
         require(files_at(plan["files"])==draft["files"],"The assessed draft changed after sign-off.")
-        outputs = {"REGRESSION.md":report(rows,plan),
+        outputs = {"REGRESSION.md":report(rows,plan,strategy),
                    "STRENGTHS.md":"# Strengths worth preserving\n\n"+safe(dec["strengths"])+
                    "\n\n**Earlier strengths revisited** — "+safe(dec["prior"])+"\n"}
         for name,body in outputs.items():
@@ -447,6 +535,8 @@ def verify_archive(rdir, label):
         plan = load(root,"plan.json")
         baseline(plan)
         if files_at(plan["files"])=={f["id"]:f["hash"] for f in plan["files"]}:
+            if "position" in plan and label!="reviewed":
+                scientific_direction(root,plan)
             return False
     result = execute(root,"check")
     require(result["state"]=="pass" or (result["state"]=="withheld" and label=="reviewed"),
@@ -457,7 +547,7 @@ def verify_archive(rdir, label):
 def run(args):
     try:
         root = location(args.reports_dir).parent/"regression"
-        action = args.command.split("-")[1]
+        action = "position" if args.command=="position-check" else args.command.split("-")[1]
         result = create(root,args) if action=="plan" else execute(root,action)
         print(json.dumps(result,ensure_ascii=False,indent=2))
         return 0 if action!="check" or result["state"]=="pass" else 1
@@ -467,6 +557,9 @@ def run(args):
 
 
 def register(parser):
+    gate = parser.add_parser("position-check",help="Check the author decision against new scientific evidence")
+    gate.add_argument("--reports-dir",required=True)
+    gate.set_defaults(func=run)
     for action in ("plan","open","status","lock","finish","check"):
         cmd = parser.add_parser("regression-"+action,help="Post-synthesis comparison — "+action)
         cmd.add_argument("--reports-dir",required=True)
@@ -478,4 +571,8 @@ def register(parser):
             cmd.add_argument("--editor",action="append",required=True)
             cmd.add_argument("--workers",type=int,required=True)
             cmd.add_argument("--prior")
+            cmd.add_argument("--thesis",choices=(*position.LENSES,"pending"))
+            cmd.add_argument("--authority",choices=("author","autonomous"))
+            cmd.add_argument("--approval")
+            cmd.add_argument("--experiment",action="append",default=[])
         cmd.set_defaults(func=run)

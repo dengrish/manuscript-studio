@@ -6,10 +6,11 @@
 
 **Modular scientific manuscript review, analysis, and synthesis plugin for Markdown manuscripts — compatible with Google Antigravity, Claude Code, and OpenAI Codex.**
 
-## Manuscript Studio 0.19.0
+## Manuscript Studio 0.20.0
 
 `/ms-studio` and `/ms-review` use the same deep review. Choose the **number of distinct review workers**. If you omit it, Studio asks before dispatching anyone. Independent adjudicators count toward that total. The host manages actual agents. The coordinator and any later writing or release work are accounted for separately. A run can be read-only or proceed to a gated revision.
 
+- **Are we writing the right paper?** Every review includes a [scientific repositioning challenge](shared/references/positioning.md). Six directions compete, including a reconstruction from the evidence alone where possible. Develop the credible alternatives into full scientific briefs and compare them blind. `deep/POSITIONING.md` gives the author a recommendation, alternatives, costs and objections. Material experimental findings reopen the choice before writing. A pivot requires explicit approval.
 - **Did the actual revision improve the paper?** Every changed synthesis draft gets a [comparative regression review](shared/references/regression.md). Independent readers compare both versions under neutral labels, look for lost strengths and check the whole paper and its sections. An independent auditor resolves objections across twelve dimensions. Up to two targeted repair cycles preserve scientific corrections. If improvement remains unclear, Studio withholds sign-off. Review-only runs stay unchanged.
 - **Which changes would make the paper stronger together?** The [editorial priorities](shared/references/deep_review.md#5-editorial-priorities) in `deep/SUMMARY.md` rank up to five verified changes, protect strong material, surface incompatible recommendations and identify analyses to skip.
 - Studio estimates workloads from manuscript size, review scope and evidence files, then distributes final checks using the actual claim and recommendation counts. An unresolved move holds dependent proposals. Unrelated verified changes can proceed.
@@ -76,7 +77,8 @@ For synthesis, agree the comparison panel separately before editing. The example
 
 ## Shared Deterministic CLI (`shared/scripts/report_tools.py`)
 
-Pure Python 3.9+ stdlib (`report_tools.py` over `ms_review.py`, `ms_regression.py`, `ms_core.py`, `ms_reports.py`, `ms_manuscript.py`, `ms_renumber.py`):
+Pure Python 3.9+ stdlib (`report_tools.py` over `ms_review.py`, `ms_regression.py`, `ms_position.py`, `ms_core.py`, `ms_reports.py`, `ms_manuscript.py`, `ms_renumber.py`):
+- `position-check` checks the [authorised direction against new results](shared/references/positioning.md) before prose edits. The host supplies readers and scientific assessments.
 - `regression-plan`, `regression-open`, `regression-status`, `regression-lock`, `regression-finish` and `regression-check` manage the [post-synthesis comparison](shared/references/regression.md) and its release checks.
 - `review-plan`, `review-status`, `review-advance`, `review-finish` and `review-receipts` manage the frozen plan, wave gates, sign-off and transfer checks. See [the workflow](shared/references/deep_review.md).
 - `init-run --reports-root <dir> [--agent <name>] [--model <id>] [--label <tag>]` — Creates a timestamped, agent/model-labeled `<run_dir>`, writes `run_meta.json`, and prints frontmatter provenance lines.
