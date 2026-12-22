@@ -2,6 +2,10 @@
 
 Use this guide for an explicitly selected earlier run. Keep the original plans, reports, receipts, hashes, decisions, archives and settings intact. Never infer authority to edit from old reports. Old votes, arrangement decisions, filenames and workforce sizes have no weight in a new assessment.
 
+## New work in 0.25.0
+
+For [autonomous research](research.md), begin with a new review. Earlier plans lack the original paths needed to recheck permission. A run started with `--review-only` remains limited to reports. For an open investigation, use `research-status` on the original run before inventory. Resume the existing reservation and budget. Close research before revision or archival.
+
 ## New work in 0.24.0
 
 Use a fresh run. Dispatch 4 records unresolved objections, claim-specific evidence and search versions. A completed dispatch 3 review can be inspected as historical evidence. Do not backfill missing reviews or attestations. New comparisons use `approval_version: 1`. Copy the current `lock_id` into the independent decision after `regression-lock`. Adding a specialist report, even the first one, changes the locked input. If publication stops between the verdict and the two output files, retry `regression-finish` with the original evidence. If that is impossible, use `regression-abandon --reason "<reason>"` in the original run and preserve the incomplete record.

@@ -85,7 +85,7 @@ CARD_HEADING_RE = re.compile(r"^###\s+\[([A-Z]{2,6}-[0-9]{2,4})\]\s+(.+?)\s*$")
 CARD_FIELD_RE = re.compile(r"^-\s+\*\*([^*:]+):\*\*\s*(.*)$")
 
 SKIP_NAMES = frozenset({"SYNTHESIS_PLAN.md", "EXPERIMENT_LOG.md", "IMPLEMENTATION_LOG.md", "DEFERRED_BACKLOG.md"})
-SKIP_SUBDIRS = frozenset({"deep", "history", "backups", "skill_feedback", "regression"})
+SKIP_SUBDIRS = frozenset({"deep", "history", "backups", "skill_feedback", "regression", "research"})
 GENERIC_TARGETS = frozenset({"", "whole manuscript", "general", "none"})
 
 
@@ -862,11 +862,26 @@ def comparison_pending(folder: Path) -> bool:
     return _comparison_state(folder) == "pending"
 
 
+def _research_state(folder: Path) -> str:
+    """Discover a checkpoint locally. A final marker alone proves no result."""
+    root = folder / "research"
+    if root.is_symlink():
+        return "pending"
+    if not root.exists():
+        pin = folder / "research-started.json"
+        return "pending" if pin.exists() or pin.is_symlink() else ""
+    final = root / "final.json"
+    if not root.is_dir() or final.is_symlink() or not final.is_file():
+        return "pending"
+    return "recorded"
+
+
 def _run_status(folder: Path) -> dict[str, Any]:
     """Return discovery hints. Presence of checkpoints is not new approval."""
     deep = folder / "deep"
     history = folder / "history"
     comparison = _comparison_state(folder)
+    research = _research_state(folder)
     metadata_error = None
     try:
         standalone = _standalone_state(folder)
@@ -886,6 +901,8 @@ def _run_status(folder: Path) -> dict[str, Any]:
           or (plan.exists() and not final.is_file())
           or (final.exists() and not (active or archived))):
         pending = "review-status"
+    elif research == "pending":
+        pending = "research-status"
     elif comparison == "pending":
         pending = "regression-status"
     elif standalone == "pending":
@@ -894,6 +911,7 @@ def _run_status(folder: Path) -> dict[str, Any]:
              else "archived" if archived else comparison or standalone or "empty")
     return {"state": state, "pending_review": bool(pending), "resume": pending or None,
             "metadata_error": metadata_error,
+            "research_state": research or None,
             "comparison_state": comparison or None, "standalone_state": standalone or None}
 
 
@@ -1141,6 +1159,11 @@ def _check_review_roster(folder: Path) -> tuple[Path, dict[Path, dict], dict | N
     if set(plan["skills"]) != set(sealed["reports"]):
         raise ValueError("Frozen specialists differ from the final roster.")
     directory = report_folder(folder, plan)
+    if directory == folder and _research_state(folder):
+        # Archived reviews already passed this replay in _check_archive_set.
+        from ms_research import handoff
+        if handoff(folder) is None:
+            raise ValueError("Missing research record during roster verification.")
     if sealed.get("plan") != sha256_file(deep / "plan.json"):
         raise ValueError("Plan changed since final approval.")
     if plan.get("dispatch_version", 0) < 4:
@@ -1891,6 +1914,18 @@ def _archive_dependencies(folder: Path) -> dict[str, str]:
     deep, reg = folder / "deep", folder / "regression"
     if deep.is_symlink() or reg.is_symlink():
         raise ValueError("Refusing linked review or comparison directory.")
+    dependencies = {}
+    research = _research_state(folder)
+    if research == "pending":
+        raise ValueError(f"Pending research. Run research-status --reports-dir {folder} before archiving.")
+    if research:
+        # Keep this local. Calling review_report_dir here would recurse when
+        # checking an archived record, whose source files may have evolved.
+        from ms_research import handoff
+        if handoff(folder) is None:
+            raise ValueError("Missing research record during archive verification.")
+        for key in ("research/plan.json", "research/final.json"):
+            dependencies[key] = _archive_hash(folder / key)
     paths = [deep / k for k in ("plan.json", "final.json", "receipts.json")]
     paths.extend(reg / k for k in ("plan.json", "reassessment.json", "unchanged.json", "abandoned.json"))
     paths.extend(reg.glob("position-*.json"))
@@ -1899,8 +1934,9 @@ def _archive_dependencies(folder: Path) -> dict[str, str]:
         if d.is_symlink():
             raise ValueError(f"Refusing linked comparison round: {d}")
         paths.append(d / "verdict.json")
-    return {p.relative_to(folder).as_posix(): _archive_hash(p)
-            for p in paths if p.exists() or p.is_symlink()}
+    dependencies.update({p.relative_to(folder).as_posix(): _archive_hash(p)
+                         for p in paths if p.exists() or p.is_symlink()})
+    return dependencies
 
 
 def _round_manifest(directory: Path, *, pending: bool = False) -> dict:
@@ -2117,13 +2153,23 @@ def _standalone_disposition(args, reports: list[Path], label: str) -> dict:
 
 def _archive_round(args: argparse.Namespace) -> dict:
     from ms_lifecycle import planning_lock
-    from ms_regression import verify_archive
-    from ms_review import close, load_plan
     folder = resolve_path(args.reports_dir, "--reports-dir")
     if not folder.is_dir():
         raise ValueError(f"Reports directory not found: {folder}")
     if folder.parent.name=="history" and folder.name.startswith("round_"):
         raise ValueError("Select the active run, never an archived report directory.")
+    if (folder / "run_meta.json").is_file():
+        # Research and comparison plans use this same lock. Hold it from
+        # before discovery through the final rename, outside the history lock.
+        with planning_lock(folder.parent):
+            return _archive_local(args, folder)
+    return _archive_local(args, folder)
+
+
+def _archive_local(args: argparse.Namespace, folder: Path) -> dict:
+    from ms_lifecycle import planning_lock
+    from ms_regression import verify_archive
+    from ms_review import close, load_plan
     history = folder / "history"
     if history.is_symlink():
         raise ValueError(f"Refusing linked archive directory {history}")
@@ -2152,6 +2198,8 @@ def _archive_round(args: argparse.Namespace) -> dict:
     deep = folder / "deep"
     reviewed = "deep/plan.json" in dependencies
     comparison = "regression/plan.json" in dependencies
+    if "research/plan.json" in dependencies and not comparison and label != "reviewed":
+        raise ValueError("Research requires a checked synthesis or archive with --label reviewed.")
     if reviewed and "deep/final.json" not in dependencies:
         raise ValueError("Finish the review before archiving its reports.")
     if not reviewed and "deep/final.json" in dependencies:
@@ -2205,7 +2253,7 @@ def _archive_round(args: argparse.Namespace) -> dict:
         return result
     if (reviewed or comparison) and review_report_dir(folder) != folder:
         raise ValueError("This review is already archived. Use a fresh run.")
-    record["check_version"] = "0.24.0"
+    record["check_version"] = "0.25.0"
     if "sources_verified" in record:
         result["sources_verified"] = record["sources_verified"]
     if record.get("historical_only"):

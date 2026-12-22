@@ -19,9 +19,11 @@ Read [the shared review and standalone procedure](../../shared/references/specia
 
 Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2, §5) and [venue_guides.md](../../shared/references/venue_guides.md) before starting.
 
+For the optional [research phase](../../shared/references/research.md), give the coordinator claim and input IDs, the decisive comparator, expected cost of both execution and independent verification, and the next question under each plausible outcome. No proposal grants permission to run it.
+
 ## Guardrails
 
-1. **Read-Only on Manuscript & Codebase:** Write ONLY `<run_dir>/05_analysis_expand.md` (plus optional `<run_dir>/skill_feedback/ms-expand.md` per `report_contract.md` §5). Never execute new analyses or edit files (approved experiments run in `/ms-synthesize` Stage 1).
+1. **Read-Only on Manuscript & Codebase:** Write ONLY `<run_dir>/05_analysis_expand.md` (plus optional `<run_dir>/skill_feedback/ms-expand.md` per `report_contract.md` §5). Never execute new analyses or edit files during review. Hand proposals to the coordinator. Approved work can run in the optional research phase or in `/ms-synthesize` Stage 1.
 2. **Feasibility.** Inspect authorised evidence first. Separate proof work, runnable analyses, public resources needing access and optional external experiments. For a missing baseline, dataset or theorem precedent, use a targeted [literature check](../../shared/references/literature.md) after blind tasks lock. Start with relevant installed integrations and public concepts only. Coordinate with `/ms-novelty` to avoid duplicate searches.
 3. **Falsification criterion.** Define hypotheses, assumptions, thresholds, alternatives and stopping rules before observing new outcomes. Include null and inconclusive outcomes. Never search subsets for significance.
 

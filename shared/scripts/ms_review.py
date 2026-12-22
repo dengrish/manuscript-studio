@@ -358,6 +358,7 @@ def create(a, deep):
             "Use a fresh run, separate from a revision comparison.")
     require(not list(deep.parent.glob("*.md")), "Start in an empty run. Keep earlier reports separate.")
     files, seen, identities = [], set(), set()
+    routes = {}
     archives = a.archive
     if not archives and not a.no_archive:
         archives = []
@@ -382,6 +383,7 @@ def create(a, deep):
                     f"Repeated input: {src}")
             seen.add(src)
             identities.add(identity)
+            routes[f"F{len(files)+1}"] = str(Path(path).absolute())
             files.append(dict(id=f"F{len(files)+1}", role=role, path=str(src), sha256=sha256_file(src), size=info.st_size))
     skills = PRESETS[a.preset] | {"ms-prune", "ms-structure"}
     if a.external:
@@ -419,6 +421,12 @@ def create(a, deep):
                 parallel=min(a.parallel, a.workers), archive_excluded=a.no_archive, shorter_version=True,
                 skills=sorted(skills), sources=files, blocks=items,
                 sections=sections, section_load=load, main_words=main_words, jobs=assignments)
+    # Research must recheck the original project locks even if the coordinator
+    # later resumes from a different alias for the same files or reports.
+    plan["source_routes"] = routes
+    plan["reports_route"] = str(Path(a.reports_dir).absolute())
+    if getattr(a, "review_only", False):
+        plan["review_only"] = True
     # The blind assignment order is fixed before claims and cards are known.
     # Run the real scheduler now so overload and overlapping reads are visible.
     plan["reading_load"] = reading_load(plan, checks_for(plan, {}, {}))
@@ -445,6 +453,7 @@ def load_plan(deep, live=True):
     require(sha256_file(path) == read_text_utf8(deep/"plan.sha256").strip(), "Plan changed.")
     plan = read(path)
     require(plan["run"] == deep.parent.name and plan["schema"] in (1, 2, 3, 4, 5, 6, 7), "Wrong run or schema.")
+    require("review_only" not in plan or plan["review_only"] is True, "Invalid review-only marker.")
     require(type(plan.get("dispatch_version", 0)) is int and plan.get("dispatch_version", 0) in (0, 2, 3, 4),
             "Unknown review dispatch version. Use the matching plugin.")
     if live:
@@ -1828,6 +1837,7 @@ def register(parser):
         p.add_argument("--reports-dir",required=True)
         if cmd=="review-plan":
             p.add_argument("--draft",required=True)
+            p.add_argument("--review-only",action="store_true",help="Limit this run to review reports.")
             p.add_argument("--venue",required=True)
             p.add_argument("--workers",type=int,required=True)
             p.add_argument("--parallel",type=int,default=8)

@@ -2,6 +2,7 @@
 """report_tools.py — Zero-dependency deterministic CLI for manuscript-studio.
 
 Thin CLI dispatcher backed by focused modules in this directory:
+  - ms_research.py   : opt-in budgeted experiments and evidence handoff
   - ms_regression.py : post-synthesis comparison and bounded repair checks
   - ms_review.py     : worker planning, checkpoints, verification and placement receipts
   - ms_core.py       : I/O, single-pass Markdown scanner, span masking, YAML frontmatter
@@ -21,6 +22,7 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 import ms_review  # noqa: E402
+import ms_research  # noqa: E402
 import ms_regression  # noqa: E402
 from ms_manuscript import cmd_audit_diff, cmd_preflight  # noqa: E402
 from ms_renumber import cmd_renumber  # noqa: E402
@@ -76,6 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
 
     ms_review.register(sub)
+    ms_research.register(sub)
     ms_regression.register(sub)
 
     p_init = sub.add_parser(

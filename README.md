@@ -6,11 +6,16 @@
 
 **Modular scientific manuscript review, analysis, and synthesis plugin for Markdown manuscripts — compatible with Google Antigravity, Claude Code, and OpenAI Codex.**
 
-## Manuscript Studio 0.24.0
+## Manuscript Studio 0.25.0
 
 `/ms-studio` and `/ms-review` use the same deep review. Choose the **number of distinct review workers**. If you omit it, Studio asks before dispatching anyone. Independent adjudicators count toward that total. The host manages actual agents. The coordinator and any later writing or release work are accounted for separately. A run can be read-only or proceed to a gated revision.
 
 Start with the author decision brief in `deep/SUMMARY.md`. It names the proposed paper, strongest rival, up to five verified changes, decisive test and unresolved risks. The same [claim register](shared/references/adjudication.md) supports competing theses, sections, abstracts, placements and the final audit. A refuted premise also retires the conclusions that depend on it.
+
+### What changed in 0.25.0
+
+- **Authorise a series of experiments once.** Use [autonomous research](#autonomous-research) after review to investigate a question within approved limits. Studio reserves resources for the analysis and its independent check, then uses the results to prioritise follow-ups.
+- **Check the answer before revising.** A fresh verifier records a separate calculation before seeing the primary result. `research/SUMMARY.md` records findings, disagreements, costs and deferred tests. Revision still requires separate permission.
 
 ### What changed in 0.24.0
 
@@ -67,7 +72,7 @@ Start with the author decision brief in `deep/SUMMARY.md`. It names the proposed
 
 | Command | Mode | Purpose |
 |---|---|---|
-| **`/ms-studio`** | Default orchestrator | Runs one eight-wave review with `--workers N` and optional `--parallel P`. Asks for the worker total if missing. Stops after review when locked or given `--review-only`. Otherwise uses one gated synthesis. |
+| **`/ms-studio`** | Default orchestrator | Runs one eight-wave review with `--workers N` and optional `--parallel P`. Asks for the worker total if missing. Stops after review when locked or given `--review-only`. Supports `--autonomous-research` before any separately authorised synthesis. |
 | **`/ms-review`** | Read-only orchestrator | Freezes the selected files, coordinates the same eight waves, checks each report and records recommendations, unresolved disputes, placements and prior work. Supports resumable runs, specialist presets and `--external` material. |
 | **`/ms-format`** | Mechanical normalizer | Normalizes headings, `<!-- END-ABSTRACT -->`, bold pipe-delimited captions, explicit display prefixes, and `References` to [manuscript_format.md](shared/references/manuscript_format.md). Preserve prose, citations and values. Check locks, use `snapshot` and `audit-diff --strict-format`, inspect the diff and preview recovery before restoring. |
 | **`/ms-synthesize`** | Single executing writer | Synthesizes active `<run_dir>` reports in causality order: `SYNTHESIS_PLAN.md` (Gate 1) → `snapshot` → Stage 1 compute/tool fixes + diagnostics (`EXPERIMENT_LOG.md`, Gate 2) → cuts (`SHELVED_RESULTS.md`) → structural/literature/peer-review/placeholder edits → `scidedense` + `/sciwrite` + `/humanizer` polish → numbering check, `audit-diff`, independent checks, blind comparison and targeted repairs, `IMPLEMENTATION_LOG.md`, and `archive-round`. Also supports zero-report polish-only mode (see below). |
@@ -80,6 +85,22 @@ Start with the author decision brief in `deep/SUMMARY.md`. It names the proposed
 Use [installed literature-search integrations](shared/references/literature.md) first for relevant searches. For example, a host with Life Sciences Literature can use PubMed via NCBI Entrez for discovery, PMC for article access and status, and bioRxiv or medRxiv records for version and publication links. Choose field-specific alternatives for non-biomedical work. Fill scope gaps through authorised primary-source searches. Record actual coverage, source version and passage, and any unresolved overlap. No special vendor, API key or plugin is required by the CLI.
 
 Keep fresh readings and literature discovery separate. Search public concepts only. Do not send private manuscript text, findings or reviewer comments to external services. If external lookup is restricted or inaccessible, report the gap and leave unverified claims pending.
+
+## Autonomous research
+
+Start with a fresh review in 0.25.0 or later so Studio can recheck permissions on the original input paths.
+
+After review, Studio can run a series of experiments within a single author-approved scope. For example, give Studio the draft and allowed data, then ask for the following.
+
+~~~text
+/ms-studio --workers 20 --autonomous-research --research-minutes 60 --cpu-minutes 120 --max-experiments 3
+Check whether the primary comparison survives the proposed controls.
+Use local evidence only. Keep the validation cohort sealed. Stop before editing.
+~~~
+
+The coordinator ranks open questions, reserves resources for independent replication and uses the result to decide what to test next. The verifier records its own calculation before seeing the primary result. A disagreement keeps the finding out of the evidence for revision. Studio can stop early. The report in `research/SUMMARY.md` includes costs, nulls, disagreements, withheld results and deferred ideas. The research budget is separate from the review workforce. GPU, API and paid allowances default to zero. The [research protocol](shared/references/research.md) covers host metering, provider permissions, resume, command examples and revision checks.
+
+Use `--review-only` for reports alone. This takes precedence over research and bars later experiments or revision on that run. Use `/ms-review` without the flag to review first and decide later. Ordinary `--autonomous` keeps its existing synthesis behaviour. Only explicit research authority starts the experiment loop. The host must enforce execution limits and provide independent workers.
 
 ## Typical Workflow
 
@@ -104,7 +125,8 @@ Keep the first unaided explanation separate from prompted recall. Inspect actual
 
 ## Shared Deterministic CLI (`shared/scripts/report_tools.py`)
 
-Pure Python 3.9+ stdlib (`report_tools.py` over `ms_review.py`, `ms_regression.py`, `ms_revision.py`, `ms_position.py`, `ms_core.py`, `ms_reports.py`, `ms_manuscript.py`, `ms_renumber.py`):
+Pure Python 3.9+ stdlib (`report_tools.py` over `ms_review.py`, `ms_research.py`, `ms_regression.py`, `ms_revision.py`, `ms_position.py`, `ms_core.py`, `ms_reports.py`, `ms_manuscript.py`, `ms_renumber.py`):
+- `research-start`, `research-status`, `research-update`, `research-next`, `research-compare`, `research-record` and `research-finish` manage [authorised experiments](shared/references/research.md), follow-ups and independent checks. The host executes and meters admitted work.
 - `position-check` checks the [authorised direction against new results](shared/references/positioning.md) before prose edits. The host supplies readers and scientific assessments.
 - `regression-plan`, `regression-map`, `regression-open`, `regression-status`, `regression-lock`, `regression-finish` and `regression-check` manage the [post-synthesis comparison](shared/references/regression.md) and its release checks.
 - `review-plan`, `review-status`, `review-advance`, `review-finish` and `review-receipts` manage the frozen plan, wave gates, sign-off and transfer checks. See [the workflow](shared/references/deep_review.md).

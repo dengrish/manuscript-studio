@@ -23,7 +23,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2
 
 ## Guardrails
 
-1. **Read-Only on Manuscript & Codebase:** Write ONLY `<run_dir>/04_analysis_audit.md` (plus optional `<run_dir>/skill_feedback/ms-scrutinize.md` per `report_contract.md` §5). Never edit scripts, run modifying pipelines, or alter manuscript files (verification experiments are executed later by `/ms-synthesize` Stage 1 after user approval).
+1. **Read-Only on Manuscript & Codebase:** Write ONLY `<run_dir>/04_analysis_audit.md` (plus optional `<run_dir>/skill_feedback/ms-scrutinize.md` per `report_contract.md` §5). Never edit scripts, run modifying pipelines or alter manuscript files during review. Hand verification proposals to the coordinator for the separately authorised [research phase](../../shared/references/research.md) or `/ms-synthesize` Stage 1.
 2. **Check the primary evidence.** Cite exact script and output locations, or theorem, proof step and assumptions. Flag missing evidence. Distinguish code inspection, observed output and independent verification.
 3. **Falsification criterion.** State in advance what would support, narrow or overturn each claim and what would leave it unresolved. If a method or theorem depends on a disputed precedent, request a targeted [literature check](../../shared/references/literature.md) after blind work locks. Use relevant installed integrations first, public concepts only, and reuse verified sources instead of repeating the novelty search.
 

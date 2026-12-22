@@ -65,6 +65,8 @@ For each finalist, locate the closest earlier passage, theorem or table in the a
 
 ### Gate 1 · Commit to a direction before editing
 
+When [autonomous research](research.md) preceded synthesis, verify its closure and present all attempts before choosing a direction. The comparison plan imports them with the original targets and excludes research participants from independent review. At Gate 2 put the sealed finding on the line immediately after its outcome marker. Quote every imported measurement from that finding. Each finalist must address withheld attempts, including those without claim links.
+
 Get explicit approval for any pivot, split, substantial restructuring or change of audience or venue. Ask separately for experiments and any additional compute auditors and two fresh comparison readers needed if results are material. Respect rejections and the agreed budget. Do not interpret a worker count as consent. For schema 6 and later supply these additional [regression-plan](regression.md) arguments.
 
 ~~~sh

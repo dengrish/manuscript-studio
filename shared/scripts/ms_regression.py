@@ -117,6 +117,31 @@ def unpublished(destination):
         stage.rename(destination)
 
 
+def _research_handoff(root, plan=None):
+    """Bind the whole research record, including abandoned attempts and prior actors."""
+    from ms_research import handoff
+    research = handoff(root.parent)
+    if plan is not None:
+        require(plan.get("research_seal") == (research["seal"] if research is not None else None),
+                "Research evidence changed after comparison planning.")
+        if research is not None:
+            require(set(research["excluded"]) <= set(plan["excluded"]),
+                    "Missing prior research actors in the exclusion roster.")
+            base = plan["position"]
+            for tag, row in research["experiments"].items():
+                require(tag in base["experiments"] and tag not in base["optional"]
+                        and base["targets"].get(tag) == row["targets"],
+                        f"{tag}: missing or changed research obligation.")
+    return research
+
+
+def separate_research(plan, identities):
+    if plan.get("research_seal"):
+        prior = {name.casefold() for name in plan["excluded"]}
+        require(all(text(name) and name.strip().casefold() not in prior for name in identities),
+                "Use fresh host identities independent of research, review and editing.")
+
+
 def create(root, args):
     require(not root.exists(), "Use regression-status to resume this comparison.")
     require(args.workers >= 3, "Reserve a separate reader for each of the three roles.")
@@ -138,6 +163,7 @@ def create(root, args):
         require(review_report_dir(deep.parent)==deep.parent,
                 "This review is archived. Start a new run for another comparison.")
         review = load_plan(deep)
+        require(not review.get("review_only"), "This review-only plan cannot authorise revision. Use a new run.")
         approved = close(deep,review,True)
         scope = review_scope(deep, approved)
         opening = opening_asset(deep, review)
@@ -171,23 +197,33 @@ def create(root, args):
         require(not (args.thesis or args.authority or args.approval),
                 "A new scientific direction requires a completed positioning review.")
         strategy = dict(choice="incumbent",claims=[])
-    require(len(set(args.experiment))==len(args.experiment) and
+    research = _research_handoff(root)
+    imported = research["experiments"] if research is not None else {}
+    experiments = list(args.experiment)
+    experiments.extend(tag for tag in imported if tag not in args.experiment)
+    require(len(set(experiments))==len(experiments) and
             all(re.fullmatch(r"[A-Z][A-Z0-9_-]*",tag) and tag not in strategy.get("graph",strategy["claims"]) and tag not in strategy["claims"]
-                for tag in args.experiment), "Choose distinct experiment IDs.")
-    require(strategy["choice"]!="pending" or args.experiment,
+                for tag in experiments), "Choose distinct experiment IDs.")
+    require(strategy["choice"]!="pending" or experiments,
             "Defer the direction only when an approved experiment is still pending.")
-    strategy["experiments"] = args.experiment
+    strategy["experiments"] = experiments
     optional = getattr(args, "optional_experiment", [])
-    refs(optional, args.experiment, "Declare optional checks with --experiment first", optional=True)
+    require(set(optional).isdisjoint(imported), "Cannot downgrade a research result to an optional experiment.")
+    refs(optional, experiments, "Declare optional checks with --experiment first", optional=True)
     strategy["optional"] = optional
     graph = strategy.setdefault("graph",{})
     targets = {}
     for arg in args.tests_claim:
         tag, sep, values = arg.partition("=")
-        require(sep and tag in args.experiment and tag not in targets, "Use --tests-claim EXP-ID=C1,C2 or EXP-ID=new.")
+        require(sep and tag in experiments and tag not in targets, "Use --tests-claim EXP-ID=C1,C2 or EXP-ID=new.")
         targets[tag] = [] if values=="new" else values.split(",")
         refs(targets[tag],graph,tag+" planned claim IDs",optional=True)
-    require(not graph or set(targets)==set(args.experiment),
+    for tag, row in imported.items():
+        refs(row["targets"], graph, tag+" research claim IDs", optional=True)
+        require(tag not in targets or set(targets[tag]) == set(row["targets"]),
+                f"{tag}: preserve the exact research targets.")
+        targets[tag] = row["targets"]
+    require(not graph or set(targets)==set(experiments),
             "Freeze the target of every planned analysis using --tests-claim EXP-ID=C1,C2 or EXP-ID=new.")
     strategy["targets"] = targets
     files, selected = [], {}
@@ -235,7 +271,7 @@ def create(root, args):
                 (".py",".r",".jl",".sh",".bash",".ps1",".js",".ts",".m",".sql",".pl",".rb",".lua"),
                 "Use --stage1-script for an analysis script only.")
         item = next((f for f in files if f["path"]==str(path.resolve())), None)
-        require(args.experiment and item and item["role"]=="companion" and item["id"] not in scripts,
+        require(set(args.experiment).difference(imported) and item and item["role"]=="companion" and item["id"] not in scripts,
                 "A Stage 1 patch needs --experiment and a distinct snapshotted --companion script.")
         scripts.append(item["id"])
     require(opening is None or selected.get(opening)=="figure",
@@ -253,7 +289,10 @@ def create(root, args):
     plan.update(preedit=1, stage1_scripts=scripts, approval_version=1,
                 inline_opening=bool(frozen and (deep/"advance.json").exists()
                                     and "text" in (read(deep/"advance.json").get("figure") or {})))
-    initial_reports, reviewers = approval_reports(root, plan)
+    if research is not None:
+        plan["research_seal"] = research["seal"]
+        blocked.update(research["excluded"])
+    initial_reports, reviewers = approval_reports(root, plan, outcomes={k:v["outcome"] for k,v in imported.items()})
     plan["initial_reports"] = sorted(initial_reports)
     plan["excluded"] = sorted(blocked | reviewers)
     baseline(plan)
@@ -821,11 +860,11 @@ def read_batch(folder, draft, excluded, previous):
     return responses,pending
 
 
-def experiment_quantities(log, results, *, historical=False):
+def experiment_quantities(log, results, *, historical=False, imported=()):
     """Tie new comparisons to the audited result and the exact passage in its frozen log."""
     from ms_manuscript import _extract_numeric_tokens
     marks = list(position.RESULT.finditer(log))
-    quantities, index = {}, {}
+    quantities, index, sealed = {}, {}, {}
     for i, marker in enumerate(marks):
         tag = marker.group(1)
         row = results[tag]
@@ -848,13 +887,22 @@ def experiment_quantities(log, results, *, historical=False):
                 passage["occurrence"] = value["source_occurrence"]
             visible = source if historical else revision.evidence_text(source)
             found, location = revision._quoted_span(visible, passage, tag+" experiment log", False, index)
+            if tag in imported:
+                # The log can add audit details, but no new measured comparisons
+                # under a research ID. Keep the two quote indexes independent.
+                _, bound = revision._quoted_span(revision.evidence_text(row["finding"]), passage,
+                                                 tag+" sealed research finding", False, sealed)
+                revision.check_measurement(tag, value, row["finding"], sealed[tag], bound)
             if not historical:
                 revision.check_measurement(tag, value, row["finding"], index[tag], location)
             require(tokens and not (tokens - Counter(found.values())),
                     tag+": quote the complete measured value from its EXPERIMENT_LOG.md passage.")
             covered.update(tokens)
             quantities.setdefault(tag, []).append(dict(value,experiment=tag))
-        missing = _extract_numeric_tokens(row["finding"]) - covered
+        recorded = _extract_numeric_tokens(row["finding"])
+        if tag in imported:
+            require(not (covered - recorded), tag+": register only values in the sealed research finding.")
+        missing = recorded - covered
         require(not missing, tag+": register all measured values in finding under quantities, including "
                 + ", ".join(sorted(missing))+".")
         # A qualitative summary must not silently bypass a quantitative log.
@@ -879,6 +927,7 @@ def evidence_bundle(plan, strategy):
 def _assessed_direction(root, plan):
     """Validate the original approval and any subsequent evidence."""
     base = plan["position"]
+    research = _research_handoff(root, plan)
     if "final" in base:
         deep = root.parent/"deep"
         require(file_hash(deep/"final.json")==base["final"], "Original positioning decision changed.")
@@ -914,17 +963,43 @@ def _assessed_direction(root, plan):
     require(file_hash(log)==data["log_sha256"], "Experiment log changed. Reassess the scientific direction.")
     source = read_text(log)
     markers = position.outcomes(source)
+    imported = research["experiments"] if research is not None else {}
+    withheld = {tag for tag, item in imported.items() if not item["verified"]}
+    if research is not None:
+        exact(markers, base["experiments"], "Use only the experiments frozen at Gate 1")
+        for marker in position.RESULT.finditer(source):
+            tag = marker.group(1)
+            if tag not in imported:
+                continue
+            item = imported[tag]
+            inline, _, following = source[marker.end():].partition("\n")
+            require(not inline.strip() and following.partition("\n")[0].strip() == item["finding"],
+                    f"{tag}: put the sealed finding first after its marker.")
+            row = data["assessment"]["results"][tag]
+            require(markers[tag] == row["outcome"] == item["outcome"]
+                    and row["verified"] is item["verified"]
+                    and row.get("finding", item["finding"]) == item["finding"],
+                    f"{tag}: assessment differs from the sealed research result.")
     modern = plan.get("approval_version") == 1
     claims = read(deep/"claims.json")["claims"] if modern and "final" in base else None
     excluded = set(plan["excluded"])
     if modern:
         excluded.update(approval_reports(root, plan, outcomes=markers)[1])
-    state = position.reconsider(base,markers,data["assessment"],excluded,
+    # A disputed independent test may have no claim links and a superficially
+    # favourable primary outcome. Reopen Gate 2 without rewriting that outcome.
+    state = position.reconsider(dict(base, choice="pending") if withheld else base,
+                                markers,data["assessment"],excluded,
                                 historical=not plan.get("preedit"), claims=claims)
+    if withheld:
+        for option in data["assessment"]["finalists"].values():
+            require(withheld <= set(option["addresses"]), "Address every withheld research result at Gate 2.")
+        state["material"] = sorted(withheld.union(state["material"]))
+    separate_research(plan, state["reviewers"])
     if modern and data.get("supersession"):
         state["superseded"] = data["supersession"]
     if plan.get("preedit"):
-        quantities = experiment_quantities(source,data["assessment"]["results"], historical=not modern)
+        quantities = experiment_quantities(source,data["assessment"]["results"], historical=not modern,
+                                           imported=imported)
         if quantities:
             state["quantities"] = quantities
     if "finalists" in data["assessment"]:
@@ -1044,6 +1119,7 @@ def check_unchanged(root, plan, strategy):
     fields(record, ("approval","auditor","alignment","search","quote"), "No-edit reconciliation")
     auditor = record["auditor"]
     specialists = approval_reports(root, plan)[1] if plan.get("approval_version") else set()
+    separate_research(plan, [auditor])
     require(auditor==auditor.strip() and auditor not in set(plan["excluded"]) | set(strategy["reviewers"]) | specialists,
             "Use an independent auditor for the unchanged manuscript.")
     sources = revision.visible_sources(plan["files"])
@@ -1078,6 +1154,7 @@ def checked_plan(root):
     plan = load(root,"plan.json")
     require(plan["run"]==root.parent.name,"Wrong review.")
     baseline(plan)
+    _research_handoff(root, plan)
     require(type(plan.get("approval_version",0)) is int and plan.get("approval_version",0) in (0,1),
             "Unsupported comparison approval protocol.")
     if plan.get("approval_version"):
@@ -1340,10 +1417,12 @@ def execute(root, command, *, renew=None):
             if "first_figure" in evidence and not first:
                 require(answers.get("figure",{}).get("opening",{}).get("rendered") is None,
                         "Do not identify a rendered figure outside the comparison.")
+        separate_research(plan, [row["agent"] for row in responses.values()])
         stamp = dict(gate=expected,receipts=digest(responses))
         if modern:
             stamp["retests"] = digest(answers)
             identities = [a["agent"] for a in answers.values() if "agent" in a]
+            separate_research(plan, identities)
             require(len(identities)==len(set(identities)) and not set(identities).intersection(
                 excluded | {row["agent"] for row in responses.values()}),
                 "Fresh retests require unused, distinct identities.")
@@ -1412,6 +1491,7 @@ def execute(root, command, *, renew=None):
             evidence_holds = revision.audit(dec,draft["evidence"],any(c.get("unmatched") for c in draft["components"]),sources)
             effective_holds = {"readability":list(verified), "integrity":evidence_holds}
             verified = verified + evidence_holds
+        separate_research(plan, [dec.get("auditor"), *dec.get("fresh", {}).values()])
         state, problems = judge(dec, excluded, issues, cycle, compromised, retest, verified, scientific,
                                 repeated_rounds=repeated,
                                 historical_gaps=historical_gaps if finished and "release_scope" not in plan else None)
