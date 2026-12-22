@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import ntpath
 import os
 from pathlib import Path
 import unittest
@@ -26,6 +27,18 @@ class Inventory(unittest.TestCase):
         self.g = f.r / "04_analysis_audit.md"
         self.other = f.text.replace("ms-prune", "ms-scrutinize").replace("CUT-01", "SCR-01")
         self.other = self.other.replace("remove", "verify").replace("Depends On:** none", "Depends On:** CUT-01")
+
+    def test_manifest_matches_windows_keys_but_reports_original_paths(self):
+        manifest = {
+            "manuscript_files": ["./Main.md", "SUPPLEMENTARY.md"],
+            "manuscript_sha256": {"main.md": "a" * 64, "Data/Extra.md": "b" * 64},
+        }
+        errors = []
+        with patch.object(os.path, "normcase", ntpath.normcase):
+            records._check_manifest(manifest, "manuscript_files", "manuscript_sha256", errors)
+        self.assertEqual(len(errors), 2, errors)
+        self.assertIn("entry 'SUPPLEMENTARY.md' has no corresponding hash", errors[0])
+        self.assertIn("['Data/Extra.md']", errors[1])
 
     def test_hash_base_dir_order_and_omissions(self):
         f = self.records

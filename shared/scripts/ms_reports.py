@@ -146,24 +146,25 @@ def _check_manifest(fm: dict[str, Any], names: str, hashes: str, errors: list[st
             errors.append(f"Invalid SHA-256 hash for '{key}' in {hashes}: '{value}'.")
     if not ok:
         return
+    # Match platform-normalized identities but quote the report's own spelling.
     declared = [_path_key(name) for name in files]
-    available = {_path_key(key) for key in digests}
+    available = {_path_key(key): key for key in digests}
     if len(available) != len(digests) or len(set(declared)) != len(declared):
         errors.append(f"Duplicate path in '{names}' or '{hashes}'.")
     # Prefer literal matches. Older reports sometimes put a basename in
     # the file list and its absolute path in the hash map.
-    unmatched = available.difference(declared)
-    for name in declared:
+    unmatched = set(available).difference(declared)
+    for original, name in zip(files, declared):
         if name in available:
             continue
         choices = [k for k in unmatched if k.rsplit("/", 1)[-1] == name]
         if len(choices) == 1:
             unmatched.remove(choices[0])
         else:
-            errors.append(f"Frontmatter '{names}' entry '{name}' has no corresponding hash in '{hashes}'"
+            errors.append(f"Frontmatter '{names}' entry '{original}' has no corresponding hash in '{hashes}'"
                           " or the basename is ambiguous.")
     if unmatched:
-        errors.append(f"Unlisted files in '{hashes}': {sorted(unmatched)}.")
+        errors.append(f"Unlisted files in '{hashes}': {sorted(available[k] for k in unmatched)}.")
 
 
 def _check_external_card(raw: str, sources: list[str]) -> set[str]:
