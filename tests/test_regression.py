@@ -76,7 +76,7 @@ class Comparison(unittest.TestCase):
         paper=self.old
         if not any(f["role"]=="figure" for f in rg.load(self.root,"plan.json")["files"]):
             paper=paper.replace("**Figure 1. Matched groups.**","")
-        self.main.write_text(paper+f"\nAdditional context, revision {self.round}.\n")
+        self.main.write_text(paper+f"\nAdditional context, revision {self.round}.\n", encoding="utf-8")
         self.key()
         status=self.call("regression-open")
         self.folder=self.root/f"round-{self.round}"
