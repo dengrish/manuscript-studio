@@ -1115,8 +1115,8 @@ class Workflow(unittest.TestCase):
         output["CUT-01"]["qualifier"]="The effect was uncertain."
         lines["main"].append("The estimate increased. "+output["CUT-01"]["qualifier"])
         for t,p in zip(review.TIERS,self.inputs):
-            existing=p.read_text() if t=="archive" else ""
-            p.write_text(existing+"\n\n".join(lines[t])+"\n")
+            existing=p.read_text(encoding="utf-8") if t=="archive" else ""
+            p.write_text(existing+"\n\n".join(lines[t])+"\n", encoding="utf-8")
         save(self.proof,output)
         self.edits=output
 
@@ -1138,14 +1138,15 @@ class Workflow(unittest.TestCase):
                              (2,"# Fixture","# Erased"),
                              (2,"## [CUT-04]","## [CUT-01]")]:
             p=self.inputs[tier]
-            pristine=p.read_text()
-            p.write_text(pristine.replace(old,new,1))
+            pristine=p.read_text(encoding="utf-8")
+            p.write_text(pristine.replace(old,new,1), encoding="utf-8")
             self.audit(fail=True)
-            p.write_text(pristine)
+            p.write_text(pristine, encoding="utf-8")
         self.edits["CUT-02"]["anchors"]=["main evidence"]
         save(self.proof,self.edits)
         archive=self.inputs[2]
-        archive.write_text(archive.read_text().replace("2 observations.","200 observations."))
+        archive.write_text(archive.read_text(encoding="utf-8").replace("2 observations.","200 observations."),
+                           encoding="utf-8")
         self.assertIn("verbatim",self.audit(fail=True))
 
     def test_user_rejection_and_deferral(self):

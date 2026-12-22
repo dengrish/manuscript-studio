@@ -147,8 +147,8 @@ class ActivePacket(unittest.TestCase):
     def test_inline_figure_can_precede_a_separate_rendered_asset(self):
         c = self.c
         c.plan()
-        c.main.write_text(c.old+"A → B.\n")
-        lines = c.main.read_text().splitlines()
+        c.main.write_text(c.old+"A → B.\n", encoding="utf-8")
+        lines = c.main.read_text(encoding="utf-8").splitlines()
         item = dict(text="\n".join(lines[-2:]), lines=[len(lines)-1,len(lines)], confirmed="Caption and diagram.")
         self.revise_key(first_figure=None,figure_changes=self.change(retained=True),openings={"figure":item})
         self.open()
