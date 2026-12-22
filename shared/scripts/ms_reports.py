@@ -79,7 +79,7 @@ CARD_HEADING_RE = re.compile(r"^###\s+\[([A-Z]{2,6}-\d{2,4})\]\s+(.+?)\s*$")
 CARD_FIELD_RE = re.compile(r"^-\s+\*\*([^*:]+):\*\*\s*(.*)$")
 
 SKIP_NAMES = frozenset({"SYNTHESIS_PLAN.md", "EXPERIMENT_LOG.md", "IMPLEMENTATION_LOG.md", "DEFERRED_BACKLOG.md"})
-SKIP_SUBDIRS = frozenset({"history", "backups", "skill_feedback"})
+SKIP_SUBDIRS = frozenset({"deep", "history", "backups", "skill_feedback"})
 GENERIC_TARGETS = frozenset({"", "whole manuscript", "general", "none"})
 
 
@@ -435,6 +435,12 @@ def _opposing_categories(cat_a: str, cat_b: str, id_a: str, id_b: str) -> str | 
     is_scr_b = (pref_b in {"SCR", "TOOL"} and not is_adj_b) or (
         pref_b == "EXT" and not is_adj_b and bool(_EXT_SCR_CAT_RE.search(cb))
     )
+    # Upward moves should not be classified as cuts by their CUT prefix.
+    upward = {"supplement_to_main", "archive_to_main", "archive_to_supplement"}
+    if pref_a == "CUT" and ca in upward:
+        pref_a = "RES"
+    if pref_b == "CUT" and cb in upward:
+        pref_b = "RES"
     is_cut_a = not is_scr_a and ((pref_a == "CUT" and not is_adj_a) or bool(_CUT_CAT_RE.search(ca)))
     is_cut_b = not is_scr_b and ((pref_b == "CUT" and not is_adj_b) or bool(_CUT_CAT_RE.search(cb)))
     if (is_scr_a and is_cut_b) or (is_scr_b and is_cut_a):
@@ -701,18 +707,20 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                 has_md = any(p.is_file() and p.name not in SKIP_NAMES for p in child.glob("*.md"))
                 if has_meta or has_md:
                     discovered_run_dirs.append(child.name)
-                if has_md:
+                if has_md or ((child/"deep"/"plan.json").is_file() and not (child/"deep"/"final.json").exists()):
                     active_run_dirs.append(child.name)
 
+    pending_review = (rdir/"deep"/"plan.json").is_file() and not (rdir/"deep"/"final.json").exists()
     data = {
         "reports_dir": str(rdir),
+        "pending_review": pending_review,
         "run_meta": run_meta,
         "discovered_run_dirs": discovered_run_dirs,
         "active_run_dirs": active_run_dirs,
         "report_count": len(reports_summary),
         "invalid_report_count": len(invalid_reports),
         "invalid_reports": invalid_reports,
-        "polish_only_eligible": len(reports_summary) == 0 and len(active_run_dirs) == 0,
+        "polish_only_eligible": len(reports_summary) == 0 and len(active_run_dirs) == 0 and not pending_review,
         "totals": totals,
         "active_priorities": priorities,
         "stale_reports": stale_reports,
@@ -731,7 +739,9 @@ def cmd_inventory(args: argparse.Namespace) -> int:
         f"Reports found: {len(reports_summary)} (active cards: {totals['proposed']} proposed, {totals['approved']} approved, {totals['rejected']} rejected)",
     ]
     if len(reports_summary) == 0:
-        if active_run_dirs:
+        if pending_review:
+            lines.append("Unfinished deep review. Resume it before editing.")
+        elif active_run_dirs:
             latest_run = rdir / active_run_dirs[-1]
             lines.append(
                 f"Discovered {len(active_run_dirs)} active run subfolder(s) under {rdir}: {', '.join(active_run_dirs)}"
@@ -828,7 +838,7 @@ def cmd_inventory(args: argparse.Namespace) -> int:
         print("\n".join(md_lines))
     else:
         emit(data, args.json, lines)
-    return 1 if (args.strict and invalid_reports) else 0
+    return 1 if (args.strict and (invalid_reports or pending_review)) else 0
 
 
 # ---------------------------------------------------------------------------
@@ -1185,6 +1195,9 @@ def cmd_archive_round(args: argparse.Namespace) -> int:
         return 1
     if not rdir.is_dir():
         print(f"ERROR: Reports directory not found: {rdir}", file=sys.stderr)
+        return 1
+    if (rdir/"deep"/"plan.json").is_file() and not (rdir/"deep"/"final.json").is_file():
+        print("ERROR: Finish the review before archiving its reports.", file=sys.stderr)
         return 1
     only_raw = getattr(args, "only", None) or []
     keep_raw = args.keep_file or []

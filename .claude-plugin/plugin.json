@@ -1,7 +1,7 @@
 {
   "name": "manuscript-studio",
-  "version": "0.13.1",
-  "description": "Modular scientific manuscript review, formatting, analysis, and synthesis suite for Markdown papers (Antigravity, Claude Code, and OpenAI Codex compatible): single-command /ms-studio staged loop, 12 focused read-only specialists (incl. /ms-open and /ms-ingest), read-only 2-wave /ms-review, opt-in mechanical /ms-format normalizer, single writer /ms-synthesize, and opt-in /ms-evolve—with timestamped agent/model-labeled run folders and toggleable read-only locks.",
+  "version": "0.14.2",
+  "description": "Eight-wave scientific manuscript review with a user-selected worker count, independent verification, evidence placement across the main text, supplement and archive, and a single controlled revision.",
   "author": {
     "name": "Dennis Grishin",
     "url": "https://github.com/dengrish"

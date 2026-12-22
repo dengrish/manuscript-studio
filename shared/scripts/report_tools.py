@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """report_tools.py — Zero-dependency deterministic CLI for manuscript-studio.
 
-Thin CLI dispatcher backed by four focused modules in this directory:
+Thin CLI dispatcher backed by focused modules in this directory:
+  - ms_review.py     : worker planning, checkpoints, verification and placement receipts
   - ms_core.py       : I/O, single-pass Markdown scanner, span masking, YAML frontmatter
   - ms_reports.py    : init-run, hash, validate, inventory, compare-runs, snapshot, restore, archive-round, config
   - ms_manuscript.py : strictly read-only preflight & audit-diff (incl. sequential order checks)
@@ -18,6 +19,7 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
+import ms_review  # noqa: E402
 from ms_manuscript import cmd_audit_diff, cmd_preflight  # noqa: E402
 from ms_renumber import cmd_renumber  # noqa: E402
 from ms_reports import (  # noqa: E402
@@ -49,6 +51,8 @@ def _add_preflight_args(p: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Deterministic tooling for manuscript-studio.")
     sub = p.add_subparsers(dest="command", required=True)
+
+    ms_review.register(sub)
 
     p_init = sub.add_parser(
         "init-run",

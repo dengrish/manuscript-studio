@@ -10,9 +10,15 @@
     {
       "name": "manuscript-studio",
       "source": "./",
-      "description": "Modular scientific manuscript review, formatting, analysis, and synthesis suite for Markdown papers (Antigravity, Claude Code, and OpenAI Codex compatible): single-command /ms-studio staged loop, 12 focused read-only specialists, read-only 2-wave /ms-review, mechanical /ms-format normalizer, single writer /ms-synthesize, and opt-in /ms-evolve.",
+      "description": "Eight-wave scientific manuscript review with a user-selected worker count, independent verification, evidence placement across the main text, supplement and archive, and a single controlled revision.",
       "license": "MIT",
-      "keywords": ["manuscript", "science", "peer-review", "writing", "editing"]
+      "keywords": [
+        "manuscript",
+        "science",
+        "peer-review",
+        "writing",
+        "editing"
+      ]
     }
   ]
 }

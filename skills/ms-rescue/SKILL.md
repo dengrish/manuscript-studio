@@ -30,7 +30,9 @@ Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2
 2. List the top 3–6 active narrative or evidentiary needs where a past analysis could help.
 
 ### Step 2 — Audit All Archival & Past-Work Sources
-Systematically inspect every available historical source:
+Use [the placement protocol](../../shared/references/placement.md). For each candidate compare both published destinations with leaving it in the archive. Recheck active status, earlier restoration entries, exclusions and analytical provenance. Explicitly protect inconvenient findings that narrow a retained headline. A rescue needing an experiment stays pending. In a coordinated review, send independent evidence to the placement team for one CUT transfer per item. Never promote by copying an old narrative.
+
+Systematically inspect each authorised historical source:
 1. **`SHELVED_RESULTS.md`** (and legacy **`CUT_FINDINGS.md`** if present) — every previously cut result, figure, or reviewer-reserve entry.
 2. **`manuscript_reports/DEFERRED_BACKLOG.md`, `manuscript_reports/history/`, and `manuscript_reports/*/history/` (plus any `manuscript_reports/*/DEFERRED_BACKLOG.md`)** — past synthesis logs (`EXPERIMENT_LOG.md`, `IMPLEMENTATION_LOG.md`, deferred backlogs, prior `03_prune_cut.md` / `05_analysis_expand.md`) across both legacy flat and timestamped run folders.
 3. **Project `docs/`, `results/`, `scripts/`, and experiment notebooks** — analyses completed earlier in the project that never made it into the current draft.

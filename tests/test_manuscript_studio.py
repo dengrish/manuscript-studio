@@ -113,7 +113,11 @@ class TestPluginPackaging(unittest.TestCase):
         pj = json.loads((PLUGIN_ROOT / "plugin.json").read_text(encoding="utf-8"))
         unknown = set(pj.keys()) - ALLOWED_PLUGIN_FIELDS
         self.assertEqual(unknown, set(), f"Unknown top-level fields in plugin.json: {unknown}")
-        self.assertEqual(pj["name"], PLUGIN_ROOT.name)
+        if (PLUGIN_ROOT / ".codex-marketplace-install.json").is_file():
+            self.assertRegex(PLUGIN_ROOT.name, r"^\d+\.\d+\.\d+$")
+            self.assertEqual(pj["name"], PLUGIN_ROOT.parent.name)
+        else:
+            self.assertEqual(pj["name"], PLUGIN_ROOT.name)
         self.assertRegex(pj["name"], r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
         self.assertTrue((PLUGIN_ROOT / pj["logo"]).is_file(), "Logo path missing")
         self.assertLessEqual(len(pj.get("suggestedPrompts", [])), 3)
@@ -221,8 +225,8 @@ class TestPluginPackaging(unittest.TestCase):
             stxt = (PLUGIN_ROOT / "skills" / sname / "SKILL.md").read_text(encoding="utf-8")
             self.assertIn("adjacent_insight", stxt, f"{sname}: missing adjacent_insight")
             self.assertIn(f"skill_feedback/{sname}.md", stxt, f"{sname}: missing skill_feedback exception in Guardrail")
-        # v0.6.3 M4: Wave-1 depth-limit fallback finishes BEFORE launching Wave 2
-        self.assertIn("before launching Wave 2", rev_orch)
+        # Interim inspections cannot leak to the next wave.
+        self.assertIn("Seal the cold readings from Wave 1", rev_orch)
         self.assertIn("before starting Wave 2", rev_orch)
         # v0.7.0 /ms-open + config write-lock guards
         self.assertIn("ms-open", rev_orch)
@@ -230,10 +234,10 @@ class TestPluginPackaging(unittest.TestCase):
         self.assertIn("config check", evo)
         self.assertIn("config check", (PLUGIN_ROOT / "skills" / "ms-figures" / "SKILL.md").read_text(encoding="utf-8"))
         self.assertIn("config show", rev_orch)
-        # v0.7.2 staged two-synthesis loop (--wave 1 / --wave 2, --skip-polish, archived Wave-1 log awareness)
-        self.assertIn("--wave 1", rev_orch)
-        self.assertIn("--wave 2", rev_orch)
-        self.assertIn("--skip-polish", rev_orch)
+        # Complete one review before synthesis. Preserve older logs and standalone options.
+        self.assertIn("review-finish", rev_orch)
+        self.assertIn("after Wave 8".lower(), rev_orch.lower())
+        self.assertIn("No manuscript, code, figures, archive or plugin edits", rev_orch)
         self.assertIn("--skip-polish", syn)
         self.assertIn("--label wave1", syn)
         for sname in ("ms-structure", "ms-prune", "ms-expand", "ms-figures"):
@@ -244,11 +248,11 @@ class TestPluginPackaging(unittest.TestCase):
         studio = (PLUGIN_ROOT / "skills" / "ms-studio" / "SKILL.md").read_text(encoding="utf-8")
         for token in (
             "config show",
-            "--wave 1",
-            "--skip-polish",
-            "--wave 2",
+            "--workers",
+            "--parallel",
+            "eight waves",
             "--review-only",
-            "Single-wave explicit subset",
+            "Evidence gate",
             "Autonomous policy",
             "skill_feedback/ms-studio.md",
             "[ms-review](../ms-review/SKILL.md)",
@@ -8088,7 +8092,7 @@ class TestExternalReviewIngest(unittest.TestCase):
             rel: json.loads((PLUGIN_ROOT / rel).read_text(encoding="utf-8"))["version"]
             for rel in ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json")
         }
-        self.assertEqual(set(versions.values()), {"0.13.1"}, f"Manifest version mismatch: {versions}")
+        self.assertEqual(set(versions.values()), {"0.14.2"}, f"Manifest version mismatch: {versions}")
 
     def test_v0130_renumber_companion_ref_sync_and_supp_dash_diff_warning(self) -> None:
         with tempfile.TemporaryDirectory() as td:

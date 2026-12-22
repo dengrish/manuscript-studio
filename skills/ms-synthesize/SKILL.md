@@ -10,7 +10,7 @@ description: >-
   placeholders (deferring figure rendering unless --render-figures is explicitly
   requested), revises prose following lossless density (scidedense) + /sciwrite
   + /humanizer (or skips Stage 4 polish/renumbering under --skip-polish for an
-  intermediate Wave-1 synthesis pass before /ms-review --wave 2), and
+  older partial synthesis outside the deep review), and
   independently audits its own diff. With 0 reports present, runs a clean
   density-aware /sciwrite + /humanizer polish pass.
 ---
@@ -58,6 +58,8 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
   [--max-ed-legend-words <N>] [--spelling <auto|uk|us>] [--allow-spelling "<term>"]
 ```
    - **Template-first check:** If `preflight` flags `detected_template_sources`, confirm at Gate 1 that edits target `*.template.md` rather than the compiled `.md`.
+**Deep review gate before any editing.** If the run contains `deep/plan.json`, run `python3 "<plugin_dir>/shared/scripts/report_tools.py" review-finish --reports-dir "<run_dir>" --check`. A failure, an unfinished review, missing verification, or a stale input stops synthesis. Review the unresolved checks with the author. Never treat missing reports as polish-only. Respect a review-only request and do not initiate edits without new author instructions. Apply a single synthesis after the complete review, without intermediate manuscript changes. When the author limited total workers across review and editing, reuse available reviewers where independence permits and disclose any unmet verification needs. Do not silently add workers.
+
 4. **Zero-Report Fast Path (`polish-only` mode):**
    - If `report_count == 0` AND `polish_only_eligible` is `true` (no un-targeted child `<run_dir>` subfolders with active reports, or explicit polish-only request):
      - Confirm target files, spelling/venue caps, and whether high-density Results stats (`STYLE_DIAGNOSTICS`) are polished in-place only (`--strict-no-numeric-change`) or also offloaded losslessly to Supplement (`scidedense` Rule 2).
@@ -67,7 +69,7 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
      1. **Wave-1 `--skip-polish` (`0` active cards):** Skip `SYNTHESIS_PLAN.md`, snapshot, and edits; if `totals.rejected > 0`, write `IMPLEMENTATION_LOG.md`, log rejections to root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` (`SETTLED_DECISIONS`), and run `archive-round --reports-dir "<run_dir>" --label wave1 [--keep-file DEFERRED_BACKLOG.md]` (if `totals.rejected == 0`, leave Wave-1 reports active or archive `--label wave1 [--keep-file DEFERRED_BACKLOG.md]`), then recommend `/ms-review --wave 2`.
      2. **True Convergence or Pre-Marked All-Rejected Exit (not resuming `--skip-polish` and no pending `--render-figures`):** Skip `SYNTHESIS_PLAN.md`, snapshot, and edits; if `totals.rejected == 0`, archive via `report_tools.py archive-round --reports-dir "<run_dir>" --label converged [--keep-file DEFERRED_BACKLOG.md]` and deliver a **Submission / Render Readiness Verdict** (citing `PLACEHOLDER_STATUS` and `[AUTHOR TO INSERT]`); if `totals.rejected > 0`, write `IMPLEMENTATION_LOG.md`, update root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` (`SETTLED_DECISIONS`), and archive `--label rejected [--keep-file DEFERRED_BACKLOG.md]`.
      3. **Deferred `--skip-polish` Completion or Render-Only (`--render-figures` with pending placeholders):** Skip `SYNTHESIS_PLAN.md` and Stages 1–3; confirm once (or `--autonomous`; if declined, exit via Sub-case 2). Once confirmed, take a fresh `snapshot` (including all existing `SUPPLEMENTARY*.md` files whenever Stage 4 runs without `--strict-no-numeric-change`) and run deferred Stage 4 polish and Stage 5 Step 1 `renumber` **(only if resuming `--skip-polish`)**, plus Stage 5 (`audit-diff --strict-crossrefs` with `--strict-no-numeric-change` only when no new numbers or Rule-2 offloads occurred, optional Step 3 `--render-figures`, Step 4 diff/cold-reader/visual audit [skipping cold-reader on render-only passes], `IMPLEMENTATION_LOG.md`, and `archive-round --label wave2` / `--label rendered` `[--keep-file DEFERRED_BACKLOG.md]`).
-   - **Staged Wave-1 Pass (`--skip-polish`):** After `/ms-review --wave 1`, run Gate 1, Stages 1–3 (+ Gate 2), and Stage 5 `audit-diff` + diff audit + `archive-round --label wave1`—skipping Stage 4 polish, Stage 5 Step 1 `renumber`, `--render-figures`, and `--max-*-words` hard caps in `audit-diff` (deferring cap enforcement until Wave 2 pruning/polish). If `<run_dir>` holds **only Wave-1 reports** (`02`/`03`/`05`/`07` absent) and `--skip-polish` wasn't specified, ask at Gate 1 whether to skip polish before `/ms-review --wave 2`.
+   - **Legacy standalone Wave-1 Pass (`--skip-polish`):** For a pre-0.14 partial review only, run Gate 1, Stages 1–3 (+ Gate 2), and Stage 5 `audit-diff` + diff audit + `archive-round --label wave1`—skipping Stage 4 polish, Stage 5 Step 1 `renumber`, `--render-figures`, and `--max-*-words` hard caps in `audit-diff` (deferring cap enforcement until Wave 2 pruning/polish). If `<run_dir>` holds **only Wave-1 reports** (`02`/`03`/`05`/`07` absent) and `--skip-polish` wasn't specified, ask at Gate 1 whether to defer polish until the next complete review.
    - Read every report in `<run_dir>` (plus root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` and legacy `<run_dir>/DEFERRED_BACKLOG.md` if present), honoring user-marked `approved` / `rejected` statuses and flagging any **stale** (`manuscript_sha256` or `10_tool_audit.md` `tool_git_head` drift) or **`[INVALID]`** reports against current files.
    - Build `<run_dir>/SYNTHESIS_PLAN.md` containing:
      1. **Conflict Resolution Table:** Explicitly resolve every conflict detected by `inventory` or noticed across reports using scientific causality:
@@ -109,10 +111,19 @@ Record the printed rollback command for the final closeout report.
 
 ---
 
-### Stage 2 — Scope Pruning & Archiving (`SHELVED_RESULTS.md`)
+### Stage 2 — Apply approved evidence placement
+
+Use [the six-direction protocol](../../shared/references/placement.md). Re-evaluate the combined word budget, scientific scope and dependencies after Gate 2. A transfer has one CUT owner. Preserve related RES, STR and EXT evidence, but act once. Protect disconfirming controls and material limitations. Defer stale, disputed and unverified promotions. Group moves so author rejections are respected and no linked findings disappear.
+
+- For main_to_supplement and supplement_to_main, preserve the full evidence and exact precision. Keep necessary qualifications in Main. Trim redundant copies only after verifying the destination.
+- For archive_to_main and archive_to_supplement, confirm the prior reason for shelving and verify against current data. Preserve historical text with a restoration entry and CUT ID. Restore methods and citations too.
+- For main_to_archive and supplement_to_archive, follow the verbatim procedure below before removing content. Separate archival moves from direct deletion of filler.
+- For coordinated reviews record every passed move as applied, deferred or rejected in `deep/receipts.json`. Finish approved structural work in Stage 3 and check receipts after renumbering and again after any changes.
+
+### Scope pruning and archival procedure
 *(Execute before structural/prose edits so cut text is never rewritten.)*
 
-1. For every approved substantive cut (`CUT-*` or `EXT-*` `prune_cut`: `LENGTH_LIMIT`, `OFF_STORY`, `DENSITY_OVERLOAD`—excluding Main → Supplement/Display offloads in Stages 3–4—`REVIEWER_RESERVE`, `LOW_POWER_OR_UNRELIABLE`, or `GENERAL_BLOAT` marked to archive; never silently cutting a `MUST_RECONCILE_OR_QUALIFY` contradicting control without narrowing the retained claim):
+1. In a coordinated review apply the following archival procedure **only** to approved `main_to_archive` and `supplement_to_archive` cards. Never archive a promotion, a main-to-supplement move or a restored result merely because it has a CUT ID. For older standalone reviews apply it to every approved substantive cut (`CUT-*` or `EXT-*` `prune_cut`: `LENGTH_LIMIT`, `OFF_STORY`, `DENSITY_OVERLOAD`—excluding Main → Supplement/Display offloads in Stages 3–4—`REVIEWER_RESERVE`, `LOW_POWER_OR_UNRELIABLE`, or `GENERAL_BLOAT` marked to archive; never silently cutting a `MUST_RECONCILE_OR_QUALIFY` contradicting control without narrowing the retained claim):
    - Append **verbatim** cut content to `<manuscript_dir>/SHELVED_RESULTS.md` (or existing `CUT_FINDINGS.md` if migrating in place) using [report_contract.md](../../shared/references/report_contract.md) §4's metadata header.
    - Remove the passage and apply its 4-point ripple adjustments (first-use acronym expansions, Abstract/Discussion mentions, display anchors).
 2. Delete pure-prose `GENERAL_BLOAT` (zero unique findings, numbers, or reusable citations) cleanly without shelving.
@@ -133,6 +144,9 @@ Apply approved substantive/structural changes in order:
 ---
 
 ### Stage 4 — Unified Density, Clarity & Voice Pass (`scidedense` + `/sciwrite` + `/humanizer`)
+
+For runs with `deep/CLARITY.md`, follow [the clarity protocol](../../shared/references/clarity.md). Resolve conflicts with shortening at Gate 1. Apply only approved recommendations. Preserve indispensable explanations even if they cost words. A reader preference alone never authorises an edit. Verify any changed number or inference independently. Reread each revised passage with its neighbouring text and check the intended takeaway.
+
 *(Skipped under `--skip-polish` so Wave-2 structural/pruning edits are not prematurely polished; still keep Stage 3 new text clear and free of em dashes or AI puffery.)*
 
 Load [writing_contract.md](../../shared/references/writing_contract.md) §§2–5 (plus `/sciwrite` and `/humanizer` `SKILL.md` if installed) and revise edited/new Main-Body sections, approved `EXT-*` `prose_clarity` edits, and placeholder titles/`Draft legend` text—or the **full Main Body** in polish-only mode or whenever `preflight` flags `nums/sent >= 2.5` (de-densifying unedited crowded sections too)—via surgical `edit_file` calls:
@@ -161,6 +175,8 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" audit-diff \
   [--max-ed-legend-words <N>] [--spelling <auto|uk|us>] [--allow-spelling "<term>"] \
   --strict-crossrefs [--strict-no-numeric-change]
 ```
+For a run with a deep plan also run `python3 "<plugin_dir>/shared/scripts/report_tools.py" review-receipts --reports-dir "<run_dir>" --receipts "<run_dir>/deep/receipts.json"`. Audit exact placement, provenance, references, qualifications, duplication and disappearance manually in Step 4. A receipt failure blocks closeout.
+
 Also run local `verify_*.py` (reminding the user to run `build.py` on `*.template.md` before rendered-only verifiers) and tool unit/smoke tests if `TOOL-*` / `EXT-*` (`tool_fix`) modified the tool repo.
 3. **Optional Final Figure Rendering (`--render-figures` ONLY when explicitly requested):**
    - Run **after** Steps 1–2 and **before** Step 4: execute [ms-figures](../ms-figures/SKILL.md) **Mode 2 (`render`)** on finalized placeholders (including `read_file` PNG inspection), swap in `![Fig. N](...)` + legends, and re-run Step 2 (`audit-diff`).
@@ -189,5 +205,5 @@ Deliver a concise summary containing:
 3. **Key Manuscript & Tool Changes:** Cuts shelved to `SHELVED_RESULTS.md` (+ pure bloat deleted + orphaned refs removed), structural/literature/peer-review updates, tool patches/packaging/Methods alignment (noting any separate tool repo with uncommitted changes to review/commit), figure placeholders embedded (or final rendered figures if `--render-figures`), and density/prose highlights.
 4. **Verification Verdict:** `audit-diff` (`HARD_INVARIANTS`, numeric & `{{placeholder}}` diff accounting, word counts, `STYLE_DIAGNOSTICS`), local `verify_*.py`, tool unit/smoke test verdict (if `TOOL-*` ran), and fresh diff-auditor + blind cold-reader verdicts.
 5. **Next Step, Rollback & Optional Plugin Evolution:**
-   - **Next step:** If `--skip-polish` ran after Wave 1, recommend **`/ms-review --wave 2`** inside `<run_dir>` (followed by final `/ms-synthesize`). Otherwise list pending `<!-- FIGURE-PLACEHOLDER -->` blocks for `/ms-figures render`, any `EXTERNAL_SYNC_REQUIRED` reminders, any `build.py` rebuild reminder (`*.template.md`), and the exact `report_tools.py restore` rollback command + backup path.
+   - **Next step:** For a legacy partial run recommend a fresh full review before further editing. List pending `<!-- FIGURE-PLACEHOLDER -->` blocks for `/ms-figures render`, any `EXTERNAL_SYNC_REQUIRED` reminders, any `build.py` rebuild reminder (`*.template.md`), and the exact `report_tools.py restore` rollback command + backup path.
    - **Plugin feedback:** Check `report_tools.py config check --action plugin --reports-dir "<run_dir>"`; only if enabled, optionally log real friction to `<run_dir>/skill_feedback/ms-synthesize.md` (`report_contract.md` §5; never edit `<plugin_dir>`), list `skill_feedback/*.md`, and suggest **`/ms-evolve`**.

@@ -36,28 +36,30 @@ This creates:
 - `manuscript_reports/2026-12-09_113045_claude_claude-opus-4-6/`
 - `manuscript_reports/2026-12-09_144510_codex_gpt-5.4/`
 
-- **Orchestrated runs (`/ms-studio`, `/ms-review`):** Initialize `<run_dir>` once in Step 0 and pass `<run_dir>` to every specialist subagent, `/ms-synthesize`, `backups/`, `history/`, and `skill_feedback/`.
+- **Orchestrated runs (`/ms-studio`, `/ms-review`):** The coordinator initializes one `<run_dir>` and withholds it from blind readers. Give reviewers only their task, permitted source material and return format. The final verification team receives its assigned drafts and underlying records. Pass the same folder to synthesis after sign-off.
 - **Standalone specialist runs:** Initialize `<run_dir>` with `--label <skill>` (or write into an existing `<run_dir>` explicitly named by the user). Legacy flat `<manuscript_dir>/manuscript_reports/` directories remain 100% supported when explicitly targeted.
 - **Per-manuscript write locks:** `<manuscript_dir>/manuscript_reports/studio_config.json` stays at the root `manuscript_reports/` level and is **automatically inherited** (fail-closed) by every timestamped `<run_dir>` underneath it.
 
-Because every specialist owns a distinct filename inside `<run_dir>`, any subset of skills can run in any order—or in parallel—without file-write collisions:
+The coordinator consolidates one report per specialist in coordinated reviews. Standalone specialists use the same canonical filenames.
 
-| Filename | Skill | Wave | Rec-ID Prefix | Role |
+| Filename | Skill | Lens | Rec-ID Prefix | Role |
 |---|---|---|---|---|
-| `01_lit_novelty.md` | `/ms-novelty` | Wave 1 (blind) | `LIT-NN` | External literature search, prior-art overlap, citations & novelty |
-| `02_structure_cohesion.md` | `/ms-structure` | Wave 2 (informed) | `STR-NN` | Macro-structure, narrative cohesion, section rubrics & moves |
-| `03_prune_cut.md` | `/ms-prune` | Wave 2 (informed) | `CUT-NN` | Length limits, general bloat, off-story/density/reserve/unreliable cuts & orphaned refs |
-| `04_analysis_audit.md` | `/ms-scrutinize` | Wave 1 (blind) | `SCR-NN` | Statistical/code scrutiny, falsification audit & verification experiments |
-| `05_analysis_expand.md` | `/ms-expand` | Wave 2 (informed) | `EXP-NN` | New strengthening analyses, baselines & validations |
-| `06_archive_rescue.md` | `/ms-rescue` | Wave 1 (blind) | `RES-NN` | Past-analysis & `SHELVED_RESULTS.md` archaeology / rescue |
-| `07_figure_studio.md` | `/ms-figures` | Wave 2 (informed) | `FIG-NN` | Text figure placeholders, existing-PNG visual critiques & on-demand render specs |
-| `08_consistency_audit.md` | `/ms-consistency` | Wave 1 (blind) | `CON-NN` | Cross-doc numbers, claims, citations, placeholders, caps & reporting checks |
-| `09_peer_review.md` | `/ms-peer-review` | Wave 1 (blind) | `REV-NN` | Simulated multi-referee + editor panel (or external rebuttal plan) |
-| `10_tool_audit.md` | `/ms-tool` | Wave 1 (blind) | `TOOL-NN` | Released computational tool bugs, packaging, reproducibility & manuscript alignment |
-| `11_open_review.md` | `/ms-open` | Wave 1 (blind) | `OPEN-NN` | Unconstrained first-principles senior-colleague review (0–7 big-picture leaps) |
-| `12_external_reviews.md` | `/ms-ingest` | Wave 1 (opt-in `--external`) | `EXT-NN` | External `.md` review intake, live grounding, cross-review dedup & causality routing |
+| `01_lit_novelty.md` | `/ms-novelty` | Evidence | `LIT-NN` | External literature search, prior-art overlap, citations & novelty |
+| `02_structure_cohesion.md` | `/ms-structure` | Design | `STR-NN` | Macro-structure, narrative cohesion, section rubrics & moves |
+| `03_prune_cut.md` | `/ms-prune` | Design | `CUT-NN` | All six placement directions, keep decisions, qualification protection, net space and dependency checks |
+| `04_analysis_audit.md` | `/ms-scrutinize` | Evidence | `SCR-NN` | Statistical/code scrutiny, falsification audit & verification experiments |
+| `05_analysis_expand.md` | `/ms-expand` | Design | `EXP-NN` | New strengthening analyses, baselines & validations |
+| `06_archive_rescue.md` | `/ms-rescue` | Evidence | `RES-NN` | Past-analysis & `SHELVED_RESULTS.md` archaeology / rescue |
+| `07_figure_studio.md` | `/ms-figures` | Design | `FIG-NN` | Text figure placeholders, existing-PNG visual critiques & on-demand render specs |
+| `08_consistency_audit.md` | `/ms-consistency` | Evidence | `CON-NN` | Cross-doc numbers, claims, citations, placeholders, caps & reporting checks |
+| `09_peer_review.md` | `/ms-peer-review` | Evidence | `REV-NN` | Simulated multi-referee + editor panel (or external rebuttal plan) |
+| `10_tool_audit.md` | `/ms-tool` | Evidence | `TOOL-NN` | Released computational tool bugs, packaging, reproducibility & manuscript alignment |
+| `11_open_review.md` | `/ms-open` | Evidence | `OPEN-NN` | Unconstrained first-principles senior-colleague review (0–7 big-picture leaps) |
+| `12_external_reviews.md` | `/ms-ingest` | External | `EXT-NN` | External `.md` review intake, live grounding, cross-review dedup & causality routing |
 
-**Two-Wave Execution (`/ms-studio` & `/ms-review`):** `/ms-studio` is the default single-command entry point running the **staged science-first loop** (`/ms-review --wave 1` → `/ms-synthesize --skip-polish` → `/ms-review --wave 2` → final `/ms-synthesize`, degrading to read-only `/ms-review` when `allow_manuscript_edits` is disabled or `--review-only` is passed); `/ms-review` stays strictly read-only, running Wave 1 blind in parallel then Wave 2 in parallel (or `--wave 1` / `--wave 2` separately). **Canonical Wave-2 Context Rule:** When run after Wave 1 (read-only or post-Wave-1 synthesis), Wave-2 skills read active Wave-1 reports in `<run_dir>`, any archived Wave-1 `IMPLEMENTATION_LOG.md` / `EXPERIMENT_LOG.md` under `<run_dir>/history/`, and root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` (to avoid re-proposing settled/deferred items), independently verify quotes/paths, and never treat unexecuted Wave-1 proposals as settled facts; every Wave-2 skill remains 100% standalone-safe without Wave 1.
+**Coordinated reviews.** [The eight-wave protocol](deep_review.md) governs every ms-studio and ms-review run. In older specialist rubrics, Wave 1 means independent evidence and Wave 2 means informed design. They are lens families. The numbered execution waves, scopes, dependency gates and real reviewer count come from the frozen review plan. The coordinator assigns the work and writes one report per selected lens. In this context the individual worker follows the scientific rubric and returns a receipt. The final wave supplies the mandatory fresh self-review. Do not spawn nested teams, write competing reports or accept a card without an independent check. Standalone specialists retain their own self-review requirements. The [placement protocol](placement.md) applies even under the word cap.
+
+**Records.** Keep worker responses, drafts, snapshots of decisions, verification, claim matrix and the placement ledger under `<run_dir>/deep/`, outside the top-level specialist inventory. Keep blind readers away from prior reviews. Informed reviewers can use the current independent evidence, prior IMPLEMENTATION_LOG.md and EXPERIMENT_LOG.md and root DEFERRED_BACKLOG.md. Confirm every claimed change at the primary source. The standard writer reads only final independently verified proposals. Keep the deep records after archiving canonical reports.
 
 Files written by `/ms-synthesize` (with `backups/` also written by `/ms-format` as `pre_format_*` and standalone `/ms-figures render` as `pre_render_*`):
 - `SYNTHESIS_PLAN.md` — Conflict Resolution Table + causality-ordered execution plan (presented at Gate 1).
@@ -177,6 +179,8 @@ Use `Extended Data Fig. N` or `Supplementary Fig. SN` in place of `Fig. N` when 
 ---
 
 ## 4. Curated Archive Format (`SHELVED_RESULTS.md`)
+
+[Placement and recovery](placement.md) covers transfers to and from either live tier. For new archival entries use `main_to_archive` or `supplement_to_archive` as Category with the original reason in Rationale. Keep earlier records intact. Append a restoration note with ID, source version, linked files, destination, verification and date when activating prior material.
 
 Substantive results cut during `/ms-synthesize` Stage 2 are archived verbatim in `<manuscript_dir>/SHELVED_RESULTS.md` (if a legacy `CUT_FINDINGS.md` already exists in the project, honor or migrate it rather than losing history). Delete pure prose filler (`GENERAL_BLOAT` with zero unique empirical findings) cleanly unless it holds reusable framing or citations worth shelving.
 

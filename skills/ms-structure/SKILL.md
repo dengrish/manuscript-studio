@@ -5,7 +5,7 @@ description: >-
   Markdown scientific manuscripts. Evaluates titles, headings, figure titles,
   Abstract, Introduction, Results, Discussion, figure legends, Methods, and
   Supplements against best-practice rubrics, recommending cross-section moves,
-  Main-to-Supplement relocations, or bold re-architectures. Writes
+  moves across Main, Supplement and Archive, or bold re-architectures. Writes
   02_structure_cohesion.md in the active run folder under manuscript_reports/
   after independent self-review. Never edits manuscript files.
 ---
@@ -26,6 +26,8 @@ Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2
 
 ## Procedure
 
+Apply [the placement protocol](../../shared/references/placement.md). Test the shortest defensible outline against a stronger alternative led by a result currently outside the main article. Compare evidentiary cost as well as length. In coordinated reviews, link transfers to ms-prune and avoid duplicate changes.
+
 ### Step 1 — Discover Bundle & Build Current Reverse Outline
 1. Locate `draft.md` (or `*.template.md`), `SUPPLEMENTARY*.md`, `REFERENCES*.md`, `COVER_LETTER.md` / `COVER_LETTER*.md` (if present), and any local `verify_*.py` (noting hard word/heading/legend caps). Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --agent "<antigravity|claude|codex>" --model "<active_model_id>" --label ms-structure` per `report_contract.md` §1) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
 2. **Optional Wave-1 Context (Standalone-Safe):** Per `report_contract.md` §1, read active Wave-1 reports in `<run_dir>/` (`01`, `04`, `06`, `08`–`12` including `12_external_reviews.md` when present—framing, narrowed claims, rescues, caps, critiques) plus latest `IMPLEMENTATION_LOG.md`, `EXPERIMENT_LOG.md`, and root `manuscript_reports/DEFERRED_BACKLOG.md` to build on settled outcomes; verify quotes directly and cite active Wave-1 IDs in `Depends On` / `Potential Conflicts`.
@@ -36,6 +38,9 @@ Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2
    - **5-Layer Spine Lock & 60-Second Skim Test (`section_guidelines.md` §0):** Verify that Title ↔ Abstract ↔ Intro closing paragraph ↔ Results headings + Figure titles ↔ Discussion opening foreground the exact same 2–3 headline findings in the same priority order, and that skimming only Title + Abstract + Results headings + Figure titles reconstructs the full story arc.
 
 ### Step 2 — Section-by-Section Presentation Audit
+
+**Maximize scientific understanding per unit of reader effort.** Follow [clarity.md](../../shared/references/clarity.md). Compare actual alternatives throughout the main article and supplement, including each Results subsection. Add context when it prevents a misreading. In a coordinated review return the assigned entries to the coordinator. In a standalone review include the comparisons in this report and have the independent verifier perform the same reader check before seeing your preferred wording.
+
 Evaluate every section explicitly against [section_guidelines.md](../../shared/references/section_guidelines.md) (§§0–10) and the active venue profile in [venue_guides.md](../../shared/references/venue_guides.md):
 1. **Title, Headings, Subheadings & Figure Titles (§1):** Are Results headings declarative claims that narrate the arc on their own? Are figure titles crisp, honest, and aligned to all panels? Do headings fit venue character limits?
 2. **Abstract / Summary Paragraph (§2):** Does it hit all 6/7 rhetorical moves (context -> gap -> main advance -> quantified findings -> grounded implication) within the word cap?
