@@ -1334,6 +1334,57 @@ _BOLD_NOTE_CAPTION_STRIP_RE = re.compile(
 )
 
 
+# High-specificity warnings supplement, and never replace, the independent claim audit.
+_VALUE = r"[+-]?(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?%?"
+_CONTEXT = re.compile(
+    rf"(?<![\w.])(?P<label>[\w.-]+)\s*(?P<op><=|>=|!=|[<>=]|"
+    rf"\b(?:got|scored|reached|achieved|received|yielded|won|had|was|were|is|of)\b)"
+    rf"\s*(?P<value>{_VALUE})(?!\w)", re.I)
+_ESTIMATE = re.compile(rf"\b(mean|median)\b([\w -]{{0,42}}?)\s*(?:[:=]\s*)?({_VALUE})(?!\w)", re.I)
+_UNIT = re.compile(rf"(?<![\w.])({_VALUE})\s*(mg|kg|g|µg|ng|s|ms|µs|h|ml|µl|mm|cm|km|nm)\b",re.I)
+
+
+def number_contexts(text):
+    """Key each cue by its invariant part. Compare across files so ordinary moves are free."""
+    out = collections.defaultdict(collections.Counter)
+    for line in scan_markdown(text)[0]:
+        if line.is_opaque or line.in_refs:
+            continue
+        s = line.clean_text.replace("−","-").replace("≤","<=").replace("≥",">=").replace("≠","!=")
+        if not re.search(r"\d",s):
+            continue
+        for match in _CONTEXT.finditer(s):
+            label, op, value = match.groups()
+            if op[0] in "<>=!":
+                out[("relation",label.casefold(),value)][op] += 1
+            if label.casefold() not in ("it","there","they","that","this","value","rate"):
+                out[("assignment",label.casefold())][value] += 1
+        for statistic, context, value in _ESTIMATE.findall(s):
+            out[("statistic",context.strip().casefold(),value)][statistic.lower()] += 1
+        for value, unit in _UNIT.findall(s):
+            out[("unit",value)][unit] += 1
+    return out
+
+
+def meaning_changes(before, after):
+    """Detect relation, statistic and unit changes or crossed assignments at conserved digits."""
+    left, right = number_contexts(before), number_contexts(after)
+    changes, swaps = [], {}
+    for key in sorted(left.keys() & right.keys()):
+        old, new = left[key]-right[key], right[key]-left[key]
+        if not old or not new:
+            continue
+        if key[0]=="assignment":
+            for a in old:
+                for b in new:
+                    if (b,a) in swaps and swaps[b,a]!=key[1]:
+                        changes.append(f"possible value swap for {swaps[b,a]} and {key[1]} ({a}, {b})")
+                    swaps[a,b] = key[1]
+        else:
+            changes.append(" ".join(key)+" changed from "+", ".join(sorted(old))+" to "+", ".join(sorted(new)))
+    return sorted(set(changes))
+
+
 def _extract_numeric_tokens(text: str, *, shelved_content_only: bool = False) -> collections.Counter[str]:
     scanned, _, _ = scan_markdown(text)
     _, ph_lines, legend_lines = extract_figure_placeholders(scanned, "")
@@ -2358,6 +2409,7 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
     shelved_after_tpl: collections.Counter[str] = collections.Counter()
     tracked_live_paths: set[Path] = set()
     extra_warnings: list[str] = []
+    before_prose, after_prose = [], []
     before_draft_bk: Path | None = None
     before_supp_bks: list[Path] = []
     before_refs_bk: Path | None = None
@@ -2448,6 +2500,8 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
             if before_draft_bk is None and bk_file is not None:
                 before_draft_bk = bk_file
 
+        before_prose.append(before_text)
+        after_prose.append(after_text)
         before_nums += _extract_numeric_tokens(before_text)
         after_nums += _extract_numeric_tokens(after_text)
         before_tpl += _extract_template_placeholders(before_text)
@@ -2563,6 +2617,10 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
         blockers.append(
             f"Strict zero-number-mutation violation: dropped={dict(unaccounted_drops)}, added={dict(added_in_after)}."
         )
+    semantic = meaning_changes("\n\n".join(before_prose), "\n\n".join(after_prose))
+    for warning in semantic:
+        destination = blockers if args.strict_no_numeric_change else preflight_res["HARD_INVARIANTS"]["warnings"]
+        destination.append("Check numeric meaning — "+warning+".")
     extra_blockers = blockers[preflight_blocker_count:]
 
     def _norm_blocker_sig(msg: str) -> str:
@@ -2622,6 +2680,7 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
             "added": dict(added_tpl),
         },
         "numeric_diff": {
+            "meaning_checks": semantic,
             "unaccounted_dropped_tokens": dict(unaccounted_drops),
             "vanished_dropped_tokens": dict(vanished_drops),
             "count_reduced_dropped_tokens": dict(count_reduced_drops),

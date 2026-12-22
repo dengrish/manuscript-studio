@@ -39,6 +39,21 @@ def refs(values, allowed, name, optional=False):
             and len(set(values)) == len(values), f"{name}: invalid or missing references.")
 
 
+def adverse_closure(rows, bad):
+    """Propagate loss of support through a frozen prerequisite graph."""
+    users = collections.defaultdict(set)
+    for cid, row in rows.items():
+        for dep in row.get("depends", []):
+            users[dep].add(cid)
+    blocked = set(bad)
+    stack = list(blocked)
+    while stack:
+        extra = users[stack.pop()] - blocked
+        blocked.update(extra)
+        stack.extend(extra)
+    return blocked
+
+
 def validate_claims(plan, matrix, received, cards, placements):
     """Separate assertions may share a paragraph. Every edit has a review basis."""
     require(isinstance(matrix, dict), "Expected a claim matrix.")
@@ -59,6 +74,17 @@ def validate_claims(plan, matrix, received, cards, placements):
         for card in row["cards"]:
             blocks[card].update(row["blocks"])
         linked.update(row["cards"])
+        if plan.get("schema",1) >= 7:
+            refs(row.get("depends"), rows.keys()-{cid}, cid+" prerequisites", optional=True)
+            require(row.get("use") in ("supported","withhold"), cid+": record eligibility for reuse.")
+            values = row.get("quantities")
+            require(isinstance(values,list), cid+": list consequential quantitative comparisons.")
+            for value in values:
+                fields(value, ("entity","comparator","endpoint","value","unit","denominator",
+                               "direction","source"), cid+" quantitative basis")
+    if plan.get("schema",1) >= 7:
+        require(not dependency_cycle({k:v["depends"] for k,v in rows.items()}),
+                "Cyclic scientific claim prerequisites.")
     require(set(editorial) == set(cards) - linked,
             "Map every draft card to claims or explain its editorial scope, exclusively.")
     for row in placements:
@@ -121,9 +147,10 @@ def balanced_checks(plan, cards, claims, readers, openings):
         assign("abstracts:challenge", 5, [abstract])
         assign("competition:challenge", 6, [competition])
     if plan["schema"] >= 6:
-        primary = assign("position", 8)
-        if len(ids)>1:
-            assign("position:challenge", 8, [primary])
+        from ms_position import comparison_keys
+        used = []
+        for key in comparison_keys(plan, len(ids)):
+            used.append(assign(key, 8, used))
     free = [tag for tag in ids if not work[tag]]
     for section in plan["sections"]:
         assign("clarity:" + section, 2, prefer=free)
@@ -159,6 +186,18 @@ def check(key, row):
                 f"{key}: name retained parts of at least two faithful candidates.")
     else:
         require(row["choice"] in row["faithful"], f"{key}: unsupported or misleading winner.")
+
+
+def propagate_claims(claims, decisions):
+    # A pass on an accurate diagnosis of an unsupported assertion is not positive support.
+    # Preserve the verified correction card. Only dependent assertions lose their clearance.
+    failed = {k for k in claims if any(decisions[v]["verdict"] != "pass"
+              for v in ("claim:"+k,"challenge:"+k) if v in decisions)}
+    retired = {k for k,row in claims.items() if row["use"]=="withhold"}
+    blocked = adverse_closure(claims, failed | retired)
+    for key in blocked - failed - retired:
+        missing = sorted(blocked.intersection(claims[key]["depends"]))
+        decisions["claim:"+key] = dict(verdict="hold", reason="Unsupported prerequisites "+", ".join(missing))
 
 
 def reconcile(claims, decisions, cards, dependency_pattern, ledger=()):
@@ -238,7 +277,25 @@ def editorial(data, cards, decisions, dependencies):
     return lines
 
 
-def render_claims(matrix, decisions, received):
+def claim_uses(matrix, pitches, candidates, presentation, ledger):
+    """Derive the cross-reference once from the same IDs and source blocks."""
+    uses = collections.defaultdict(list)
+    for name, group in (("thesis",pitches["finalists"]),("structure",candidates),
+                        ("abstract",{k:dict(claims=v) for k,v in presentation["abstract_claims"].items()}),
+                        ("figure",{"proposal":presentation["illustration"]})):
+        for label, item in group.items():
+            for cid in item["claims"]:
+                uses[cid].append(name+" "+label)
+    destinations = {block:r["to"] for r in ledger for block in r["ids"]}
+    for cid, row in matrix["claims"].items():
+        for dep in row["depends"]:
+            uses[dep].append("prerequisite of "+cid)
+        for tier in sorted({destinations[b] for b in row["blocks"]}):
+            uses[cid].append("placement "+tier)
+    return uses
+
+
+def render_claims(matrix, decisions, received, uses=None):
     lines = ["# Scientific claim checks", "",
              "A pass affirms the recorded assessment, which can include a correction or a null result.",
              "Consult the source and read the qualifications before acting.", ""]
@@ -246,6 +303,12 @@ def render_claims(matrix, decisions, received):
         lines += [safe(matrix["no_claims"]), ""]
     for cid, row in matrix["claims"].items():
         lines.extend([f"## {cid} · {row['risk']}", "", safe(row["statement"]), ""])
+        if uses is not None:
+            lines += ["**Trace** — "+", ".join(uses[cid]), ""]
+            lines += ["Use — "+row["use"]+" · Requires "+(", ".join(row["depends"]) or "no other claim"), ""]
+            for value in row["quantities"]:
+                lines += [" · ".join(f"{k} {safe(value[k])}" for k in (
+                    "entity","comparator","endpoint","value","unit","denominator","direction","source")), ""]
         for field in ("scope", "basis", "counterevidence", "disposition"):
             lines.extend([f"**{field.title()}** {safe(row[field])}", ""])
         lines += ["Blocks " + ", ".join(row["blocks"]) + " · Tasks " + ", ".join(

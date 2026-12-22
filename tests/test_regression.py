@@ -58,8 +58,14 @@ class Comparison(unittest.TestCase):
     def plan(self,*args):
         return self.call("regression-plan",*self.args,*args)
 
+    def key(self):
+        quote=self.main.read_text(encoding="utf-8").splitlines()[0]
+        write(self.root/f"key-{self.round}.json",
+              dict({k:"Revised "+k for k in (*deep.story.PARTS,*deep.advance.QUESTIONS)},quote=quote))
+
     def start(self):
         self.main.write_text(self.old+f"\nAdditional context, revision {self.round}.\n")
+        self.key()
         status=self.call("regression-open")
         self.folder=self.root/f"round-{self.round}"
         self.draft=rg.load(self.folder,"draft.json")
@@ -67,7 +73,25 @@ class Comparison(unittest.TestCase):
         self.assertNotIn('"current"',json.dumps(status["pending"]))
         return status
 
+    def fresh(self):
+        receipts = {}
+        for role in rg.FRESH:
+            row=dict(agent=f"new-{self.round}-{role}",gate=self.draft["gate"],exposure="blind",history="unseen")
+            if role in deep.advance.OPENINGS:
+                row["opening"]=dict(stage=role, complete=True, unclear=[],breakdown="No difficulty.",
+                    rendered=next(iter(self.draft["evidence"]["figure"]),None),
+                    answers={k:"My inference about "+k for k in deep.advance.OPENINGS[role]})
+            else:
+                row["readback"]=dict(account="Controls require a matched comparison.",breakdown="No gap.",
+                    parts={k:"The author's "+k for k in deep.story.PARTS},unclear=[],complete=True)
+                row["contribution"]=dict({k:"Recalled "+k for k in deep.advance.QUESTIONS},unclear=[],
+                    recall={k:"Matched control "+k for k in deep.advance.RECALL})
+            receipts[role]=row
+        return receipts
+
     def fill(self, bad=False, recuse=False):
+        if "components" in self.draft:
+            write(self.folder/"readers.json",self.fresh())
         for tag,task in self.draft["jobs"].items():
             pick=task["current"]
             row=dict(id=tag,agent="agent-"+tag,gate=self.draft["gate"],order=task["order"],
@@ -100,6 +124,20 @@ class Comparison(unittest.TestCase):
                   checks={k:dict(status="pass",evidence="Tested independently.") for k in rg.CHECKS},
                   axes={k:dict(outcome="better" if k=="story" else "same",reason="Verified both versions.")
                         for k in rg.AXES})
+        if "components" in self.draft:
+            data["checks"]["readability"]["hierarchy"]="The controls support the comparison."
+            data["assessments"]={}
+            data["counterparts"]="Confirmed headings and checked both versions for missing support."
+            for tag in data["fresh"]:
+                parts = ({"opening":deep.advance.OPENINGS[tag]} if tag in deep.advance.OPENINGS else
+                         {"comprehension":deep.story.TESTS,"advance":deep.advance.TESTS})
+                for prefix, names in parts.items():
+                    data["assessments"][prefix+":"+tag] = dict(verdict="pass",basis=self.main.read_text(encoding="utf-8").splitlines()[0],
+                        assessment={key:dict(reason="Explained the "+key,grade="clear") for key in names})
+            for field,items in (("retirements",self.locked["evidence"]["retired"]),
+                                ("withdrawals",self.locked["evidence"]["protected"])):
+                data[field]={k:dict(status="removed",approval="Author confirmed.",search="All mentions.",
+                                    reason="Obsolete claim retired.") for k in items}
         for i in self.locked["issues"]:
             earlier=not i.startswith(f"{self.round}:")
             data["resolutions"].append(dict(ids=[i],risk="editorial",
@@ -322,11 +360,12 @@ class Comparison(unittest.TestCase):
     def test_only_figure_change_and_explicit_editorial_tradeoff(self):
         self.plan()
         self.fig.write_bytes(b"revised")
+        self.key()
         self.call("regression-open")
         self.folder=self.root/"round-0"
         self.draft=rg.load(self.folder,"draft.json")
         self.lock(True)
-        self.assertEqual(self.locked["fresh_required"],[])
+        self.assertEqual(self.locked["fresh_required"],list(rg.FRESH))
         data=self.decide()
         for row in data["resolutions"]:
             row.update(status="tradeoff")
@@ -353,7 +392,7 @@ class Comparison(unittest.TestCase):
         self.start()
         self.lock()
         data=self.decide()
-        data.update(choice="tie",fresh={})
+        data.update(choice="tie")
         data["checks"]["readability"].update(status="hold",evidence="No independent retest.")
         write(self.decision,data)
         result=self.call("regression-finish")
@@ -387,6 +426,7 @@ class Comparison(unittest.TestCase):
         self.assertFalse(rg.verify_archive(self.run_dir,"reviewed"))
         future.write_text("## Added\n\nA complete analysis.")
         self.call("archive-round","--label","reviewed","--json",fail=True)
+        self.key()
         self.call("regression-open")
         self.folder=self.root/"round-0"
         self.draft=rg.load(self.folder,"draft.json")

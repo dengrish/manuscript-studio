@@ -7,6 +7,34 @@ from ms_clarity import relevant
 from ms_core import load_snapshot_manifest, read_text_utf8, scan_markdown, sha256_file
 
 
+def check_anchors(row):
+    claim, caveat = row.get("claim_anchor"), row.get("qualifier")
+    require(text(claim) and text(caveat) and len(claim.split())>=2 and len(caveat.split())>=2
+            and claim not in caveat and caveat not in claim,
+            "Specify separate main claim and qualifier quotes for protected evidence.")
+
+
+def visible_paragraphs(main):
+    lines = scan_markdown(main)[0]
+    active = {l.lineno for l in relevant(lines) if not l.is_opaque}
+    visible = "\n".join(l.clean_text if l.lineno in active else "" for l in lines)
+    return [" ".join(p.split()) for p in re.split(r"\n\s*\n", visible)]
+
+
+def protection_status(rows, main):
+    """Check all kept and moved findings, including unapproved or declined transfers."""
+    paragraphs = visible_paragraphs(main)
+    missing = {}
+    for row in rows:
+        if row["protected"]:
+            check_anchors(row)
+            claim, caveat = (" ".join(row[k].split()) for k in ("claim_anchor","qualifier"))
+            hits = [p for p in paragraphs if claim in p]
+            if not hits or not all(caveat in p for p in hits):
+                missing[row["ids"][0]] = "unqualified" if hits else "absent"
+    return missing
+
+
 def destination(plan, row):
     files = {f["id"]:Path(f["path"]) for f in plan["sources"] if f["role"] == row["to"]}
     if not files and row["to"] in ("archive","supplement"):
@@ -16,7 +44,9 @@ def destination(plan, row):
             f"{row['card']}: freeze the destination file ID.")
     if row["to"] != "archive":
         require(text(row.get("heading")), "Specify the destination heading or @opening.")
-    if row["protected"]:
+    if row["protected"] and plan.get("schema",1)>=7:
+        check_anchors(row)
+    elif row["protected"]:
         claim = row.get("claim_anchor")
         require(text(claim) and len(claim.split()) >= 2 and len(row["qualifier"].split()) >= 2
                 and claim not in row["qualifier"], "Specify separate claim and qualifier quotes.")

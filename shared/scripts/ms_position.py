@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from ms_adjudication import exact, fields, refs, require, safe, text
+from ms_adjudication import adverse_closure, exact, fields, refs, require, safe, text
 
 LENSES = ("radical", "incumbent", "hidden", "principle", "application", "contrarian")
 BRIEF = ("thesis", "title", "abstract", "prior", "novelty", "introduction", "conclusion",
@@ -10,7 +10,26 @@ BRIEF = ("thesis", "title", "abstract", "prior", "novelty", "introduction", "con
 CRITERIA = ("strength", "originality", "impact", "coherence", "accessibility", "utility",
             "memorability", "vulnerability")
 ADVICE = ("reason", "gains", "sacrifices", "requires", "dissent", "rebuild", "reconsider")
-CHECKS = ("position", "position:challenge")
+CHECKS = ("position", "position:challenge", "position:impact", "position:reader",
+          "position:utility", "position:referee")
+PERSPECTIVES = dict(zip(CHECKS, ("scientific validity", "novelty", "significance",
+                                 "accessibility", "practical utility", "sceptical peer review")))
+
+
+def comparison_keys(plan, size):
+    n = plan.get("workers", 0)
+    target = 2 if plan["schema"]<7 or n<80 else 4 if n<180 else 6
+    return CHECKS[:min(target, size)]
+
+
+def rotated(keys, index):
+    """The host randomises the first order once. Counterbalance within each pair."""
+    if not keys:
+        return []
+    offset = (index//2) % len(keys)
+    order = keys[offset:] + keys[:offset]
+    return order[::-1] if index%2 else order
+
 
 
 def assign(jobs):
@@ -51,12 +70,22 @@ def briefs(finalists, claims):
         require(len(versions)==len(finalists) and "" not in versions, f"Develop distinct {key} alternatives.")
 
 
-def validate(package, claims):
+def validate(package, claims, schema=6):
     screen, finalists = package.get("screen"), package.get("finalists")
     exact(screen, LENSES, "Screen every scientific direction")
     briefs(finalists, claims)
     for name, item in screen.items():
         fields(item, ("reason",), name)
+        if schema>=7:
+            refs(item.get("claims"), claims, name+" screening basis", optional=not claims)
+            if name in finalists:
+                require(all(claims[k]["use"]=="supported" for k in finalists[name]["claims"]),
+                        name+": withheld claims cannot support a scientific thesis.")
+                require(set(finalists[name]["claims"]) <= set(item["claims"]),
+                        name+": return new evidence to the screen before promotion.")
+            require(type(item.get("close_call")) is bool, "Flag difficult screening decisions.")
+            if item["close_call"]:
+                fields(item, ("countercase",), name+" close call")
         state = item.get("status")
         require(state in ("finalist", "reject", "hold", "merge") and
                 (state=="finalist") == (name in finalists), f"{name}: explain inclusion or exclusion.")
@@ -64,7 +93,7 @@ def validate(package, claims):
             require(item.get("into") in finalists, f"{name}: name the surviving thesis.")
 
 
-def check_comparisons(finalists, checks):
+def check_comparisons(finalists, checks, panel=False):
     """Order and comparative merits precede unmasking. Scientific objections veto eligibility."""
     permitted = set(finalists)
     orders = []
@@ -72,6 +101,7 @@ def check_comparisons(finalists, checks):
         fields(row, ("reason",), "Thesis comparison")
         if row.get("verdict") in ("hold", "drop"):
             permitted.clear()
+            orders.append(None)
             continue
         require(row.get("verdict")=="pass" and row.get("blind") is True,
                 "Record a neutral reading or hold the comparison.")
@@ -90,13 +120,19 @@ def check_comparisons(finalists, checks):
         pick = row.get("choice")
         require(pick=="hold" or (pick in ratings and ratings[pick]["supported"]),
                 "Choose a supported thesis or hold.")
-    if len(finalists)>1 and len(orders)>1:
-        require(orders[0]==orders[1][::-1], "Reverse the order for the independent thesis challenge.")
+    if len(finalists)>1 and len(orders)>1 and all(orders):
+        for i, order in enumerate(orders[1:], 1):
+            require(order==rotated(orders[0],i), "Reverse the order in each pair and rotate across pairs.")
+    if panel:
+        for key,row in zip(CHECKS,checks):
+            if row["verdict"]=="pass":
+                fields(row, ("focus",), key+" review of "+PERSPECTIVES[key])
     return sorted(permitted) if orders else []
 
 
-def eligible(package, decisions):
-    available = check_comparisons(package["finalists"], [decisions[t] for t in CHECKS if t in decisions])
+def eligible(package, decisions, schema=6):
+    available = check_comparisons(package["finalists"], [decisions[t] for t in CHECKS if t in decisions],
+                                  panel=schema>=7)
     return [k for k in available if all(
         decisions["claim:"+cid]["verdict"]=="pass" and
         decisions.get("challenge:"+cid, {"verdict":"pass"})["verdict"]=="pass"
@@ -106,6 +142,29 @@ def eligible(package, decisions):
 def advise(data, permitted):
     fields(data, ADVICE, "Strategic decision")
     require(data.get("choice") in ["hold", *permitted], "Recommend an independently supported thesis or hold.")
+
+
+def decision_brief(strategy, package, permitted, priorities, outcome, decisions):
+    """Reuse the reviewed decisions and ranked cards without starting a second report."""
+    fields(strategy, ("test","risk","rival_reason"), "Author decision brief")
+    pick, rival = strategy["choice"], strategy.get("rival")
+    options = set(package["finalists"]) - {pick}
+    require((rival in options) if options else rival=="none", "Identify the strongest alternative or none.")
+    def thesis(key):
+        if key not in package["finalists"]:
+            return "Withhold the decision" if key=="hold" else "None"
+        label = " (withheld)" if key not in permitted else ""
+        return safe(package["finalists"][key]["thesis"]) + label
+    pending = sum(row["verdict"]=="hold" for row in decisions.values())
+    return ["## Author decision brief", "",
+            "**Recommended paper** — "+thesis(pick)+". "+safe(strategy["reason"]), "",
+            "**Closest alternative** — "+thesis(rival)+". "+safe(strategy["rival_reason"]), "",
+            *priorities,
+            "**Decisive test** — "+safe(strategy["test"]), "",
+            "**Open risk** — "+safe(strategy["risk"])+
+            f" · {pending} held checks · comprehension {outcome['verdict']}.", "",
+            "[Scientific alternatives](POSITIONING.md) · [Evidence](claims.md) · "
+            "[Placement](PLACEMENT.md) · [Reader tests](COMPREHENSION.md)", ""]
 
 
 def render(package, advice, decisions, receipts, permitted):
@@ -134,6 +193,8 @@ def render(package, advice, decisions, receipts, permitted):
                           " — "+safe(idea["distinction"])+" Test — "+safe(idea["challenge"])+
                           " Evidence — "+", ".join(idea["blocks"])+". "+safe(idea["reason"])]
         lines.append("")
+        if item.get("close_call"):
+            lines += ["Counterargument — "+safe(item["countercase"]), ""]
         if lens in pitches:
             row = pitches[lens]
             lines += [("Eligible" if lens in permitted else "**Withheld**")+" · "+", ".join(row["claims"]), ""]
@@ -142,6 +203,8 @@ def render(package, advice, decisions, receipts, permitted):
     for n, reading in enumerate(judges,1):
         lines += [f"## Independent comparison {n}", "", reading["verdict"]+" — "+safe(reading["reason"]), ""]
         if reading["verdict"]=="pass":
+            if reading.get("focus"):
+                lines += [PERSPECTIVES[CHECKS[n-1]].capitalize()+" — "+safe(reading["focus"]), ""]
             lines += ["Preference — "+reading["choice"]+". "+safe(reading["screen"])+" "+safe(reading["bias"]), ""]
             for k in reading["order"]:
                 rating = reading["ratings"][k]
@@ -178,12 +241,14 @@ def reconsider(base, markers, record, excluded):
     impact = record.get("results")
     exact(impact, markers, "Assess every logged outcome")
     material, auditors = set(), set()
+    graph = base.get("graph")
+    invalid = set()
     for tag, outcome in markers.items():
         row = impact[tag]
         fields(row, ("reason","audit"), tag)
         require(row.get("outcome")==outcome and row.get("effect") in
                 ("unchanged","strengthens","weakens","changes"), f"{tag}: assess the logged outcome.")
-        require(tag not in base["claims"], "Experiment IDs must differ from review claim IDs.")
+        require(tag not in base["claims"] and tag not in (graph or {}), "Experiment IDs must differ from review claim IDs.")
         if tag not in base["experiments"]:
             fields(row, ("permission",), "Additional result "+tag)
         require(type(row.get("central")) is bool and type(row.get("verified")) is bool,
@@ -195,6 +260,30 @@ def reconsider(base, markers, record, excluded):
             auditors.add(name)
         if outcome=="NOT_RUN":
             require(not row["verified"] and row["effect"]=="unchanged", "Unrun tests cannot supply evidence.")
+        if graph is not None:
+            links = row.get("links")
+            require(isinstance(links,dict) and links.keys()<=graph.keys(),
+                    tag+": map the outcome to known claims.")
+            planned = set(base.get("targets",{}).get(tag,()))
+            require(planned<=links.keys(),tag+": do not omit a predeclared claim.")
+            require(all(v in ("confirms","narrows","contradicts","supersedes","unresolved")
+                        for v in links.values()), tag+": classify each link.")
+            if not links:
+                fields(row, ("independent",), tag+" no affected claim")
+            adverse = {k for k,v in links.items() if v!="confirms"}
+            if "confirms" in links.values():
+                require(row["verified"] and outcome not in ("FALSIFIED","NOT_RUN"),
+                        tag+": unsupported confirmation.")
+            if outcome in ("FALSIFIED","PARTIAL_OR_NARROWED") or row["effect"]=="weakens":
+                require((adverse or not links) and planned<=adverse, tag+": identify the affected claims.")
+            if row["central"] and graph and (outcome=="NULL" or not row["verified"]):
+                require((adverse or not links) and planned<=adverse,
+                        tag+": a central null or missing check requires reassessment.")
+            if adverse:
+                material.add(tag)
+                invalid.update(adverse)
+            if row["verified"]:
+                fields(row, ("finding",), tag+" state exactly what the outcome supports")
         if (row["effect"]!="unchanged" or outcome in ("PARTIAL_OR_NARROWED","FALSIFIED","UNEXPECTED")
                 or (row["central"] and (outcome=="NULL" or not row["verified"]))):
             material.add(tag)
@@ -204,7 +293,13 @@ def reconsider(base, markers, record, excluded):
     fields(record, ("change","approval","implementation"), "Reopen scientific positioning at Gate 2")
     options = record["finalists"]
     supported = {k for k,r in impact.items() if r["verified"]}
-    briefs(options, supported | set(base["claims"]))
+    retired = adverse_closure(graph or {},invalid)
+    briefs(options, supported | (set(base["claims"])-retired))
+    if graph is not None:
+        for name, option in options.items():
+            bindings = option.get("support")
+            exact(bindings, option["claims"], name+" evidence mapping")
+            fields(bindings, option["claims"], name+" state the supported proposition for each source")
     require(options and ("incumbent" in options or text(record.get("withdrawal"))),
             "Compare with the approved thesis or explain why it must be withdrawn.")
     require(len(options)>1 or text(record.get("no_rival")),
@@ -227,4 +322,7 @@ def reconsider(base, markers, record, excluded):
     advise(advice,available)
     require(record.get("selected") in available and record.get("authority")=="author",
             "Obtain explicit author approval for a supported Gate 2 direction or stop before editing.")
-    return dict(choice=record["selected"], reviewers=sorted(auditors)+agents, material=sorted(material))
+    result = dict(choice=record["selected"], reviewers=sorted(auditors)+agents, material=sorted(material))
+    if graph is not None:
+        result["retired"] = sorted(retired)
+    return result

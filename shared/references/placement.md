@@ -34,6 +34,8 @@ Give a fresh reviewer both versions and the evidence, withholding the proposing 
 
 Mark `protected` for direct contradictions, failed replications, negative controls, exclusions or material subgroup failures that affect a retained claim. They cannot be relegated to the archive. Keep the consequence with the headline. If the claim itself is withdrawn, review the entire linked unit again, documenting the withdrawal and preserving its evidence. An archived contradiction affecting a retained conclusion requires reconciliation before sign-off. An unavailable or stale analysis cannot be promoted. A discovery that needs a fresh test is a proposed experiment. Never promote it on narrative appeal alone.
 
+For schema 7 every protected finding needs a distinct multiword `claim_anchor` and `qualifier`, including evidence staying in the main text or supplement. Propose exact wording even when the current paper needs a correction. Identify the source blocks and their claims in the register. After editing, check every visible occurrence of the reviewed claim in the article. Its qualification must appear in the same paragraph. An absent anchor needs an independently audited withdrawal or a hold. Follow the [regression protocol](regression.md) for missing anchors. Rejected, deferred and disputed moves still require protection. Rewording cannot evade this check. Review the intended meaning and trace paraphrases throughout the paper.
+
 Record the best placement first. Then compare earlier rationales under the [history policy](specialists.md). Respect binding author instructions and highlight any scientific consequence. An earlier assessment has no special weight. Pure filler with no substantive content may receive a GENERAL_BLOAT card. Deleting a measurement, caveat, control, proof step or reusable citation as filler is prohibited.
 
 ## Review ledger
@@ -79,7 +81,7 @@ Update all anchored displays, labels, supporting methods, source data, shared re
 
 ~~~json
 {
-  "CUT-01":{"state":"applied","reason":"Approved with a narrower conclusion.","source_action":"summarized","summary":"The correction worked in the prespecified subgroup. The overall comparison was inconclusive.","anchors":["The sensitivity analysis gave an estimated difference of 0.037."],"qualifier":"The overall comparison was inconclusive."},
+  "CUT-01":{"state":"applied","reason":"Approved with a narrower conclusion.","meaning":"Table S2 confirms the subgroup estimate at the original endpoint.","source_action":"summarized","summary":"The correction worked in the prespecified subgroup. The overall comparison was inconclusive.","anchors":["The sensitivity analysis gave an estimated difference of 0.037."],"qualifier":"The overall comparison was inconclusive."},
   "CUT-02":{"state":"deferred","reason":"Current cohort definition has changed."},
   "CUT-03":{"state":"rejected","reason":"The author retained the full derivation."}
 }
@@ -87,4 +89,4 @@ Update all anchored displays, labels, supporting methods, source data, shared re
 
 After the edit, run `python3 "<plugin_dir>/shared/scripts/report_tools.py" review-receipts --reports-dir "<run_dir>" --before "<backup_dir>" --receipts "<run_dir>/deep/receipts.json"`. The snapshot must cover affected paths, including planned new files. The helper verifies original hashes, checks removal of original blocks and requires a newly present full line in the approved live destination section. Give exact `anchors`, including this line. Mark `source_action` as `removed` or `summarized` with a new `summary` quote where material remains. For archive recoveries use `restored` and append the restoration record at source. An unchanged destination that already covers a finding is a reason to decline a proposed transfer. Never add filler to make a receipt pass.
 
-For protected moves repeat the reviewed `qualifier` in the receipt. The diff auditor independently checks the changed passages, the meaning of the qualification, partial removals, cross-references, provenance and numerical fidelity. A text match cannot establish scientific equivalence. Recheck after corrections.
+For every applied move include `meaning` tracing the comparison, endpoint, units, denominator and direction against the original evidence. For protected moves repeat the reviewed `qualifier` in the receipt. The diff auditor independently checks the changed passages, the meaning of the qualification, partial removals, cross-references, provenance and numerical fidelity. A text match cannot establish scientific equivalence. Recheck after corrections.

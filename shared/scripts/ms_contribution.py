@@ -144,7 +144,7 @@ def validate_reader(job, response, key):
         fields(row, ("breakdown",), tag + " opening")
         require(row.get("stage") == stage and type(row.get("complete")) is bool,
                 f"{tag}: record the assigned opening and completion.")
-        require(not row["complete"] or available(key, stage), f"{tag}: opening material unavailable.")
+        require(key is None or not row["complete"] or available(key, stage), f"{tag}: opening material unavailable.")
         require(response["exposure"] in ("blind", "compromised"), f"{tag}: declare early exposure.")
         exact(row.get("answers"), OPENINGS[stage], tag)
         fields(row["answers"], OPENINGS[stage], tag)
@@ -171,6 +171,10 @@ def originals(key):
 def validate_proposals(data, claims, key, schema=4):
     exact(data.get("abstracts"), VERSIONS, "three complete abstracts")
     fields(data, ("budget",), "venue and abstract budget")
+    if schema>=7:
+        exact(data.get("abstract_claims"), VERSIONS, "Map each abstract to the claim register")
+        for version in VERSIONS:
+            refs(data["abstract_claims"][version], claims, version+" abstract claims", optional=not claims)
     seen = set()
     for name in (*originals(key), *VERSIONS):
         body = key["abstract"]["text"] if name == "original" else data["abstracts"][name]

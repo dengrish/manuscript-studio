@@ -81,13 +81,14 @@ For new runs preserve [rival scientific hypotheses](positioning.md) through Wave
 
 ## Wave 7 alternatives
 
-Use the hierarchy to guide [placement](placement.md), [competing arguments](adjudication.md) and `presentation.json`. Give three genuinely different, complete, venue-appropriate abstracts using the same evidence. Lead with the intellectual contribution, the strongest discovery, or the practical problem and solution. The frozen original competes too. Check length and mandatory structure under the actual venue rules. Never fill a numerical quota. Show the most informative example and the limitation that changes its interpretation.
+Use the hierarchy to guide [placement](placement.md), [competing arguments](adjudication.md) and `presentation.json`. In schema 7 map each version to its source claims under `abstract_claims`. Give three genuinely different, complete, venue-appropriate abstracts using the same evidence. Lead with the intellectual contribution, the strongest discovery, or the practical problem and solution. The frozen original competes too. Check length and mandatory structure under the actual venue rules. Never fill a numerical quota. Show the most informative example and the limitation that changes its interpretation.
 
 Consider an intuitive worked example against the existing figure, another data panel or prose alone. Specify what varies and stays fixed, verify the logic and arithmetic, label constructed examples, and explain what they cannot establish. For a method, prioritise a mechanism the reader can follow before technical notation. Recommend `keep`, `add`, `replace` or `omit` with reasons. A paper without figures can add or omit. Reference valid Wave 7 claim IDs, allowing an empty list only for a documented no-claims case. This is a design exercise. Rendering and edits require separate authority.
 
 ~~~json
 {
   "budget":"Illustrative 60-word cap. All three are within it.",
+  "abstract_claims":{"contribution":["C1"],"discovery":["C1"],"problem":["C1"]},
   "abstracts":{
     "contribution":"We compare fault tests by pairing readings on each machine and distinguishing fault types. The faster test missed intermittent failures. Its negative result therefore cannot exclude these faults in the tested machines.",
     "discovery":"Intermittent faults escaped a faster test. Comparing both tests on the same machines by fault type revealed the exception. A short test alone cannot rule out these failures.",

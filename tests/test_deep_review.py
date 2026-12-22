@@ -25,13 +25,13 @@ import ms_position as pos
 
 def position_package():
     return dict(screen={k:dict(status="finalist" if k in ("incumbent","hidden") else "reject",
-                               reason="Compared the measured effects.") for k in pos.LENSES},
+                               reason="Compared the measured effects.",claims=["C1"],close_call=False) for k in pos.LENSES},
                 finalists={k:dict({a:"Fixture "+k+" "+a for a in pos.BRIEF},claims=["C1"])
                            for k in ("incumbent","hidden")})
 
 
 def compare_position(keys,reverse=False):
-    return dict(blind=True,order=list(keys)[::-1 if reverse else 1],
+    return dict(blind=True,focus="Checked the assigned scientific concern.",order=list(keys)[::-1 if reverse else 1],
                 screen="Checked all exclusions.",bias="Reversed labels and tested false novelty.",
                 ratings={name:dict({k:"Evidence for "+k for k in pos.CRITERIA},
                                   readback="Recalled "+name,supported=True) for name in keys},
@@ -39,7 +39,9 @@ def compare_position(keys,reverse=False):
 
 
 def strategy(choice="incumbent"):
-    return dict({k:"Fixture "+k for k in pos.ADVICE},choice=choice)
+    return dict({k:"Fixture "+k for k in pos.ADVICE},choice=choice,
+                rival="hidden" if choice=="incumbent" else "incumbent",rival_reason="Different scope.",
+                test="Re-examine the denominator.",risk="Limited external coverage.")
 
 
 def save(path, data):
@@ -103,7 +105,7 @@ class Workflow(unittest.TestCase):
     def presentation(self):
         save(self.d/"presentation.json",dict(
             abstracts={k:"A complete alternative based on "+k for k in advance.VERSIONS},
-            budget="Test venue has no cap.", illustration=dict(
+            abstract_claims={k:["C1"] for k in advance.VERSIONS},budget="Test venue has no cap.", illustration=dict(
                 {k:"Verified "+k for k in advance.ILLUSTRATION},decision="replace",claims=["C1"])))
 
     def plan(self,n=12,*extras):
@@ -174,7 +176,8 @@ class Workflow(unittest.TestCase):
                     receipt["checks"][target].update(source="Fixture rows", test="Recount", result="Agrees")
                 if target in pos.CHECKS:
                     pitch=review.read(self.d/"theses.json")
-                    check.update(compare_position(pitch["finalists"],target.endswith(":challenge")))
+                    check.update(compare_position(pitch["finalists"]))
+                    check["order"]=pos.rotated(list(pitch["finalists"]),pos.CHECKS.index(target))
                 if target.startswith("competition"):
                     receipt["checks"][target].update(
                         readbacks={k:"Read "+k for k in audit.CANDIDATES},
@@ -262,6 +265,7 @@ class Workflow(unittest.TestCase):
             return
         claims = {"C"+str(i):dict(statement=r["claim"], scope="Observed", basis="Counted",
                   counterevidence="Missing cases", disposition="Bounded", blocks=r["ids"],
+                  depends=[],use="supported",quantities=[],
                   risk="headline" if i == 1 else "standard", tasks=["W3-0001"],
                   cards=[r["card"]] if "card" in r else []) for i,r in enumerate(self.rows,1)}
         save(self.d/"claims.json",dict(claims=claims))
@@ -573,7 +577,7 @@ class Workflow(unittest.TestCase):
 
     def test_mandatory_whole_paper_before_dispatch(self):
         plan = self.plan(100, "--preset", "writing")
-        self.assertEqual(self.p["schema"], 6)
+        self.assertEqual(self.p["schema"], 7)
         self.assertEqual(plan["whole_readers"], ["W1-0001","W1-0002","W1-0003"])
         path = self.d/"story.json"
         key = review.read(path)
@@ -1034,7 +1038,7 @@ class Workflow(unittest.TestCase):
             if src=="archive":
                 lines["archive"].append(f"Restored [{card}] to {dst} after checking the data.")
             lines[dst].append(phrase)
-            output[card]=dict(state="applied",reason="Approved",anchors=[phrase],
+            output[card]=dict(state="applied",reason="Approved",anchors=[phrase],meaning="Counts agree by source and destination.",
                               source_action="restored" if src=="archive" else "removed")
         output["CUT-01"]["qualifier"]="The effect was uncertain."
         lines["main"].append("The estimate increased. "+output["CUT-01"]["qualifier"])

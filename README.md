@@ -6,9 +6,13 @@
 
 **Modular scientific manuscript review, analysis, and synthesis plugin for Markdown manuscripts — compatible with Google Antigravity, Claude Code, and OpenAI Codex.**
 
-## Manuscript Studio 0.20.0
+## Manuscript Studio 0.21.0
 
 `/ms-studio` and `/ms-review` use the same deep review. Choose the **number of distinct review workers**. If you omit it, Studio asks before dispatching anyone. Independent adjudicators count toward that total. The host manages actual agents. The coordinator and any later writing or release work are accounted for separately. A run can be read-only or proceed to a gated revision.
+
+Start with the author decision brief in `deep/SUMMARY.md`. It names the proposed paper, strongest rival, up to five verified changes, decisive test and unresolved risks. The same [claim register](shared/references/adjudication.md) supports competing theses, sections, abstracts, placements and the final audit. A refuted premise also retires the conclusions that depend on it.
+
+In 0.21, a 200-worker review reserves six independent scientific comparisons within the original budget. For approved revisions, match passages by evidence and purpose across moves and splits, check the meaning of reported values, and lock fresh reader accounts before grading. Worsened comprehension or unsupported conclusions prevent comparative sign-off.
 
 - **Are we writing the right paper?** Every review includes a [scientific repositioning challenge](shared/references/positioning.md). Six directions compete, including a reconstruction from the evidence alone where possible. Develop the credible alternatives into full scientific briefs and compare them blind. `deep/POSITIONING.md` gives the author a recommendation, alternatives, costs and objections. Material experimental findings reopen the choice before writing. A pivot requires explicit approval.
 - **Did the actual revision improve the paper?** Every changed synthesis draft gets a [comparative regression review](shared/references/regression.md). Independent readers compare both versions under neutral labels, look for lost strengths and check the whole paper and its sections. An independent auditor resolves objections across twelve dimensions. Up to two targeted repair cycles preserve scientific corrections. If improvement remains unclear, Studio withholds sign-off. Review-only runs stay unchanged.
@@ -77,9 +81,9 @@ For synthesis, agree the comparison panel separately before editing. The example
 
 ## Shared Deterministic CLI (`shared/scripts/report_tools.py`)
 
-Pure Python 3.9+ stdlib (`report_tools.py` over `ms_review.py`, `ms_regression.py`, `ms_position.py`, `ms_core.py`, `ms_reports.py`, `ms_manuscript.py`, `ms_renumber.py`):
+Pure Python 3.9+ stdlib (`report_tools.py` over `ms_review.py`, `ms_regression.py`, `ms_revision.py`, `ms_position.py`, `ms_core.py`, `ms_reports.py`, `ms_manuscript.py`, `ms_renumber.py`):
 - `position-check` checks the [authorised direction against new results](shared/references/positioning.md) before prose edits. The host supplies readers and scientific assessments.
-- `regression-plan`, `regression-open`, `regression-status`, `regression-lock`, `regression-finish` and `regression-check` manage the [post-synthesis comparison](shared/references/regression.md) and its release checks.
+- `regression-plan`, `regression-map`, `regression-open`, `regression-status`, `regression-lock`, `regression-finish` and `regression-check` manage the [post-synthesis comparison](shared/references/regression.md) and its release checks.
 - `review-plan`, `review-status`, `review-advance`, `review-finish` and `review-receipts` manage the frozen plan, wave gates, sign-off and transfer checks. See [the workflow](shared/references/deep_review.md).
 - `init-run --reports-root <dir> [--agent <name>] [--model <id>] [--label <tag>]` — Creates a timestamped, agent/model-labeled `<run_dir>`, writes `run_meta.json`, and prints frontmatter provenance lines.
 - `hash [--external] <files...>` — Emits YAML `manuscript_files`/`manuscript_sha256` (or `external_sources`/`external_sha256` for `/ms-ingest`) frontmatter blocks.

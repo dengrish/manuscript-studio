@@ -13,7 +13,11 @@ Write `claims.json`. Give each substantive assertion an ID and tie it to the fro
       "statement":"The observed rate was 9 of 20.",
       "blocks":["F1.3-3"], "tasks":["W3-0001"], "cards":["CON-01"],
       "scope":"Twenty eligible records. Two outcomes missing.",
-      "risk":"headline",
+      "risk":"headline", "depends":[], "use":"supported",
+      "quantities":[{"entity":"Full cohort","comparator":"No comparison",
+        "endpoint":"Positive observations","value":"9 of 20","unit":"records",
+        "denominator":"20 eligible records including two missing",
+        "direction":"Count only","source":"F2 rows 2–21"}],
       "basis":"Recount of F2 rows 2–21, nine positive. No independent replication.",
       "counterevidence":"The rate among measured records uses 18 as denominator.",
       "disposition":"Qualify the denominator and report missingness."
@@ -22,6 +26,10 @@ Write `claims.json`. Give each substantive assertion an ID and tie it to the fro
   "editorial":{"STR-01":"Navigation wording only. No scientific inference changes."}
 }
 ~~~
+
+Use this **single scientific record** in every subsequent exercise. In schema 7, `depends` lists direct claim prerequisites, never citation links or circular references. `use` is `supported` only for a proposition that can be asserted as worded. Choose `withhold` for unresolved assertions and retain corrections separately. An accurate diagnosis of a defect may pass review while the assertion remains unusable. Held premises also withhold dependent claims and edits.
+
+List every consequential comparison under `quantities`, using `[]` when none applies. Include the group, comparator, endpoint, exact value, unit, denominator, direction and reproducible source. Explain genuine inapplicability. Split compound assertions. Never infer scientific conservation from identical digits. Challenge omissions in the overall register check, including evidence in displays. Cite the same IDs from the thesis screen, briefs, four structures, abstracts and illustration. Use the same source blocks and cards for placement, including keeps. A change to a premise requires following every downstream use through the final release check.
 
 - Risk is `headline`, `theorem`, `consequential` (including disputed issues capable of changing the conclusion) or `standard`. Use valid source blocks and sealed task IDs. A claim may have an empty `cards` list. Every draft card must be linked to relevant claims or justified as purely editorial. Map scientific transfers to claims in the source blocks. A document with no scientific assertions needs an empty claims object and a written `no_claims` explanation.
 - In Wave 8, `claims` audits completeness, risk classifications and omissions including editorial exceptions. Hold that target for a material coverage failure. Each `claim:C1` and, for elevated risks when another reader is available, `challenge:C1` needs a separate primary-source check. The challenge should try to break the conclusion through a different argument or calculation. Supply `verdict`, `reason`, `source`, `test` and `result`. A pass endorses the recorded assessment, which may be a correction or a limitation. An unresolved assertion cannot support a promotion. Use hold when verification is unavailable. A held or dropped claim check withholds related changes and dependent edits even when their cards pass. Review the `withhold` list from `review-status` and dependent cards before publication. Report disagreements without voting. The helper validates the record. It cannot certify statistical correctness.

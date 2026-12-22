@@ -2,6 +2,7 @@
 
 Only use this guide for an explicitly selected earlier run. Never infer authority to edit from old reports. Old votes, arrangement decisions, filenames and workforce sizes have no weight in a new assessment.
 
+- **Frozen schema 6**. Keep the two original scientific comparisons where allocated, the original register, disposition rules and judgment format. Completed reviews and comparisons replay with their original checks. A newly started comparison uses the current rules. Reassess unrecorded dependencies manually when using historical claims. Never imply that older releases verified fresh reader receipts or numerical meaning.
 - **Frozen schema 5**. Keep the existing worker schedule and original checks. It compared four presentations without requiring independent scientific theses. Start a new review for the positioning challenge. Do not retrofit it onto a sealed synthesis.
 - **Frozen schema 4**. Keep the original scheduler, opening keys, clarity comparisons, seals and transfer records. Its receipts do not certify changes against a snapshot. Review them independently before relying on them. Start a new run for verified destinations and editorial priorities.
 - **Frozen schema 3**. Retain the whole-paper comprehension verdict, private key, checks and output hashes. Earlier reviews do not establish the distinct contribution or opening verdicts. Use a new run to assess these.

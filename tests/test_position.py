@@ -181,13 +181,14 @@ class ScientificReview(unittest.TestCase):
         w.call("snapshot","--out",backup,"--files",*w.inputs,"--json")
         w.call("regression-plan","--before",backup,"--draft",w.inputs[0],"--supp",w.inputs[1],
                "--editor","editor","--workers",20,"--authority","author","--thesis","pending",
-               "--approval","Choose after the matched trial.","--experiment","EXP-01")
+               "--approval","Choose after the matched trial.","--experiment","EXP-01","--tests-claim","EXP-01=C1")
         w.call("position-check",fail=True)
         setup=NewResult("test_reopening_triggers_before_revision_comparison")
         setup.setUp()
         self.addCleanup(setup.doCleanups)
         setup.log=w.r/"EXPERIMENT_LOG.md"
         setup.path=w.r/"regression"/"reassessment.json"
+        setup.tested["links"]={"C1":"contradicts"}
         setup.updated()
         decision=w.call("position-check")
         self.assertEqual(decision["choice"],"hidden")
@@ -237,7 +238,8 @@ class NewResult(unittest.TestCase):
         self.path=t.root/"reassessment.json"
         self.tested=dict(outcome="FALSIFIED",central=True,verified=True,effect="weakens",
                          reason="The original gain vanished with the independent comparator.",
-                         audit="Confirmed from source data.",auditor="data-auditor")
+                         audit="Confirmed from source data.",auditor="data-auditor",links={},
+                         independent="New test in the standalone draft.",finding="The comparator erased the apparent gain.")
         self.data=dict(results={"EXP-01":self.tested})
         self.persist()
 
@@ -248,7 +250,7 @@ class NewResult(unittest.TestCase):
     def updated(self):
         pitches=deep.position_package()["finalists"]
         for key,pitch in pitches.items():
-            pitch.update(claims=["EXP-01"],addresses=["EXP-01"],delta="Narrow the claim to the tested population.",
+            pitch.update(claims=["EXP-01"],support={"EXP-01":"A null on the new population."},addresses=["EXP-01"],delta="Narrow the claim to the tested population.",
                          evidence_check="Keep the failed primary comparison visible.")
         checks=[dict(deep.compare_position(pitches,reverse),agent="reader-"+str(i))
                 for i,reverse in enumerate((False,True))]
