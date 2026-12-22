@@ -1,7 +1,9 @@
 """Scientific positioning before structure and after material new evidence."""
 from __future__ import annotations
 
+import html
 import re
+import unicodedata
 from ms_adjudication import adverse_closure, exact, fields, refs, require, safe, text
 
 LENSES = ("radical", "incumbent", "hidden", "principle", "application", "contrarian")
@@ -60,14 +62,40 @@ def hypothesis(job, receipt, blocks):
                         receipt.get("exposure")!="compromised", "Cannot claim an unprimed reconstruction.")
 
 
+def scientific_key(value):
+    """Catch cosmetic rewrites without erasing mathematical or identifier differences.
+
+    A lexical screen only. Reviewers still compare the actual conclusions and leads.
+    """
+    value = unicodedata.normalize("NFC", html.unescape(re.sub(r"<!--.*?-->", "", value, flags=re.S)))
+    # Ignore emphasis delimiters but keep products (x*y) and powers (x**2).
+    value = re.sub(r"(?<!\w)(\*\*?|__?)(?=\S)(.+?)(?<=\S)\1(?!\w)", r"\2", value, flags=re.S)
+    value = value.replace("−", "-").replace("<=", "≤").replace(">=", "≥").replace("!=", "≠")
+    # Fold all-caps prose, not names like P53, pH or single-letter variables.
+    capitals = value.isupper() and len(re.findall(r"[^\W\d_]{2,}", value)) > 1
+    key = []
+    for match in re.finditer(r"[^\W_]+(?:_[^\W_]+)*|[^\s\w]", value):
+        token = match.group()
+        if token[0].isalnum():
+            if token.casefold() == "zero":
+                token = "0"
+            elif token.isalpha() and len(token) > 1 and (capitals or (not key and token.istitle())):
+                token = token.lower()
+        elif (token not in "+-*/%^~|()[]{}·′″" and unicodedata.category(token) not in ("Sm", "So", "Mn")
+              and not (token == "." and value[match.end():match.end()+1].isdigit())):
+            continue
+        key.append(token)
+    return tuple(key) if any(t[0].isalnum() for t in key) else ()
+
+
 def briefs(finalists, claims):
     require(isinstance(finalists, dict) and finalists.keys() <= set(LENSES), "Invalid thesis keys.")
     for name, row in finalists.items():
         fields(row, BRIEF, name)
         refs(row.get("claims"), claims, name+" needs checked claims")
     for key in ("thesis", "abstract"):
-        versions = {re.sub(r"[\W_]+", "", r[key].casefold()) for r in finalists.values()}
-        require(len(versions)==len(finalists) and "" not in versions, f"Develop distinct {key} alternatives.")
+        versions = {scientific_key(r[key]) for r in finalists.values()}
+        require(len(versions)==len(finalists) and () not in versions, f"Develop distinct {key} alternatives.")
 
 
 def validate(package, claims, schema=6):
@@ -93,15 +121,18 @@ def validate(package, claims, schema=6):
             require(item.get("into") in finalists, f"{name}: name the surviving thesis.")
 
 
-def check_comparisons(finalists, checks, panel=False):
+def check_comparisons(finalists, checks, panel=False, keys=None):
     """Order and comparative merits precede unmasking. Scientific objections veto eligibility."""
     permitted = set(finalists)
-    orders = []
-    for row in checks:
+    checks = list(checks)
+    keys = CHECKS[:len(checks)] if keys is None else tuple(keys)
+    require(len(keys)==len(checks)==len(set(keys)) and set(keys)<=set(CHECKS),
+            "Identify each scientific comparison by its assigned target.")
+    first_order = None
+    for target, row in zip(keys, checks):
         fields(row, ("reason",), "Thesis comparison")
         if row.get("verdict") in ("hold", "drop"):
             permitted.clear()
-            orders.append(None)
             continue
         require(row.get("verdict")=="pass" and row.get("blind") is True,
                 "Record a neutral reading or hold the comparison.")
@@ -109,7 +140,18 @@ def check_comparisons(finalists, checks, panel=False):
         order = row.get("order")
         refs(order, finalists, "Thesis order", optional=not finalists)
         require(len(order)==len(finalists), "Compare every scientific finalist.")
-        orders.append(order)
+        if panel:
+            fields(row, ("focus",), target+" review of "+PERSPECTIVES[target])
+        if len(order)>1:
+            i = CHECKS.index(target)
+            if first_order is None:
+                # The first available pass need not be seat zero. Invert its assigned
+                # reversal and rotation to recover the original randomised order.
+                forward = order[::-1] if i%2 else order
+                offset = (i//2) % len(order)
+                first_order = forward[-offset:] + forward[:-offset]
+            require(order==rotated(first_order,i),
+                    target+": reverse the order in each pair and rotate across pairs.")
         ratings = row.get("ratings")
         exact(ratings, finalists, "Thesis readings")
         for lens, rating in ratings.items():
@@ -120,19 +162,13 @@ def check_comparisons(finalists, checks, panel=False):
         pick = row.get("choice")
         require(pick=="hold" or (pick in ratings and ratings[pick]["supported"]),
                 "Choose a supported thesis or hold.")
-    if len(finalists)>1 and len(orders)>1 and all(orders):
-        for i, order in enumerate(orders[1:], 1):
-            require(order==rotated(orders[0],i), "Reverse the order in each pair and rotate across pairs.")
-    if panel:
-        for key,row in zip(CHECKS,checks):
-            if row["verdict"]=="pass":
-                fields(row, ("focus",), key+" review of "+PERSPECTIVES[key])
-    return sorted(permitted) if orders else []
+    return sorted(permitted) if checks else []
 
 
 def eligible(package, decisions, schema=6):
-    available = check_comparisons(package["finalists"], [decisions[t] for t in CHECKS if t in decisions],
-                                  panel=schema>=7)
+    keys = [t for t in CHECKS if t in decisions]
+    available = check_comparisons(package["finalists"], [decisions[t] for t in keys],
+                                  panel=schema>=7, keys=keys)
     return [k for k in available if all(
         decisions["claim:"+cid]["verdict"]=="pass" and
         decisions.get("challenge:"+cid, {"verdict":"pass"})["verdict"]=="pass"
@@ -172,13 +208,13 @@ def render(package, advice, decisions, receipts, permitted):
     pitches = package["finalists"]
     sources = [(tag,r) for tag,r in receipts.items() if tag.startswith("W6-")]
     blind = sum(r["hypotheses"].get("radical",{}).get("access")=="evidence-only" for _,r in sources)
-    judges = [decisions[key] for key in CHECKS if key in decisions]
+    judges = [(key, decisions[key]) for key in CHECKS if key in decisions]
     lines = ["# Which scientific question should lead?", "",
              "**Recommendation** — "+advice["choice"], "",
              *["**"+key.capitalize()+"** — "+safe(advice[key])+"\n" for key in ADVICE],
              f"{len(set(r['agent'] for _,r in sources)-{'coordinator'})} discovery workers. "
              f"{blind} evidence-only reconstructions. "
-             f"{sum(x['verdict']=='pass' for x in judges)} completed thesis comparisons. "
+             f"{sum(x['verdict']=='pass' for _,x in judges)} completed thesis comparisons. "
              "Bundled directions share a reader. A single reading lacks an independent challenge.", "",
              "A recommendation does not authorise a rewrite. See [structure comparison](COMPETITION.md).", "",
              "## Scientific directions", ""]
@@ -200,11 +236,12 @@ def render(package, advice, decisions, receipts, permitted):
             lines += [("Eligible" if lens in permitted else "**Withheld**")+" · "+", ".join(row["claims"]), ""]
             for k in BRIEF:
                 lines += ["**"+k.capitalize()+"** — "+safe(row[k]), ""]
-    for n, reading in enumerate(judges,1):
+    for key, reading in judges:
+        n = CHECKS.index(key) + 1
         lines += [f"## Independent comparison {n}", "", reading["verdict"]+" — "+safe(reading["reason"]), ""]
         if reading["verdict"]=="pass":
             if reading.get("focus"):
-                lines += [PERSPECTIVES[CHECKS[n-1]].capitalize()+" — "+safe(reading["focus"]), ""]
+                lines += [PERSPECTIVES[key].capitalize()+" — "+safe(reading["focus"]), ""]
             lines += ["Preference — "+reading["choice"]+". "+safe(reading["screen"])+" "+safe(reading["bias"]), ""]
             for k in reading["order"]:
                 rating = reading["ratings"][k]
@@ -271,11 +308,19 @@ def reconsider(base, markers, record, excluded):
             if not links:
                 fields(row, ("independent",), tag+" no affected claim")
             adverse = {k for k,v in links.items() if v!="confirms"}
-            if "confirms" in links.values():
+            confirmed = links.keys() - adverse
+            if confirmed:
                 require(row["verified"] and outcome not in ("FALSIFIED","NOT_RUN"),
                         tag+": unsupported confirmation.")
             if outcome in ("FALSIFIED","PARTIAL_OR_NARROWED") or row["effect"]=="weakens":
-                require((adverse or not links) and planned<=adverse, tag+": identify the affected claims.")
+                # A mixed test must address a planned adverse target. A newly added
+                # unrelated link cannot stand in for every prespecified target.
+                require((adverse or not links) and (not planned or planned & adverse),
+                        tag+": identify the affected claims.")
+            if (confirmed and adverse) or "confirmation_reasons" in row:
+                reasons = row.get("confirmation_reasons")
+                exact(reasons, sorted(confirmed), tag+" confirmation_reasons")
+                fields(reasons, sorted(confirmed), tag+" explain each confirmation")
             if row["central"] and graph and (outcome=="NULL" or not row["verified"]):
                 require((adverse or not links) and planned<=adverse,
                         tag+": a central null or missing check requires reassessment.")

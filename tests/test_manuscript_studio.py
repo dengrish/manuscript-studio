@@ -1713,10 +1713,10 @@ recommendation_count: 1
 - **Category:** `adjacent_insight`
 - **Target:** `draft.md :: Fig. 1`
 - **Status:** `proposed`
-- **Depends On:** `reconciles IC-01 and COVID-19 subset`
+- **Depends On:**
   - `[TOOL-01]`
 - **Potential Conflicts:** `none`
-- **Evidence & Rationale:** Adjacent insight, not a cut.
+- **Evidence & Rationale:** Adjacent insight, not a cut. Reconciles IC-01 and COVID-19 subset.
 - **Action:** Highlight scaling in Fig. 1.
 - **Self-Review Check:** `VERIFIED` — ok.
 
@@ -1760,7 +1760,7 @@ recommendation_count: 1
             # M1: CUT-01 (adjacent_insight) vs TOOL-01 must NOT classify as scrutinize_vs_cut!
             self.assertEqual(len(inv["conflicts"]), 1)
             self.assertEqual(inv["conflicts"][0]["type"], "multi_skill_same_target")
-            # m1: Multi-line Depends On parses [TOOL-01] and ignores IC-01 / COVID-19!
+            # m1: Multi-line Depends On parses [TOOL-01] and ignores prose identifiers in Evidence.
             self.assertEqual(inv["dependencies"], [{"from": "CUT-01", "depends_on": "TOOL-01"}])
             self.assertEqual(inv["dangling_dependencies"], [])
 
@@ -4056,7 +4056,7 @@ See Fig. 1.
                 f'---\nskill: ms-open\ngenerated_at: "2026-12-09T05:00:00Z"\n'
                 f'manuscript_files: ["draft, v2.md"]\n'
                 f'manuscript_sha256: {{"draft, v2.md": "{h64}"}}\n'
-                f'target_venue: "Nature"\nself_review_status: PASSED\nrecommendation_count: 0\n---\n\n## Self-Review Audit Log\n- Checked 0.\n',
+                f'target_venue: "Nature"\nself_review_status: PASSED\nrecommendation_count: 0\n---\n\n## Recommendations\nNo changes recommended.\n\n## Self-Review Audit Log\n- Checked 0.\n',
                 encoding="utf-8",
             )
             cp_fl = run_cli("validate", str(rep_flow), "--json")
@@ -4563,7 +4563,7 @@ TODO: fix color Fig. 99
             rep_cmt.write_text(
                 f"---\nskill: ms-consistency\ngenerated_at: \"2026-12-09T05:45:00Z\"\nmanuscript_files:\n  - draft.md\n"
                 f"manuscript_sha256:\n  draft.md: \"{sha}\"\ntarget_venue: \"Nature\"\nself_review_status: PASSED\n"
-                f"recommendation_count: 0\n---\n\n<!--\n### [CON-99] Commented out card\n- **Priority:** HIGH\n-->\n\n## Self-Review Audit Log\n- Checked 0.\n",
+                f"recommendation_count: 0\n---\n\n## Recommendations\nNo changes recommended.\n\n<!--\n### [CON-99] Commented out card\n- **Priority:** HIGH\n-->\n\n## Self-Review Audit Log\n- Checked 0.\n",
                 encoding="utf-8",
             )
             self.assertEqual(run_cli("validate", str(rep_cmt)).returncode, 0)
@@ -8085,7 +8085,7 @@ class TestExternalReviewIngest(unittest.TestCase):
             rel: json.loads((PLUGIN_ROOT / rel).read_text(encoding="utf-8"))["version"]
             for rel in ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json")
         }
-        self.assertEqual(set(versions.values()), {"0.21.0"}, f"Manifest version mismatch: {versions}")
+        self.assertEqual(set(versions.values()), {"0.22.0"}, f"Manifest version mismatch: {versions}")
 
     def test_whole_manuscript_gate_contract_and_documented_examples(self) -> None:
         import ms_comprehension as story

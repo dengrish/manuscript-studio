@@ -24,7 +24,11 @@ Select the target audience, venue, article type and spelling from the brief and 
 
 ---
 
-## 2. Computational Biology Paper Archetypes
+## 2. Match the rubric to the contribution
+
+For mathematical and theoretical work, identify the decision or theorem, quantifiers, scope and computational model. Compare directly with the closest prior statement under the [literature protocol](literature.md). Reconstruct proofs from the statement, test boundary cases, look for counterexamples and separate existence from efficient computation. Check conventional proofs, formal verification and finite tests independently. Ask for empirical validation only when the paper makes empirical claims. For mixed papers apply the relevant criteria to each claim.
+
+### Computational biology examples
 
 1. **Methods / Algorithm / Software Tool** (*Nature Methods*, *Nature Biotech.*, *Bioinformatics*, *PLOS Comp. Biol.*):
    - Core pillars: crisp workflow/architecture schematic (`Fig. 1`), leakage-audited multi-baseline benchmarking, systematic ablations, calibration & out-of-distribution failure boundaries, runtime/memory/GPU scaling, a non-trivial real biological application, and candid guidance on when competitors win.

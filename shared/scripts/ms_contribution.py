@@ -5,7 +5,8 @@ from pathlib import Path
 import re
 import ms_clarity
 import ms_comprehension as story
-from ms_adjudication import exact, fields, refs, require, safe, text
+from ms_adjudication import check_corrections, exact, fields, refs, require, safe, text
+from ms_position import scientific_key
 from ms_core import read_text_utf8, scan_markdown
 
 QUESTIONS = {
@@ -32,7 +33,11 @@ def assign(jobs):
     for job in jobs:
         worker = job["worker"]
         if "whole_read" in job:
-            job["after_account"] = dict(recall=RECALL, questions=QUESTIONS)
+            job["after_account"] = dict(
+                instruction="Coordinator only. Save the reader's verbatim account before sending any "
+                            "follow-up questions. Record early prompting as compromised.",
+                parts=story.FOLLOW_UP, recall=RECALL, questions=QUESTIONS,
+            )
         elif worker and worker not in seen and job["wave"] in (1, 2, 4, 6, 7):
             seats.append(job)
         seen.add(worker)
@@ -63,12 +68,14 @@ def opening_sources(plan, key, main):
     for unit in plan["sections"].values():
         if unit["tier"] != "main":
             continue
-        if unit["title"].casefold().rstrip(":") in ("abstract", "summary"):
+        title = unit["title"].strip("*_ :")
+        if title.casefold() in ("abstract", "summary"):
             start, end = min(unit["content"]), max(unit["content"])
             boundary = next((i for i in range(start, end)
-                             if re.fullmatch(r"\s*<!--\s*END-ABSTRACT\s*-->\s*", lines[i-1], re.I)), end+1)
+                             if scanned[i-1].in_comment and not scanned[i-1].starts_in_comment
+                             and re.fullmatch(r"\s*<!--\s*END-ABSTRACT\s*-->\s*", lines[i-1], re.I)), end+1)
             expected.setdefault("abstract", (start, max(n for n in unit["content"] if n < boundary)))
-        elif re.match(r"^(?:Fig(?:ure)?\.?)\s*1\b", unit["title"], re.I):
+        elif re.match(r"^(?:Fig(?:ure)?\.?)\s*1\b", title, re.I):
             expected.setdefault("figure", (unit["start"], max(unit["content"])))
     occupied = set()
     for stage in OPENINGS:
@@ -85,6 +92,16 @@ def opening_sources(plan, key, main):
         require(isinstance(span, (list, tuple)) and len(span) == 2 and
                 all(type(n) == int and n in visible for n in span) and span[0] <= span[1],
                 f"{stage}: supply the verified complete opening range and reason.")
+        require(not scanned[span[0]-1].starts_in_math and not scanned[span[1]-1].ends_in_math,
+                f"{stage}: include each complete display equation.")
+        if stage == "abstract" and stage in expected:
+            # Confirmation can locate an unheaded unit. It cannot certify only
+            # the prose of a recognized abstract while omitting its equations.
+            left, right = expected[stage]
+            require(all(span[0] <= n <= span[1] for n in range(left, right+1)
+                        if n in visible and (scanned[n-1].in_math or
+                                             re.fullmatch(r"\s*\$\$.*\$\$\s*", scanned[n-1].prose_text))),
+                    "abstract: include all display equations in the detected abstract.")
         ids = set(range(span[0], span[1]+1))
         require(not ids & occupied, "Opening sources overlap.")
         occupied.update(ids)
@@ -151,7 +168,7 @@ def validate_reader(job, response, key):
         refs(row.get("unclear"), OPENINGS[stage], tag + " unclear", optional=True)
 
 
-def validate_hierarchy(plan, data, received):
+def validate_hierarchy(plan, data, received, *, historical=False):
     exact(data.get("roles"), ROLES, "contribution hierarchy")
     for name, row in data["roles"].items():
         if isinstance(row, dict) and "absent" in row:
@@ -161,28 +178,56 @@ def validate_hierarchy(plan, data, received):
             fields(row, ("account", "placement"), name)
             refs(row.get("blocks"), plan["blocks"], name + " supporting blocks")
     fields(data, ("closest", "difference", "revision"), "evidence assessment")
-    refs(data.get("checks"), {t for t in received if t.startswith("W5-")}, "prior work audit")
+    checks = data.get("checks")
+    if historical or ("jobs" not in plan and plan.get("schema", 1) < 7):
+        refs(checks, {t for t in received if t.startswith("W5-")}, "prior work audit")
+        return
+    # Ingesting a review is separate from looking for prior art. A mixed seat
+    # must lock its search before it sees external commentary.
+    eligible = {}
+    for job in plan.get("jobs", ()):
+        tag = job["id"]
+        if job["wave"] != 5 or tag not in received:
+            continue
+        receipt = received[tag]
+        skills = {task["skill"] for task in job.get("tasks", ())} or set(job.get("skills", ()))
+        if (receipt.get("exposure") == "compromised" or receipt.get("external_access") == "exposed" or
+                (job.get("ingest_after_lock") and receipt.get("external_access") != "after-lock")):
+            continue
+        if skills.intersection(("ms-novelty", "ms-peer-review")):
+            eligible[tag] = skills
+    gap = "prior_gap" in data
+    if gap:
+        fields(data, ("prior_gap",), "prior work coverage")
+    refs(checks, eligible, "prior work audit", optional=gap)
+    require(gap or any("ms-novelty" in eligible[tag] for tag in checks),
+            "Cite a Wave 5 literature task or record a prior_gap and hold the hierarchy.")
 
 
 def originals(key):
     return ("original",) if "text" in key["abstract"] else ()
 
 
-def validate_proposals(data, claims, key, schema=4):
+def validate_proposals(data, claims, key, schema=4, *, historical=False):
     exact(data.get("abstracts"), VERSIONS, "three complete abstracts")
     fields(data, ("budget",), "venue and abstract budget")
     if schema>=7:
         exact(data.get("abstract_claims"), VERSIONS, "Map each abstract to the claim register")
         for version in VERSIONS:
             refs(data["abstract_claims"][version], claims, version+" abstract claims", optional=not claims)
+        corrections = data.get("abstract_corrections", {})
+        require(isinstance(corrections, dict) and corrections.keys() <= set(VERSIONS),
+                "Map abstract corrections to a proposed version.")
+        for version, reasons in corrections.items():
+            check_corrections(reasons, data["abstract_claims"][version], version + " abstract corrections")
     seen = set()
     for name in (*originals(key), *VERSIONS):
         body = key["abstract"]["text"] if name == "original" else data["abstracts"][name]
         require(text(body), f"{name}: write the full abstract.")
         if schema >= 5 and name != "original":
             require(len(re.findall(r"\w+",body)) > 1, f"{name}: placeholder abstract.")
-        normalized = " ".join(body.casefold().split())
-        require(normalized not in seen, "Give distinct complete abstract alternatives.")
+        normalized = " ".join(body.casefold().split()) if historical else scientific_key(body)
+        require(normalized and normalized not in seen, "Give distinct complete abstract alternatives.")
         seen.add(normalized)
     visual = data.get("illustration")
     fields(visual, ILLUSTRATION, "conceptual illustration")
@@ -191,6 +236,8 @@ def validate_proposals(data, claims, key, schema=4):
     require("absent" not in key["figure"] or visual["decision"] in ("add","omit"),
             "A paper with no figure can only add or omit an illustration.")
     refs(visual.get("claims"), claims, "illustration claims", optional=not claims)
+    if schema >= 7:
+        check_corrections(visual.get("corrections", {}), visual["claims"], "illustration corrections")
 
 
 def assign_checks(work, plan):
@@ -234,6 +281,7 @@ def check(target, row, received, key):
         require(row["verdict"] in ("pass", "hold"), f"Cannot drop {target}.")
         if target == "hierarchy" and row["verdict"] == "pass":
             require("absent" not in key["central"], "Hold an unidentified contribution.")
+            require("prior_gap" not in key, "Hold the hierarchy until the prior work gap is resolved.")
 
 
 def combine(verdicts):
@@ -285,7 +333,7 @@ def brief(hierarchy, decisions, outcome):
             "[First impressions, contribution hierarchy, abstract alternatives and figure](CONTRIBUTION.md)", ""]
 
 
-def render(plan, key, hierarchy, proposals, received, decisions, outcome):
+def render(plan, key, hierarchy, proposals, received, decisions, outcome, ineligible=None):
     lines = ["# What does this paper contribute?", "",
              f"Overall storytelling verdict **{outcome['verdict']}** · [Full reading](COMPREHENSION.md)", "",
              "| Reading | Verdict | Excluded or compromised |", "|---|---|---|"]
@@ -306,7 +354,9 @@ def render(plan, key, hierarchy, proposals, received, decisions, outcome):
         lines += [f"**{role.title()}** — {safe(detail)}", ""]
     for item in ("closest","difference","revision"):
         lines += [f"**{item.title()}** — {safe(hierarchy[item])}", ""]
-    lines += ["Prior work checks " + ", ".join(hierarchy["checks"]), ""]
+    lines += ["Prior work checks " + (", ".join(hierarchy["checks"]) or "none"), ""]
+    if "prior_gap" in hierarchy:
+        lines += ["**Unresolved prior work** — " + safe(hierarchy["prior_gap"]), ""]
 
     def assessment(name, values):
         check = decisions[name]
@@ -338,27 +388,49 @@ def render(plan, key, hierarchy, proposals, received, decisions, outcome):
             for part in RECALL:
                 lines += [f"*{RECALL[part]}* {safe(answers['recall'][part])}", ""]
         for part, item in check.get("assessment", {}).items():
-            answer = answers.get(part, "See unaided recall above.")
+            answer = answers.get(part, "See prompted recall above.")
             lines += [f"**{part.title()} · {item['grade']}** — {safe(answer)} · {safe(item['reason'])}", ""]
         assessment(name, ("breakdown","repair","retest") if check["verdict"]=="hold" else ())
 
+    def claim_status(ids, corrections):
+        missing = sorted(set(ids).intersection(ineligible or ()) - corrections.keys())
+        lines.extend(["Claims " + (", ".join(ids) or "none"), ""])
+        if missing:
+            lines.extend(["**Relies on withheld claims** — " + ", ".join(missing), ""])
+        for cid, reason in corrections.items():
+            lines.extend([f"Correction only · {cid} — " + safe(reason), ""])
+        return missing
+
     visual = proposals["illustration"]
     lines += ["## Could a worked example explain the mechanism?", "",
-              f"Proposed action **{visual['decision']}** · Claims " + (", ".join(visual["claims"]) or "none"), ""]
+              f"Proposed action **{visual['decision']}** · Advisory only.", ""]
+    claim_status(visual["claims"], visual.get("corrections", {}))
     for part in ILLUSTRATION:
         lines += [f"**{part.title()}** — {safe(visual[part])}", ""]
     assessment("illustration", ("mechanism","fidelity","comparison"))
     lines += ["## Abstract alternatives", "", safe(proposals["budget"]), "",
               "Reader preferences are advisory. Preserve limitations and obtain approval before edits.", ""]
+    withheld = {}
     for version in (*originals(key), *VERSIONS):
         body = key["abstract"]["text"] if version == "original" else proposals["abstracts"][version]
-        lines += [f"### {version.title()}", "", safe(body), ""]
+        lines += [f"### {version.title()}", ""]
+        if version in proposals.get("abstract_claims", {}):
+            withheld[version] = claim_status(proposals["abstract_claims"][version],
+                                             proposals.get("abstract_corrections", {}).get(version, {}))
+        else:
+            lines += ["No claim mapping supplied. Verify before reuse.", ""]
+        lines += [safe(body), ""]
     preferences = set()
     for name, check in decisions.items():
         if not name.startswith("abstracts"):
             continue
-        choice = check.get("choice") or "withheld"
-        preferences.add(choice)
+        if check["verdict"] == "pass" and not check.get("recused"):
+            choice = check["choice"]
+            preferences.add(choice)
+            if withheld.get(choice):
+                choice += " (withheld claims " + ", ".join(withheld[choice]) + ")"
+        else:
+            choice = "recused" if check.get("recused") else "held"
         lines += [f"### {name} · {choice}", ""]
         for version in check.get("order", []):
             answer = check["readings"][version]

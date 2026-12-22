@@ -14,7 +14,7 @@ description: >-
 
 Audit every number, claim, unit, cross-reference, citation, acronym, figure placeholder, and venue requirement across the entire manuscript bundle to catch silent drift before submission. **Strictly read-only on manuscript files.**
 
-*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md`; see `report_contract.md` §0 for cross-agent tool mappings.)*
+Resolve `<plugin_dir>` from the realpath of this skill file, two levels above its directory (`Path(skill_file).resolve().parents[2]`). See `report_contract.md` §0 for tool mappings.
 
 Read [the shared review and standalone procedure](../../shared/references/specialists.md) first. Use only the assigned rubric during coordinated work.
 
@@ -38,7 +38,7 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
   [--max-main-words <N>] [--max-abstract-words <N>] [--max-legend-words <N>] \
   [--max-ed-legend-words <N>] [--spelling <auto|uk|us>] [--allow-spelling "<term>"]
 ```
-3. Run any project-local `verify_*.py` read-only if present (never running modifying build scripts) and record its findings.
+3. Inspect local `verify_*.py` inputs and side effects before any authorised read-only run. Record command, exit status, exact resolved template, registry and/or rendered paths and hashes actually read. Compare to the reviewed sources and check build provenance. A pass on a stale render cannot clear its template. Flag unknown lineage or an unsafe check as unverified. Do not rebuild or edit to make verification pass.
 
 ### Step 2 — Full Semantic Cross-Document Audit
 Audit all 7 dimensions across Abstract ↔ Main Text ↔ Tables ↔ Figures/Placeholders/Legends ↔ Methods ↔ Supplement ↔ `numbers.json` ↔ References ↔ Cover Letter:
@@ -49,8 +49,8 @@ Audit all 7 dimensions across Abstract ↔ Main Text ↔ Tables ↔ Figures/Plac
 5. **Cross-Reference, Citation & Placeholder Completeness:**
    - Semantically verify every advisory `[WARN]` cross-reference or placeholder-panel mismatch emitted by `preflight` (pass `--strict-crossrefs` only if you want those reported as hard blockers)—plus any advisory `[WARN]` missing local figure asset—to separate real broken `Fig.` / `Extended Data Fig.` / `Table` / `Supplementary Note` anchors from benign prose idioms, surface out-of-order sequential numbering (`sequential_order_issues`), orphaned references, and flag format-conformance notices (including Pandoc `:::figure` divs) recommending `/ms-format`;
    - Report `PLACEHOLDER_STATUS` and outstanding `[AUTHOR TO INSERT: ...]` markers as submission tasks. Check the current files regardless of prior disposition.
-   - Run a **Telephone-Game Citation Check** flagging key empirical statistics cited only via secondary reviews rather than primary papers, and verify 1:1 citation-to-cohort/method accuracy.
-6. **Template & Companion Sync:** On `*.template.md` drafts, confirm all `{{placeholder}}` tokens are intact; check whether changed titles/claims drifted out of sync with `COVER_LETTER*.md`, `REPORTING_SUMMARY*.md`, or `FIGURE_SPEC.md`.
+   - Trace decisive statistics and theorem attributions to the primary passage and version. Check the actual cohort, estimator, assumptions and scope. After blind tasks lock use relevant installed integrations first for targeted [source checks](../../shared/references/literature.md), with public identifiers or concepts only. Coordinate with `/ms-novelty` to avoid duplicate discovery. Record gaps separately from errors and propose corrections only.
+6. **Template and companion sync.** Check each `{{placeholder}}` token in context, including multiplicity, order and value binding. Compare the reviewed version with its actual render, cover letter, reporting summary and figure specifications. Separate stale copies from contradictions within the same version.
 7. **Venue Caps & Reporting Completeness:** Check active word/title/abstract/legend caps, UK/US spelling consistency, and required governance/reporting sections (Data Availability, Code Availability, software versions/seeds, AI disclosure, Competing Interests, Ethics/Reporting Summary).
 
 ### Step 3 — Emit Report & Structured Cards

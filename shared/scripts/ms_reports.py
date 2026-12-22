@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import collections
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -47,7 +48,7 @@ SKILL_PREFIX_MAP = {
     "ms-ingest": "EXT",
 }
 
-REC_ID_RE = re.compile(rf"\b(?:{'|'.join(sorted(SKILL_PREFIX_MAP.values()))})-\d{{2,4}}\b")
+REC_ID_RE = re.compile(rf"\b(?:{'|'.join(sorted(SKILL_PREFIX_MAP.values()))})-[0-9]{{2,4}}\b")
 
 REQUIRED_FM_KEYS = [
     "skill",
@@ -78,11 +79,11 @@ VALID_STATUSES = {"proposed", "approved", "rejected"}
 VALID_SELF_REVIEW = {"PASSED", "PASSED_WITH_CAVEATS"}
 SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
-CARD_HEADING_RE = re.compile(r"^###\s+\[([A-Z]{2,6}-\d{2,4})\]\s+(.+?)\s*$")
+CARD_HEADING_RE = re.compile(r"^###\s+\[([A-Z]{2,6}-[0-9]{2,4})\]\s+(.+?)\s*$")
 CARD_FIELD_RE = re.compile(r"^-\s+\*\*([^*:]+):\*\*\s*(.*)$")
 
 SKIP_NAMES = frozenset({"SYNTHESIS_PLAN.md", "EXPERIMENT_LOG.md", "IMPLEMENTATION_LOG.md", "DEFERRED_BACKLOG.md"})
-SKIP_SUBDIRS = frozenset({"deep", "history", "backups", "skill_feedback"})
+SKIP_SUBDIRS = frozenset({"deep", "history", "backups", "skill_feedback", "regression"})
 GENERIC_TARGETS = frozenset({"", "whole manuscript", "general", "none"})
 
 
@@ -95,6 +96,46 @@ def _load_run_meta(rdir: Path) -> dict[str, Any] | None:
         return loaded if isinstance(loaded, dict) else None
     except Exception:
         return None
+
+
+def _unquote_token(token: str) -> str:
+    token = token.strip()
+    if re.fullmatch(r"`[^`\r\n]*`", token):
+        return token[1:-1].strip()
+    return token
+
+
+def card_status(fields: dict[str, str]) -> str:
+    """One decision only. Never coerce an invalid decision to proposed."""
+    raw = fields.get("Status", "")
+    if isinstance(raw, str) and len(raw.splitlines()) == 1:
+        status = _unquote_token(raw).lower()
+        if status in VALID_STATUSES:
+            return status
+    raise ValueError(f"Invalid Status {raw!r} (expected one line, proposed|approved|rejected).")
+
+
+def parse_dependencies(raw: str) -> list[str]:
+    """Parse the whole field. Recognize code spans, [IDs] and Markdown lists."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("Missing Depends On (expected none or a list of IDs).")
+    value = _unquote_token(raw)
+    if value.lower() == "none":
+        return []
+    deps: list[str] = []
+    for line in value.splitlines():
+        # A bullet is a separator, never part of a free-form expression.
+        line = _unquote_token(re.sub(r"^[-*+]\s+", "", line.strip()))
+        for part in line.split(","):
+            token = _unquote_token(part)
+            if token.startswith("[") and token.endswith("]"):
+                token = token[1:-1]
+            if not REC_ID_RE.fullmatch(token):
+                raise ValueError(f"Invalid Depends On entry {part!r} (expected none or canonical IDs).")
+            if token in deps:
+                raise ValueError(f"Duplicate Depends On entry {token!r}.")
+            deps.append(token)
+    return deps
 
 
 def _first_line(fields: dict[str, str], key: str, default: str = "") -> str:
@@ -132,7 +173,9 @@ def cmd_hash(args: argparse.Namespace) -> int:
         if not p.is_file():
             missing.append(str(p))
             continue
-        if base is not None:
+        if getattr(args, "absolute", False):
+            key = str(p)
+        elif base is not None:
             try:
                 key = str(p.relative_to(base)).replace("\\", "/")
             except ValueError:
@@ -167,9 +210,30 @@ def cmd_hash(args: argparse.Namespace) -> int:
 # Report parsing, validation & inventory
 # ---------------------------------------------------------------------------
 
-def parse_report(path: Path) -> dict[str, Any]:
+def report_seal_text(path: Path) -> str:
+    """Only live Status fields may change after sign-off. Seal examples, prose and code."""
     text = read_text_utf8(path)
-    fm, body, body_start_line = parse_frontmatter(text)
+    parsed = parse_report(path, _text=text)
+    if not parsed["valid"]:
+        raise ValueError(f"{path.name}: {parsed['errors']}")
+    lines = text.splitlines(keepends=True)
+    for n in parsed["status_lines"]:
+        # Preserve the newline as in the original seal. Only canonical spellings
+        # are mutable. A look-alike inside a code block must stay in the seal.
+        lines[n - 1] = re.sub(r"^- \*\*Status:\*\*[^\n]*$", "", lines[n - 1])
+    return "".join(lines)
+
+
+def parse_report(path: Path, *, _text: str | None = None) -> dict[str, Any]:
+    try:
+        text = read_text_utf8(path) if _text is None else _text
+        fm, body, body_start_line = parse_frontmatter(text)
+    except (OSError, ValueError) as exc:
+        error = f"Cannot read report {path.name}: {exc}"
+        return {"file": str(path), "frontmatter": {}, "cards": [], "has_self_review_audit_log": False,
+                "valid": False, "errors": [error], "card_errors": [error], "warnings": [], "read_error": True}
+    card_errors: list[str] = []
+    status_lines: list[int] = []
     errors: list[str] = []
     warnings: list[str] = []
 
@@ -258,6 +322,8 @@ def parse_report(path: Path) -> dict[str, Any]:
     has_audit_log = False
     audit_log_lines: list[str] = []
     in_audit_log = False
+    in_recommendations = False
+    explicit_clean = False
     in_placeholder = False
     current_card: dict[str, Any] | None = None
     current_field: str | None = None
@@ -289,27 +355,36 @@ def parse_report(path: Path) -> dict[str, Any]:
             continue
 
         if re.match(r"^##\s+Self-Review Audit Log\b", line):
+            if has_audit_log:
+                errors.append("Duplicate Self-Review Audit Log section.")
             has_audit_log = True
+            in_recommendations = False
             in_audit_log = True
             current_card = None
             current_field = None
             continue
 
-        if line.startswith("## ") and not line.startswith("### "):
+        m_card = CARD_HEADING_RE.match(line)
+        if not m_card and re.match(r"^\s*#{1,6}\s+\[[A-Za-z]{2,}[-–][0-9]", line):
+            card_errors.append(f"Malformed card heading at line {abs_lineno}: {stripped!r}")
+            in_audit_log = False
+            current_card = current_field = None
+            continue
+        if re.match(r"^#{1,2}\s+", line):
+            in_recommendations = bool(re.fullmatch(r"##\s+Recommendations\s*", line, re.I))
             in_audit_log = False
             current_card = None
             current_field = None
             continue
 
-        if in_audit_log and stripped:
-            audit_log_lines.append(stripped)
-
-        m_card = CARD_HEADING_RE.match(line)
+        if in_recommendations and re.fullmatch(r"(?:No changes recommended|None)\.?", stripped, re.I):
+            explicit_clean = True
         if m_card:
             in_audit_log = False
+            in_recommendations = False
             rec_id, title = m_card.group(1), m_card.group(2)
             if rec_id in seen_ids:
-                errors.append(f"Duplicate recommendation ID '{rec_id}'.")
+                card_errors.append(f"Duplicate recommendation ID '{rec_id}'.")
             seen_ids.add(rec_id)
             if expected_prefix and not rec_id.startswith(expected_prefix + "-"):
                 errors.append(
@@ -321,21 +396,35 @@ def parse_report(path: Path) -> dict[str, Any]:
             continue
 
         if line.startswith("### "):
+            in_audit_log = False
             current_card = None
             current_field = None
             continue
+
+        if in_audit_log and stripped:
+            audit_log_lines.append(stripped)
 
         if current_card is not None:
             m_field = CARD_FIELD_RE.match(line)
             if m_field and m_field.group(1).strip() in CANONICAL_CARD_FIELD_SET:
                 fname = m_field.group(1).strip()
                 fval = m_field.group(2).strip()
+                if fname in current_card["fields"]:
+                    card_errors.append(f"[{current_card['id']}] Duplicate {fname} field at line {abs_lineno}.")
+                    current_field = None
+                    continue
+                if fname == "Status":
+                    status_lines.append(abs_lineno)
+                    if not fval:
+                        card_errors.append(f"[{current_card['id']}] Status must be on its field line.")
                 current_card["fields"][fname] = fval
                 current_field = fname
                 # Only open multi-line placeholder block if an unbackticked HTML placeholder tag opens on this field
                 fval_masked, _ = mask_spans(fval, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)
                 if PLACEHOLDER_OPEN_RE.search(fval_masked) and not PLACEHOLDER_CLOSE_RE.search(fval_masked):
                     in_placeholder = True
+            elif re.match(r"^\s*[-+*]\s+\*\*(?:Status|Depends On)\s*:", line, re.I):
+                card_errors.append(f"[{current_card['id']}] Noncanonical decision field at line {abs_lineno}.")
             elif current_field and stripped:
                 current_card["fields"][current_field] = (
                     current_card["fields"][current_field] + "\n" + stripped
@@ -361,10 +450,24 @@ def parse_report(path: Path) -> dict[str, Any]:
             prio = _first_line(fields, "Priority").strip("` ").upper()
             if prio not in VALID_PRIORITIES:
                 errors.append(f"[{cid}] Invalid Priority '{prio}' (expected HIGH|MEDIUM|LOW).")
-        if "Status" in fields and fields["Status"].strip():
-            status = _first_line(fields, "Status").strip("` ").lower()
-            if status not in VALID_STATUSES:
-                errors.append(f"[{cid}] Invalid Status '{status}' (expected proposed|approved|rejected).")
+        try:
+            status = card_status(fields)
+        except ValueError as exc:
+            card_errors.append(f"[{cid}] {exc}")
+            status = None
+        try:
+            parse_dependencies(fields.get("Depends On", ""))
+        except ValueError as exc:
+            card_errors.append(f"[{cid}] {exc}")
+        check = fields.get("Self-Review Check", "")
+        if status != "rejected" and not re.match(r"^(?:`VERIFIED`|VERIFIED)(?=$|[\s.,:;—–-])", check):
+            errors.append(f"[{cid}] Actionable card requires VERIFIED in Self-Review Check.")
+
+    errors.extend(card_errors)
+    if not cards and not explicit_clean:
+        errors.append("Zero-card report must state 'No changes recommended.' under ## Recommendations.")
+    if cards and explicit_clean:
+        errors.append("Report contains both cards and a no-changes declaration.")
 
     declared_count = fm.get("recommendation_count")
     if "recommendation_count" in fm and fm["recommendation_count"] is not None:
@@ -384,6 +487,8 @@ def parse_report(path: Path) -> dict[str, Any]:
         "has_self_review_audit_log": has_audit_log,
         "valid": len(errors) == 0,
         "errors": errors,
+        "card_errors": card_errors,
+        "status_lines": status_lines,
         "warnings": warnings,
     }
 
@@ -468,6 +573,8 @@ def cmd_validate(args: argparse.Namespace) -> int:
         print(f"ERROR: Report file not found: {path}", file=sys.stderr)
         return 1
     res = parse_report(path)
+    if res.get("read_error"):
+        print(f"ERROR: {res['errors'][0]}", file=sys.stderr)
     lines = [
         f"Report: {path.name}",
         f"Status: {'VALID' if res['valid'] else 'INVALID'}",
@@ -493,6 +600,14 @@ def _md_code_cell(val: str) -> str:
     fence = "`" * ticks
     pad = " " if s.startswith("`") or s.endswith("`") else ""
     return f"{fence}{pad}{s}{pad}{fence}"
+
+
+def _pending_review(folder: Path) -> bool:
+    return (folder / "deep" / "plan.json").is_file() and not (folder / "deep" / "final.json").is_file()
+
+
+def _target_file(target: str) -> str:
+    return target.split("::", 1)[0].strip("` ").replace("\\", "/") if "::" in target else ""
 
 
 def cmd_inventory(args: argparse.Namespace) -> int:
@@ -525,6 +640,8 @@ def cmd_inventory(args: argparse.Namespace) -> int:
         data = {
             "reports_dir": str(rdir),
             "run_meta": None,
+            "pending_review": False,
+            "unmatched_manuscripts": [],
             "discovered_run_dirs": [],
             "active_run_dirs": [],
             "report_count": 0,
@@ -545,8 +662,10 @@ def cmd_inventory(args: argparse.Namespace) -> int:
 
     report_paths = sorted(p for p in rdir.glob("*.md") if p.name not in SKIP_NAMES and p.is_file())
 
-    live_hashes_exact: dict[str, str] = {}
-    live_hashes_basename: dict[str, str] = {}
+    live_paths: dict[str, Path] = {}
+    live_hashes: dict[Path, str] = {}
+    matched_paths: set[Path] = set()
+    read_failed = False
     ms_basename_counts = collections.Counter(p.name for p in ms_resolved)
     ms_suffix_counts: collections.Counter[str] = collections.Counter()
     ms_suffixes: dict[Path, list[str]] = {}
@@ -556,14 +675,13 @@ def cmd_inventory(args: argparse.Namespace) -> int:
         ms_suffixes[p] = sufs
         ms_suffix_counts.update(sufs)
     for p in ms_resolved:
-        h = sha256_file(p).lower()
-        live_hashes_exact[str(p)] = h
-        live_hashes_exact[str(p).replace("\\", "/")] = h
+        live_hashes[p] = sha256_file(p).lower()
+        live_paths[str(p).replace("\\", "/")] = p
         for suf in ms_suffixes[p]:
             if ms_suffix_counts[suf] == 1:
-                live_hashes_exact[suf] = h
+                live_paths[suf] = p
         if ms_basename_counts[p.name] == 1:
-            live_hashes_basename[p.name] = h
+            live_paths[p.name] = p
 
     reports_summary: list[dict[str, Any]] = []
     all_active_cards: list[dict[str, Any]] = []
@@ -577,6 +695,8 @@ def cmd_inventory(args: argparse.Namespace) -> int:
         fm = parsed["frontmatter"]
         if not parsed["valid"]:
             invalid_reports.append(rp.name)
+        read_failed |= bool(parsed.get("read_error"))
+        report_paths_matched: set[Path] = set()
 
         sha_map = fm.get("manuscript_sha256") if isinstance(fm.get("manuscript_sha256"), dict) else {}
         drifted_files: list[str] = []
@@ -585,35 +705,34 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                 drifted_files.append(f"{fname} (invalid recorded hash)")
                 continue
             norm_fn = fname.replace("\\", "/")
-            current_sha = live_hashes_exact.get(fname) or live_hashes_exact.get(norm_fn)
-            if current_sha is None and "/" not in norm_fn:
-                current_sha = live_hashes_basename.get(Path(norm_fn).name)
+            current_sha = None
+            if norm_fn in live_paths:
+                matched = live_paths[norm_fn]
+                report_paths_matched.add(matched)
+                current_sha = live_hashes[matched]
+            # A report is data. Frontmatter cannot expand the live input set.
+            if not ms_resolved:
+                continue
             if current_sha is None:
-                for base_cand in (rdir.parent, rdir.parent.parent, rdir.parent.parent.parent, Path.cwd()):
-                    try:
-                        cand = (base_cand / norm_fn).resolve()
-                    except (OSError, RuntimeError):
-                        continue
-                    if cand.is_file():
-                        current_sha = sha256_file(cand).lower()
-                        break
-            if current_sha is None:
-                drifted_files.append(f"{fname} (file not found)")
+                drifted_files.append(f"{fname} (file not found in supplied set, not read)")
             elif current_sha != recorded_sha.lower():
                 drifted_files.append(fname)
+        matched_paths.update(report_paths_matched)
+        if ms_resolved and sha_map and not report_paths_matched:
+            drifted_files.append("No supplied manuscript matches this report")
         if drifted_files:
             stale_reports.append({"report": rp.name, "changed_files": drifted_files})
 
         card_items = []
         for c in parsed["cards"]:
             flds = c["fields"]
-            st = _first_line(flds, "Status", "proposed").strip("` ").lower()
+            st = card_status(flds) if not parsed["card_errors"] else "invalid"
             pr = _first_line(flds, "Priority", "MEDIUM").strip("` ").upper()
             cat = _first_line(flds, "Category", "").strip("` ")
             tgt = _first_line(flds, "Target", "").strip("` ")
-            if st in totals:
+            if parsed["valid"] and st in totals:
                 totals[st] += 1
-            if pr in priorities and st != "rejected":
+            if parsed["valid"] and pr in priorities and st != "rejected":
                 priorities[pr] += 1
             item = {
                 "report": rp.name,
@@ -624,15 +743,17 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                 "priority": pr,
                 "category": cat,
                 "target": tgt,
+                "target_file": _target_file(tgt),
                 "target_key": _normalize_target_key(tgt),
                 "status": st,
                 "depends_on": (flds.get("Depends On") or "none").strip("` \n"),
+                "dependency_ids": parse_dependencies(flds["Depends On"]) if parsed["valid"] else [],
                 "declared_conflicts": (flds.get("Potential Conflicts") or "none").strip("` \n"),
             }
             if "Source" in flds:
                 item["source"] = flds["Source"].strip("` \n")
             card_items.append(item)
-            if st != "rejected":
+            if parsed["valid"] and st != "rejected":
                 all_active_cards.append(item)
 
         reports_summary.append({
@@ -644,8 +765,11 @@ def cmd_inventory(args: argparse.Namespace) -> int:
             "card_count": len(card_items),
             "cards": card_items,
             "stale": len(drifted_files) > 0,
+            "inputs_verified": bool(ms_resolved and sha_map and not drifted_files),
+            "unmatched_manuscripts": sorted(map(str, seen_ms - report_paths_matched)),
         })
 
+    unmatched = sorted(map(str, seen_ms - matched_paths)) if report_paths else []
     conflicts: list[dict[str, Any]] = []
     seen_pairs: set[tuple[str, str]] = set()
     by_target: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
@@ -657,6 +781,11 @@ def cmd_inventory(args: argparse.Namespace) -> int:
         for i in range(len(items)):
             for j in range(i + 1, len(items)):
                 a, b = items[i], items[j]
+                # Supplementary and Extended Data references may point to a
+                # shared display item from both the main and supporting file.
+                if (a["target_file"] != b["target_file"]
+                        and not tkey.startswith(("supplementary ", "extended data "))):
+                    continue
                 pair = tuple(sorted((a["id"], b["id"])))
                 if pair in seen_pairs:
                     continue
@@ -675,16 +804,14 @@ def cmd_inventory(args: argparse.Namespace) -> int:
     dangling_dependencies: list[dict[str, Any]] = []
     seen_deps: set[tuple[str, str]] = set()
     for item in all_active_cards:
-        dep = item["depends_on"]
-        if dep and dep.lower() != "none":
-            for dep_id in REC_ID_RE.findall(dep):
-                if (item["id"], dep_id) in seen_deps:
-                    continue
-                seen_deps.add((item["id"], dep_id))
-                if dep_id in id_set:
-                    dependencies.append({"from": item["id"], "depends_on": dep_id})
-                else:
-                    dangling_dependencies.append({"from": item["id"], "missing_id": dep_id})
+        for dep_id in item["dependency_ids"]:
+            if (item["id"], dep_id) in seen_deps:
+                continue
+            seen_deps.add((item["id"], dep_id))
+            if dep_id in id_set:
+                dependencies.append({"from": item["id"], "depends_on": dep_id})
+            else:
+                dangling_dependencies.append({"from": item["id"], "missing_id": dep_id})
         dc = item["declared_conflicts"]
         if dc and dc.lower() != "none":
             for ref_id in REC_ID_RE.findall(dc):
@@ -712,15 +839,17 @@ def cmd_inventory(args: argparse.Namespace) -> int:
             if child.is_dir() and child.name not in SKIP_SUBDIRS:
                 has_meta = (child / "run_meta.json").is_file()
                 has_md = any(p.is_file() and p.name not in SKIP_NAMES for p in child.glob("*.md"))
-                if has_meta or has_md:
+                if has_meta or has_md or _pending_review(child):
                     discovered_run_dirs.append(child.name)
-                if has_md or ((child/"deep"/"plan.json").is_file() and not (child/"deep"/"final.json").exists()):
+                if has_md or _pending_review(child):
                     active_run_dirs.append(child.name)
 
-    pending_review = (rdir/"deep"/"plan.json").is_file() and not (rdir/"deep"/"final.json").exists()
+    pending_review = _pending_review(rdir)
     data = {
         "reports_dir": str(rdir),
         "pending_review": pending_review,
+        "unmatched_manuscripts": unmatched,
+        "hash_check_requested": bool(ms_resolved),
         "run_meta": run_meta,
         "discovered_run_dirs": discovered_run_dirs,
         "active_run_dirs": active_run_dirs,
@@ -746,10 +875,14 @@ def cmd_inventory(args: argparse.Namespace) -> int:
         f"Reports dir: {rdir}{run_label}",
         f"Reports found: {len(reports_summary)} (active cards: {totals['proposed']} proposed, {totals['approved']} approved, {totals['rejected']} rejected)",
     ]
-    if len(reports_summary) == 0:
-        if pending_review:
-            lines.append("Unfinished deep review. Resume it before editing.")
-        elif active_run_dirs:
+    if reports_summary and not ms_resolved:
+        lines.append("Source hashes unchecked. Supply each authorised --manuscript path to check staleness.")
+    if unmatched:
+        lines.append("No matching report for supplied manuscript(s): " + ", ".join(unmatched))
+    if pending_review:
+        lines.append("Unfinished deep review. Resume it before editing.")
+    elif len(reports_summary) == 0:
+        if active_run_dirs:
             latest_run = rdir / active_run_dirs[-1]
             lines.append(
                 f"Discovered {len(active_run_dirs)} active run subfolder(s) under {rdir}: {', '.join(active_run_dirs)}"
@@ -817,7 +950,11 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                 f"{_md_code_cell(src_ref)} | {_md_code_cell(item['category'])} | "
                 f"{_md_code_cell(item['target_key'] or item['target'])} | {c_str} | {d_str} | {safe_title} |"
             )
-        if len(reports_summary) == 0:
+        if unmatched:
+            md_lines.extend(["", "**No matching report for supplied manuscript(s):** " + ", ".join(unmatched)])
+        if pending_review:
+            md_lines.extend(["", "**Unfinished deep review. Resume it before editing.**"])
+        elif len(reports_summary) == 0:
             if active_run_dirs:
                 latest_run = rdir / active_run_dirs[-1]
                 md_lines.append("")
@@ -847,10 +984,13 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                 if not r["valid"]:
                     errs = "; ".join(r["errors"]) if r["errors"] else "schema error"
                     md_lines.append(f"- `{r['file']}`: {errs}")
+                    for c in r["cards"]:
+                        md_lines.append(f"  - Excluded [{c['id']}] {_escape_gfm_pipes(c['priority'])} "
+                                        f"{_escape_gfm_pipes(c['title'])}")
         print("\n".join(md_lines))
     else:
         emit(data, args.json, lines)
-    return 1 if (args.strict and (invalid_reports or pending_review or cycle)) else 0
+    return 1 if read_failed or (args.strict and (invalid_reports or pending_review or cycle or unmatched or stale_reports)) else 0
 
 
 # ---------------------------------------------------------------------------
@@ -917,116 +1057,115 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
             seen_paths.add(src)
             unique_paths.append(src)
 
+    import secrets
+    import shlex
+    from ms_transaction import MISSING, require_revision, revision
+
     files_dir = out_dir / "files"
-    stage_dir = out_dir / f".files.tmp.{os.getpid()}"
-    out_existed = out_dir.exists()
-    entries: list[dict[str, Any]] = []
+    if files_dir.is_symlink() or manifest_path.is_symlink():
+        print(f"ERROR: Snapshot files and manifest cannot be symlinks: {out_dir}", file=sys.stderr)
+        return 1
+    for src in unique_paths:
+        if src.is_relative_to(out_dir) or out_dir.is_relative_to(src):
+            print(f"ERROR: Snapshot input and backup paths overlap: {src}", file=sys.stderr)
+            return 1
+
+    # The manifest is the only commit point. New files are never referenced
+    # by the previous manifest, even on --overwrite or process interruption.
+    before = revision(manifest_path)
+    if (before != MISSING) != has_manifest:
+        print(f"ERROR: Snapshot changed during planning: {out_dir}", file=sys.stderr)
+        return 1
     try:
-        out_dir.mkdir(parents=True, exist_ok=True)
+        old = load_snapshot_manifest(out_dir)["files"] if has_manifest else []
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    generation = secrets.token_hex(12)
+    out_existed = out_dir.exists()
+    files_existed = files_dir.exists()
+    entries: list[dict[str, Any]] = []
+    allocated: set[Path] = set()
+    try:
+        originals = {src: revision(src) for src in unique_paths}
+        out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         if os.name != "nt":
             os.chmod(out_dir, 0o700)
-        if stage_dir.exists() or stage_dir.is_symlink():
-            if stage_dir.is_dir() and not stage_dir.is_symlink():
-                shutil.rmtree(stage_dir)
-            else:
-                stage_dir.unlink()
-        stage_dir.mkdir(parents=False, exist_ok=False)
-        if os.name != "nt":
-            os.chmod(stage_dir, 0o700)
-        for idx, src in enumerate(unique_paths):
-            if src.is_file():
-                orig_mode = src.stat().st_mode & 0o777
+        files_dir.mkdir(mode=0o700, exist_ok=has_manifest)
+        for idx, (src, initial) in enumerate(originals.items()):
+            rel = None
+            size = 0
+            if initial != MISSING:
                 bname = f"{idx:02d}_{src.name}"
-                dst = stage_dir / bname
+                if has_manifest or len(os.fsencode(bname)) > 240:
+                    bname = f"{idx:02d}_{generation}"
+                dst = files_dir / bname
+                with dst.open("xb"):
+                    allocated.add(dst)
                 shutil.copy2(src, dst)
                 if os.name != "nt":
                     os.chmod(dst, 0o600)
-                entries.append({
-                    "original_path": str(src),
-                    "basename": src.name,
-                    "backup_rel": f"files/{bname}",
-                    "existed": True,
-                    "sha256": sha256_file(dst),
-                    "size_bytes": dst.stat().st_size,
-                    "orig_mode": orig_mode,
-                })
-            else:
-                entries.append({
-                    "original_path": str(src),
-                    "basename": src.name,
-                    "backup_rel": None,
-                    "existed": False,
-                    "sha256": None,
-                    "size_bytes": 0,
-                    "orig_mode": None,
-                })
-    except OSError as exc:
-        shutil.rmtree(stage_dir, ignore_errors=True)
-        if not out_existed:
-            try:
-                out_dir.rmdir()
-            except OSError:
-                pass
-        print(f"ERROR: Snapshot failed for '{out_dir}': {exc}", file=sys.stderr)
-        return 1
-
-    manifest = {
-        "created_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "backup_dir": str(out_dir),
-        "files": entries,
-    }
-    manifest_path = out_dir / "manifest.json"
-    old_files_dir: Path | None = None
-    moved_new_files = False
-
-    def _cleanup_path(target: Path) -> None:
-        if target.is_dir() and not target.is_symlink():
-            shutil.rmtree(target, ignore_errors=True)
-        else:
-            try:
-                target.unlink(missing_ok=True)
-            except OSError:
-                pass
-
-    try:
-        if files_dir.exists() or files_dir.is_symlink():
-            old_files_dir = out_dir / f".files.old.{os.getpid()}"
-            if old_files_dir.exists() or old_files_dir.is_symlink():
-                _cleanup_path(old_files_dir)
-            os.replace(files_dir, old_files_dir)
-        os.replace(stage_dir, files_dir)
-        moved_new_files = True
+                size = dst.stat().st_size
+                rel = f"files/{bname}"
+            entries.append({
+                "original_path": str(src), "basename": src.name, "backup_rel": rel,
+                "existed": initial != MISSING, "sha256": initial.digest,
+                "size_bytes": size, "orig_mode": initial.mode,
+            })
+        manifest = {
+            "created_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "backup_dir": str(out_dir),
+            "files": entries,
+        }
+        for entry in entries:
+            src = Path(entry["original_path"])
+            if entry["existed"]:
+                dst = out_dir / entry["backup_rel"]
+                if dst.resolve() != dst or sha256_file(dst) != originals[src].digest:
+                    raise OSError(f"Snapshot copy does not match source: {src}")
+            require_revision(src, originals[src])
+        require_revision(manifest_path, before)
         write_text_atomic(manifest_path, json.dumps(manifest, indent=2) + "\n")
     except BaseException as exc:
-        if old_files_dir is not None and (old_files_dir.exists() or old_files_dir.is_symlink()):
-            if moved_new_files and (files_dir.exists() or files_dir.is_symlink()):
-                _cleanup_path(files_dir)
-            try:
-                os.replace(old_files_dir, files_dir)
-            except OSError:
-                pass
-        elif moved_new_files and (files_dir.exists() or files_dir.is_symlink()):
-            _cleanup_path(files_dir)
-        _cleanup_path(stage_dir)
-        if not out_existed:
-            try:
-                out_dir.rmdir()
-            except OSError:
-                pass
+        # A signal can arrive *after* the manifest rename. Do not remove
+        # files if a published manifest might already point at them.
+        try:
+            if revision(manifest_path) == before:
+                for dst in allocated:
+                    dst.unlink(missing_ok=True)
+                if not files_existed and files_dir.is_dir():
+                    files_dir.rmdir()
+                if not out_existed and out_dir.is_dir():
+                    out_dir.rmdir()
+            else:
+                print(f"WARNING: Manifest changed. Inspect the snapshot at {out_dir}.", file=sys.stderr)
+        except OSError as cleanup:
+            print(f"WARNING: Check snapshot staging files at {out_dir}: {cleanup}", file=sys.stderr)
         if not isinstance(exc, OSError):
             raise
-        print(f"ERROR: Snapshot commit failed for '{out_dir}': {exc}", file=sys.stderr)
+        print(f"ERROR: Snapshot failed for '{out_dir}': {exc}", file=sys.stderr)
         return 1
     if os.name != "nt":
         try:
             os.chmod(manifest_path, 0o600)
         except OSError:
             pass
-    if old_files_dir is not None and (old_files_dir.exists() or old_files_dir.is_symlink()):
-        _cleanup_path(old_files_dir)
+    # Only retire verified files from the previous generation. Never
+    # recursively delete an entire directory on the strength of a manifest.
+    for idx, entry in enumerate(old):
+        if not entry["existed"]:
+            continue
+        stale = out_dir / entry["backup_rel"]
+        if stale.parent != files_dir or not stale.name.startswith(f"{idx:02d}_") or stale in allocated:
+            continue
+        try:
+            if not stale.is_symlink() and stale.is_file() and sha256_file(stale) == entry["sha256"]:
+                stale.unlink()
+        except OSError as exc:
+            print(f"WARNING: Previous backup retained at {stale}: {exc}", file=sys.stderr)
 
     cli_path = (Path(__file__).resolve().parent / "report_tools.py").resolve()
-    restore_cmd = f'python3 "{cli_path}" restore --backup "{out_dir}"'
+    restore_cmd = shlex.join(["python3", str(cli_path), "restore", "--backup", str(out_dir)])
     manifest["restore_command"] = restore_cmd
     lines = [
         f"Snapshot created: {out_dir}",
@@ -1073,16 +1212,19 @@ def cmd_restore(args: argparse.Namespace) -> int:
             print(ll, file=sys.stderr)
         return 1
 
-    try:
-        files_root = (bk_dir / "files").resolve()
-    except (OSError, RuntimeError) as exc:
-        print(f"ERROR: Invalid snapshot backup entry 'files': {exc}", file=sys.stderr)
+    from ms_transaction import Change, MISSING, Revision, commit, revision
+
+    files_root = bk_dir / "files"
+    if files_root.is_symlink():
+        print(f"ERROR: Invalid snapshot backup entry 'files': {files_root}", file=sys.stderr)
         return 1
+    inputs = {}
     resolved_bk_files: dict[int, Path] = {}
     for idx, entry in enumerate(manifest["files"]):
-        if not entry["existed"]:
-            continue
         orig = Path(entry["original_path"])
+        if not orig.is_absolute() or ".." in orig.parts or orig in inputs or orig.is_relative_to(bk_dir):
+            print(f"ERROR: Invalid or duplicate restore target: {orig}", file=sys.stderr)
+            return 1
         for anc in orig.parents:
             if (anc.exists() or anc.is_symlink()) and not anc.is_dir():
                 print(
@@ -1090,8 +1232,18 @@ def cmd_restore(args: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
                 return 1
+            if anc.is_symlink():
+                print(f"ERROR: Restore target path changed or ambiguous: {orig}", file=sys.stderr)
+                return 1
         if orig.is_dir():
             print(f"ERROR: Restore target is a directory (refusing to overwrite): {orig}", file=sys.stderr)
+            return 1
+        inputs[orig] = revision(orig)
+        if not entry["existed"]:
+            continue
+        mode = entry.get("orig_mode")
+        if mode is not None and (type(mode) is not int or not 0 <= mode <= 0o777):
+            print(f"ERROR: Invalid restore permissions for {orig}", file=sys.stderr)
             return 1
         backup_path = bk_dir / entry["backup_rel"]
         try:
@@ -1121,74 +1273,27 @@ def cmd_restore(args: argparse.Namespace) -> int:
             return 1
         resolved_bk_files[idx] = bk_file
 
+    # Stage restorations first, then removals. Recovery covers both, including
+    # a missing pre-restore file and an unlink interrupted after the OS call.
+    changes = {}
     restored: list[str] = []
     removed: list[str] = []
-    if args.dry_run:
-        for entry in manifest["files"]:
-            orig = Path(entry["original_path"])
-            if entry["existed"]:
-                restored.append(str(orig))
-            elif orig.is_file():
-                removed.append(str(orig))
-    else:
-        staged: list[tuple[Path, Path]] = []
-        to_remove: list[Path] = []
-        created_dirs: list[Path] = []
-        try:
-            for idx, entry in enumerate(manifest["files"]):
-                orig = Path(entry["original_path"])
-                if entry["existed"]:
-                    bk_file = resolved_bk_files[idx]
-                    if not orig.parent.exists():
-                        cur = orig.parent
-                        while not cur.exists() and cur != cur.parent:
-                            created_dirs.append(cur)
-                            cur = cur.parent
-                        orig.parent.mkdir(parents=True, exist_ok=True)
-                    tmp_restore = orig.with_name(f".{orig.name}.restore.{os.getpid()}")
-                    staged.append((tmp_restore, orig))
-                    shutil.copy2(bk_file, tmp_restore)
-                    orig_mode = entry.get("orig_mode")
-                    if os.name != "nt" and isinstance(orig_mode, int) and not isinstance(orig_mode, bool):
-                        os.chmod(tmp_restore, orig_mode)
-                elif orig.is_file():
-                    to_remove.append(orig)
-        except BaseException:
-            for tmp_restore, _ in staged:
-                try:
-                    tmp_restore.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            for d in sorted(set(created_dirs), key=lambda p: len(p.parts), reverse=True):
-                try:
-                    d.rmdir()
-                except OSError:
-                    pass
-            raise
-
-        committed_idx: set[int] = set()
-        try:
-            for s_i, (tmp_restore, orig) in enumerate(staged):
-                os.replace(tmp_restore, orig)
-                committed_idx.add(s_i)
-                restored.append(str(orig))
-            for orig in to_remove:
-                if orig.is_file():
-                    orig.unlink()
-                    removed.append(str(orig))
-        except BaseException:
-            for s_i, (tmp_restore, _) in enumerate(staged):
-                if s_i not in committed_idx:
-                    try:
-                        tmp_restore.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-            for d in sorted(set(created_dirs), key=lambda p: len(p.parts), reverse=True):
-                try:
-                    d.rmdir()
-                except OSError:
-                    pass
-            raise
+    for idx, bk_file in resolved_bk_files.items():
+        entry = manifest["files"][idx]
+        orig = Path(entry["original_path"])
+        mode = entry.get("orig_mode")
+        if os.name == "nt":
+            mode = None
+        elif mode is None:
+            mode = bk_file.stat().st_mode & 0o777
+        changes[orig] = Change(bk_file, Revision(entry["sha256"], mode))
+        restored.append(str(orig))
+    for orig, initial in inputs.items():
+        if orig not in changes and initial != MISSING:
+            changes[orig] = Change(None, MISSING)
+            removed.append(str(orig))
+    if not args.dry_run:
+        commit(changes, inputs)
 
     result = {
         "backup_dir": str(bk_dir),
@@ -1202,6 +1307,22 @@ def cmd_restore(args: argparse.Namespace) -> int:
     ] + [f"  - restored: {r}" for r in restored] + [f"  - removed:  {rm}" for rm in removed]
     emit(result, args.json, lines)
     return 0
+
+
+def _round_order(folder: Path) -> tuple[int, str, str, int]:
+    """New rounds have explicit order. The order of old same-second labels is unknowable."""
+    marker = folder / ".round-sequence"
+    if marker.is_symlink() or (marker.exists() and not marker.is_file()):
+        raise OSError(f"Invalid archive sequence file: {marker}")
+    if marker.is_file():
+        value = read_text_utf8(marker).strip()
+        if not re.fullmatch(r"[1-9][0-9]{0,20}", value):
+            raise OSError(f"Malformed archive sequence: {marker}")
+        return int(value), "", "", 0
+    stamp = folder.name[:21]  # round_YYYYMMDD_HHMMSS
+    label = folder.name[21:]
+    suffix = re.search(r"_([0-9]+)$", label)
+    return 0, stamp, label[:suffix.start()] if suffix else label, int(suffix[1]) if suffix else 1
 
 
 def cmd_archive_round(args: argparse.Namespace) -> int:
@@ -1276,7 +1397,12 @@ def cmd_archive_round(args: argparse.Namespace) -> int:
     ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
     suffix = f"_{re.sub(r'[^A-Za-z0-9_-]+', '_', args.label)}" if args.label else ""
     hist_root = rdir / "history"
+    if hist_root.is_symlink():
+        print(f"ERROR: Refusing linked archive directory {hist_root}", file=sys.stderr)
+        return 1
     hist_root.mkdir(parents=True, exist_ok=True)
+    sequence = 1 + max((_round_order(p)[0] for p in hist_root.glob("round_*")
+                        if p.is_dir() and not p.is_symlink()), default=0)
     base_name = f"round_{ts}{suffix}"
     dest = hist_root / base_name
     counter = 2
@@ -1288,6 +1414,7 @@ def cmd_archive_round(args: argparse.Namespace) -> int:
             dest = hist_root / f"{base_name}_{counter}"
             counter += 1
 
+    write_text_atomic(dest / ".round-sequence", f"{sequence}\n")
     moved: list[str] = []
     for p in to_move:
         shutil.move(str(p), str(dest / p.name))
@@ -1333,7 +1460,16 @@ def _load_config_file(path: Path | None) -> dict[str, bool]:
         raise ValueError(f"Config path is not a regular file: {path}")
     if not path.exists():
         return {}
-    raw = json.loads(read_text_utf8(path))
+
+    def unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        values: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in values:
+                raise ValueError(f"Duplicate config key {key!r} in {path}")
+            values[key] = value
+        return values
+
+    raw = json.loads(read_text_utf8(path), object_pairs_hook=unique_keys)
     if not isinstance(raw, dict):
         raise ValueError(f"Config file must be a JSON object: {path}")
     unknown = sorted(set(raw) - set(DEFAULT_STUDIO_CONFIG))
@@ -1501,6 +1637,7 @@ def _effective_config(global_path: Path, reports_dir: Path | None) -> dict[str, 
         "local_config_path": str(local_path) if local_path is not None else None,
         "global_overrides": g_ov,
         "parent_local_overrides": merged_p_ov,
+        "parent_overrides_by_path": {str(p): ov for p, ov in parent_entries if ov},
         "local_overrides": l_ov,
         "_parent_entries": [(str(p), ov) for p, ov in parent_entries],
     }
@@ -1547,10 +1684,8 @@ def check_write_allowed(
         f"  Global overrides: {state['global_overrides'] or '{}'} ({state['global_config_path']})",
         f"  Local overrides:  {state['local_overrides'] or '{}'} ({state['local_config_path'] or 'none'})",
     ]
-    if state.get("parent_local_overrides"):
-        lines.append(
-            f"  Parent overrides: {state['parent_local_overrides']} ({state['parent_local_config_path']})"
-        )
+    for parent, overrides in state["parent_overrides_by_path"].items():
+        lines.append(f"  Parent overrides: {overrides} ({parent})")
     lines.extend(f"  To re-enable: {c}" for c in re_cmds)
     return False, res, lines
 
@@ -1684,10 +1819,8 @@ def cmd_config(args: argparse.Namespace) -> int:
                 f"Effective allow_plugin_edits     = {eff['allow_plugin_edits']}",
                 f"Global config: {state['global_config_path']} ({state['global_overrides'] or 'defaults'})",
             ]
-            if state.get("parent_local_overrides"):
-                lines.append(
-                    f"Parent config: {state['parent_local_config_path']} ({state['parent_local_overrides']})"
-                )
+            for parent, overrides in state["parent_overrides_by_path"].items():
+                lines.append(f"Parent config: {parent} ({overrides})")
             if state["local_config_path"]:
                 lines.append(f"Local config:  {state['local_config_path']} ({state['local_overrides'] or 'defaults'})")
             emit(state, args.json, lines)
@@ -1732,18 +1865,19 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
             if child.is_dir() and child.name not in SKIP_SUBDIRS:
                 has_meta = (child / "run_meta.json").is_file()
                 has_md = any(p.is_file() and p.name not in SKIP_NAMES for p in child.glob("*.md"))
-                if active_only and not has_md:
+                pending = _pending_review(child)
+                if active_only and not (has_md or pending):
                     continue
                 has_hist = (child / "history").is_dir() and any(
                     (r.is_dir() and r.name.startswith("round_") and any(p.is_file() and p.name not in SKIP_NAMES for p in r.glob("*.md")))
                     for r in (child / "history").iterdir()
                 )
-                if has_meta and not has_md and not has_hist:
+                if has_meta and not has_md and not has_hist and not pending:
                     meta_obj = _load_run_meta(child)
                     lbl = meta_obj.get("label") if meta_obj is not None else None
                     if isinstance(lbl, str) and lbl in {"ms-format", "polish"}:
                         continue
-                if has_meta or has_md or has_hist:
+                if has_meta or has_md or has_hist or pending:
                     try:
                         rc = child.resolve()
                     except (OSError, RuntimeError):
@@ -1769,12 +1903,13 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
             run_dirs.append(rp)
 
     runs_summary: list[dict[str, Any]] = []
-    target_hits: dict[str, dict[str, list[dict[str, Any]]]] = collections.defaultdict(
+    target_hits: dict[tuple[str, str, str], dict[str, list[dict[str, Any]]]] = collections.defaultdict(
         lambda: collections.defaultdict(list)
     )
     all_high_cards: list[dict[str, Any]] = []
-
+    read_failed = False
     for rdir in run_dirs:
+        pending = _pending_review(rdir)
         meta = _load_run_meta(rdir) or {}
         run_id = str(meta.get("run_id") or rdir.name)
         agent = str(meta.get("agent") or "unknown")
@@ -1786,7 +1921,9 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
         active_mds = sorted(p for p in rdir.glob("*.md") if p.is_file() and p.name not in SKIP_NAMES)
         by_name: dict[str, tuple[Path, str]] = {}
         if not active_only and (rdir / "history").is_dir():
-            rounds = sorted(p for p in (rdir / "history").iterdir() if p.is_dir() and p.name.startswith("round_"))
+            rounds = sorted((p for p in (rdir / "history").iterdir()
+                             if p.is_dir() and not p.is_symlink() and p.name.startswith("round_")),
+                            key=_round_order)
             for cand_round in rounds:
                 cand_mds = sorted(p for p in cand_round.glob("*.md") if p.is_file() and p.name not in SKIP_NAMES)
                 for cp in cand_mds:
@@ -1810,13 +1947,23 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
         prio_counts = {"HIGH": 0, "MEDIUM": 0, "LOW": 0}
         active_cards = 0
         invalid_files: list[str] = []
+        report_errors: dict[str, list[str]] = {}
         for rp in report_paths:
             parsed = parse_report(rp)
             if not parsed["valid"]:
                 invalid_files.append(rp.name)
+                report_errors[rp.name] = parsed["errors"]
+                read_failed |= bool(parsed.get("read_error"))
+                continue
+            if pending:
+                continue
+            # Require the same frozen inputs as well as file and scope.
+            hashes = sorted((k.replace("\\", "/"), v.lower())
+                            for k, v in parsed["frontmatter"]["manuscript_sha256"].items())
+            version = hashlib.sha256(json.dumps(hashes).encode("utf-8")).hexdigest()
             for c in parsed["cards"]:
                 flds = c["fields"]
-                st = _first_line(flds, "Status", "proposed").strip("` ").lower()
+                st = card_status(flds)
                 if st == "rejected":
                     continue
                 pr = _first_line(flds, "Priority", "MEDIUM").strip("` ").upper()
@@ -1833,10 +1980,12 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
                     "priority": pr,
                     "category": _first_line(flds, "Category", "").strip("` "),
                     "target_key": tkey,
+                    "target_file": _target_file(tgt),
+                    "manuscript_version": version,
                     "title": c["title"],
                 }
                 if tkey not in GENERIC_TARGETS:
-                    target_hits[tkey][str(rdir)].append(card_rec)
+                    target_hits[(_target_file(tgt), version, tkey)][str(rdir)].append(card_rec)
                 if pr == "HIGH":
                     all_high_cards.append(card_rec)
 
@@ -1847,7 +1996,9 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
             "model": model,
             "started_at": started_at,
             "created_at": started_at,
-            "source": source,
+            "source": "pending" if pending else source,
+            "pending_review": pending,
+            "report_errors": report_errors,
             "report_count": len(report_paths),
             "active_card_count": active_cards,
             "priorities": prio_counts,
@@ -1855,13 +2006,16 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
         })
 
     consensus_targets: list[dict[str, Any]] = []
-    consensus_keys: set[str] = set()
-    for tkey, by_run in target_hits.items():
+    consensus_keys: set[tuple[str, str, str]] = set()
+    for key, by_run in target_hits.items():
         if len(by_run) >= 2:
-            consensus_keys.add(tkey)
+            consensus_keys.add(key)
+            source_file, version, tkey = key
             high_cnt = sum(1 for cards in by_run.values() for c in cards if c["priority"] == "HIGH")
             consensus_targets.append({
                 "target_key": tkey,
+                "target_file": source_file,
+                "manuscript_version": version,
                 "run_count": len(by_run),
                 "high_count": high_cnt,
                 "runs": [
@@ -1879,13 +2033,20 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
             })
     consensus_targets.sort(key=lambda x: (-x["run_count"], -x["high_count"], x["target_key"]))
 
-    unique_high = [c for c in all_high_cards if c["target_key"] not in consensus_keys]
+    unique_high = [c for c in all_high_cards
+                   if (c["target_file"], c["manuscript_version"], c["target_key"]) not in consensus_keys]
+    counts = collections.Counter(r["run_id"] for r in runs_summary)
+    warnings = [f"Repeated run ID {rid}. Copied directories may share provenance."
+                for rid, n in counts.items() if n > 1]
+    pending_runs = [r["run_dir"] for r in runs_summary if r["pending_review"]]
 
     data = {
         "run_count": len(runs_summary),
         "runs": runs_summary,
         "consensus_targets": consensus_targets,
         "unique_high_findings": unique_high,
+        "pending_run_dirs": pending_runs,
+        "warnings": warnings,
     }
 
     lines = [
@@ -1902,24 +2063,32 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
             f"{r['report_count']} | {r['active_card_count']} | {p['HIGH']} / {p['MEDIUM']} / {p['LOW']} |"
         )
     lines.append("")
+    for warning in warnings:
+        lines.append(f"**Warning** {warning}")
+    if pending_runs:
+        lines.append("Unfinished reviews excluded from target overlap: " + ", ".join(pending_runs))
+    lines.append("Target overlap requires matching source paths and manuscript hashes. It does not establish independent agreement.")
     if consensus_targets:
-        lines.append(f"## Consensus Targets (flagged by >=2 runs: {len(consensus_targets)})")
+        lines.append(f"## Target overlap (flagged by >=2 runs: {len(consensus_targets)})")
         lines.append("")
-        lines.append("| Target | Runs | HIGH | Flagged By (IDs) |")
-        lines.append("|---|---|---|---|")
+        lines.append("| File · version | Target | Runs | HIGH | Flagged By (IDs) |")
+        lines.append("|---|---|---|---|---|")
         for ct in consensus_targets:
             by_str = "; ".join(
                 f"{_escape_gfm_pipes(x['model'])} ({', '.join(x['ids'])})" for x in ct["runs"]
             )
-            lines.append(f"| {_md_code_cell(ct['target_key'])} | {ct['run_count']} | {ct['high_count']} | {by_str} |")
+            file_version = f"{ct['target_file'] or '(unspecified)'} · {ct['manuscript_version'][:12]}"
+            lines.append(f"| {_md_code_cell(file_version)} | {_md_code_cell(ct['target_key'])} | {ct['run_count']} | {ct['high_count']} | {by_str} |")
     else:
-        lines.append("Consensus targets (flagged by >=2 runs): 0")
+        lines.append("Target overlap (flagged by >=2 runs): 0")
     if unique_high:
         lines.append("")
         lines.append(f"## Run-Unique HIGH Findings ({len(unique_high)})")
         for u in unique_high:
             lines.append(
-                f"- [{u['id']}] ({u['agent']}/{u['model']}) `{u['target_key'] or 'general'}`: {u['title']}"
+                f"- [{u['id']}] ({u['agent']}/{u['model']}) "
+                f"`{u['target_file'] or '(unspecified)'} · {u['manuscript_version'][:12]}` "
+                f"`{u['target_key'] or 'general'}`: {u['title']}"
             )
     invalid_runs = [r for r in runs_summary if r["invalid_reports"]]
     if invalid_runs:
@@ -1928,4 +2097,4 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
         for r in invalid_runs:
             lines.append(f"- `{r['run_id']}`: {', '.join(f'`{f}`' for f in r['invalid_reports'])}")
     emit(data, args.json, lines)
-    return 1 if (getattr(args, "strict", False) and invalid_runs) else 0
+    return 1 if read_failed or (getattr(args, "strict", False) and (invalid_runs or pending_runs)) else 0

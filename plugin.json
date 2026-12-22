@@ -1,7 +1,7 @@
 {
   "name": "manuscript-studio",
   "displayName": "Manuscript Studio",
-  "version": "0.21.0",
+  "version": "0.22.0",
   "description": "Eight-wave manuscript review with competing scientific theses, claim-level verification, evidence placement, author-approved revision and blind comparison of drafts.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

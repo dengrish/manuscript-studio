@@ -54,6 +54,43 @@ def adverse_closure(rows, bad):
     return blocked
 
 
+def check_corrections(obj, valid, name):
+    """Check optional explanations keyed by IDs already present in the record."""
+    require(isinstance(obj, dict) and obj.keys() <= set(valid)
+            and all(text(v) for v in obj.values()), f"{name}: explain each exception using a referenced ID.")
+
+
+def transfer_coverage(plan, rows, placements):
+    """A transfer must account for each scientific source and every assertion in it."""
+    sources = collections.defaultdict(set)
+    for cid, claim in rows.items():
+        for block in claim["blocks"]:
+            sources[block].add(cid)
+    for move in placements:
+        card = move.get("card")
+        if not card:
+            require("excluded_claims" not in move and "context_blocks" not in move,
+                    "Use transfer exceptions only on a transfer card.")
+            continue
+        relevant = set().union(*(sources[b] for b in move["ids"]))
+        linked = {cid for cid in relevant if card in rows[cid]["cards"]}
+        excluded = move.get("excluded_claims", {})
+        check_corrections(excluded, relevant - linked, card + " excluded claims")
+        missing = sorted(relevant - linked - excluded.keys())
+        require(not missing, f"{card}: link or explicitly exclude transfer claims {missing}.")
+        context = move.get("context_blocks", {})
+        uncovered = {b for b in move["ids"] if not sources[b].intersection(linked)}
+        check_corrections(context, uncovered, card + " context blocks")
+        if move["status"] != "not-applicable":
+            require(linked and context.keys() == uncovered,
+                    f"{card}: connect each transfer block to a claim or explain its context "
+                    f"{sorted(uncovered - context.keys())}.")
+        if move.get("to") == "main" or plan["blocks"][move["ids"][0]].get("tier") == "archive":
+            require(any(card not in rows[cid].get("corrections", {})
+                        and card not in rows[cid].get("context", {}) for cid in linked),
+                    f"{card}: a promotion requires affirmative evidence at its source.")
+
+
 def validate_claims(plan, matrix, received, cards, placements):
     """Separate assertions may share a paragraph. Every edit has a review basis."""
     require(isinstance(matrix, dict), "Expected a claim matrix.")
@@ -65,7 +102,7 @@ def validate_claims(plan, matrix, received, cards, placements):
     linked = set()
     blocks = collections.defaultdict(set)
     for cid, row in rows.items():
-        require(re.fullmatch(r"C[1-9]\d*", cid), f"Invalid claim ID {cid}.")
+        require(text(cid) and re.fullmatch(r"C[1-9][0-9]*", cid), f"Invalid claim ID {cid}.")
         fields(row, ("statement", "scope", "basis", "counterevidence", "disposition"), cid)
         require(row.get("risk") in RISKS, f"{cid}: classify risk.")
         refs(row.get("blocks"), plan["blocks"], cid + " blocks")
@@ -75,7 +112,14 @@ def validate_claims(plan, matrix, received, cards, placements):
             blocks[card].update(row["blocks"])
         linked.update(row["cards"])
         if plan.get("schema",1) >= 7:
-            refs(row.get("depends"), rows.keys()-{cid}, cid+" prerequisites", optional=True)
+            refs(row.get("depends"), rows, cid+" prerequisites", optional=True)
+            for role in ("corrections", "context"):
+                check_corrections(row.get(role, {}), row["cards"], cid + " " + role)
+            require(not set(row.get("corrections", {})).intersection(row.get("context", {})),
+                    cid + ": choose one use per card.")
+            for key in ("verification", "uncertainty"):
+                if key in row:
+                    require(text(row[key]), cid + ": explain " + key + " or its inapplicability.")
             require(row.get("use") in ("supported","withhold"), cid+": record eligibility for reuse.")
             values = row.get("quantities")
             require(isinstance(values,list), cid+": list consequential quantitative comparisons.")
@@ -87,6 +131,9 @@ def validate_claims(plan, matrix, received, cards, placements):
                 "Cyclic scientific claim prerequisites.")
     require(set(editorial) == set(cards) - linked,
             "Map every draft card to claims or explain its editorial scope, exclusively.")
+    if plan.get("schema", 1) >= 7:
+        transfer_coverage(plan, rows, placements)
+        return rows
     for row in placements:
         card = row.get("card")
         if card and row["status"] != "not-applicable":
@@ -102,6 +149,7 @@ def validate_candidates(candidates, claims):
         row = candidates[name]
         fields(row, ("argument", "sequence", "tradeoff", "opening"), name)
         refs(row.get("claims"), claims, name + " claims", optional=not claims)
+        check_corrections(row.get("corrections", {}), row["claims"], name + " corrections")
         alternatives.add(tuple(" ".join(row[k].split()).casefold()
                                for k in ("argument", "sequence", "opening")))
     require(len(alternatives) == 4, "Develop four distinct arguments or presentations.")
@@ -152,8 +200,12 @@ def balanced_checks(plan, cards, claims, readers, openings):
         for key in comparison_keys(plan, len(ids)):
             used.append(assign(key, 8, used))
     free = [tag for tag in ids if not work[tag]]
-    for section in plan["sections"]:
-        assign("clarity:" + section, 2, prefer=free)
+    # Only new plans carry volume estimates. With equal efforts, retain the
+    # frozen task order used in earlier sealed plans.
+    load = plan.get("section_load", {})
+    units = {k: load.get(k, {}).get("units", 1) for k in plan["sections"]}
+    for section in sorted(units, key=lambda k: -units[k]):
+        assign("clarity:" + section, 2 * units[section], prefer=free)
     for cid in sorted(claims):
         tag = assign("claim:" + cid, 3)
         if claims[cid]["risk"] != "standard" and len(ids)>1:
@@ -170,6 +222,7 @@ def balanced_checks(plan, cards, claims, readers, openings):
 
 def check(key, row):
     if key.startswith(("claim:", "challenge:")):
+        require("direct_review" not in row, f"{key}: reserve direct_review for derived holds.")
         fields(row, ("source", "test", "result"), key)
     if not key.startswith("competition") or row["verdict"] != "pass":
         return
@@ -188,20 +241,30 @@ def check(key, row):
         require(row["choice"] in row["faithful"], f"{key}: unsupported or misleading winner.")
 
 
+def ineligible_claims(claims, decisions):
+    """Final affirmative support, including all prerequisites. A diagnosis may still pass."""
+    failed = {cid for cid, row in claims.items() if row.get("use") == "withhold"
+              or decisions.get("claim:" + cid, {}).get("verdict") != "pass"
+              or decisions.get("challenge:" + cid, {"verdict": "pass"})["verdict"] != "pass"}
+    return adverse_closure(claims, failed)
+
+
 def propagate_claims(claims, decisions):
-    # A pass on an accurate diagnosis of an unsupported assertion is not positive support.
-    # Preserve the verified correction card. Only dependent assertions lose their clearance.
-    failed = {k for k in claims if any(decisions[v]["verdict"] != "pass"
-              for v in ("claim:"+k,"challenge:"+k) if v in decisions)}
-    retired = {k for k,row in claims.items() if row["use"]=="withhold"}
-    blocked = adverse_closure(claims, failed | retired)
-    for key in blocked - failed - retired:
-        missing = sorted(blocked.intersection(claims[key]["depends"]))
-        decisions["claim:"+key] = dict(verdict="hold", reason="Unsupported prerequisites "+", ".join(missing))
+    blocked = ineligible_claims(claims, decisions)
+    for cid in blocked:
+        key = "claim:" + cid
+        direct = decisions[key]
+        if (direct["verdict"] != "pass" or claims[cid]["use"] == "withhold"
+                or decisions.get("challenge:" + cid, {}).get("verdict", "pass") != "pass"):
+            continue
+        missing = sorted(blocked.intersection(claims[cid]["depends"]))
+        decisions[key] = dict(verdict="hold", reason="Unsupported prerequisites " + ", ".join(missing),
+                              direct_review=direct)
 
 
 def reconcile(claims, decisions, cards, dependency_pattern, ledger=()):
     """A challenge cannot be outvoted. Hold affected edits, preserving the raw receipts."""
+    from ms_reports import parse_dependencies
     blocked = collections.defaultdict(list)
     for move in ledger:
         if move.get("card"):
@@ -210,6 +273,10 @@ def reconcile(claims, decisions, cards, dependency_pattern, ledger=()):
                 if decisions[key]["verdict"] != "pass":
                     blocked[move["card"]].append(key)
     for cid, row in claims.items():
+        if row.get("use") == "withhold":
+            for card in row["cards"]:
+                if card not in row.get("corrections", {}) and card not in row.get("context", {}):
+                    blocked[card].append(cid + " withheld for reuse")
         for key in ("claim:" + cid, "challenge:" + cid):
             if key in decisions and decisions[key]["verdict"] != "pass":
                 for card in row["cards"]:
@@ -222,7 +289,7 @@ def reconcile(claims, decisions, cards, dependency_pattern, ledger=()):
     # A withheld prerequisite also withholds downstream edits, regardless of iteration order.
     users = collections.defaultdict(set)
     for key, card in cards.items():
-        for dep in dependency_pattern.findall(card["fields"].get("Depends On", "")):
+        for dep in parse_dependencies(card["fields"]["Depends On"]):
             users[dep].add(key)
     stack = [k for k in cards if decisions[k]["verdict"] != "pass"]
     while stack:
@@ -248,6 +315,7 @@ def safe(s):
 
 def editorial(data, cards, decisions, dependencies):
     """Check the joint editorial judgment against the independently supported subset."""
+    from ms_reports import parse_dependencies
     labels = {"preserve":"Keep intact", "avoid":"Otherwise valid changes to decline",
               "experiments":"Analyses to skip", "shorter":"Does shortening strengthen the paper?",
               "combined":"Can the proposed edits work together?"}
@@ -264,7 +332,7 @@ def editorial(data, cards, decisions, dependencies):
         require(key in cards and key not in seen and decisions[key]["verdict"]=="pass",
                 f"{key}: rank each verified recommendation at most once.")
         seen.add(key)
-        deps = dependencies.findall(cards[key]["fields"]["Depends On"])
+        deps = parse_dependencies(cards[key]["fields"]["Depends On"])
         lines.append(f"{i}. **{key}** — {safe(item['why'])}" +
                      (" (requires "+", ".join(deps)+")" if deps else ""))
     if not top:
@@ -280,18 +348,22 @@ def editorial(data, cards, decisions, dependencies):
 def claim_uses(matrix, pitches, candidates, presentation, ledger):
     """Derive the cross-reference once from the same IDs and source blocks."""
     uses = collections.defaultdict(list)
-    for name, group in (("thesis",pitches["finalists"]),("structure",candidates),
+    for name, group in (("screen", pitches["screen"]), ("thesis",pitches["finalists"]),("structure",candidates),
                         ("abstract",{k:dict(claims=v) for k,v in presentation["abstract_claims"].items()}),
                         ("figure",{"proposal":presentation["illustration"]})):
         for label, item in group.items():
             for cid in item["claims"]:
                 uses[cid].append(name+" "+label)
-    destinations = {block:r["to"] for r in ledger for block in r["ids"]}
+    for move in ledger:
+        for cid in move.get("excluded_claims", {}):
+            uses[cid].append("excluded from " + move["card"])
+    destinations = {block: r for r in ledger for block in r["ids"]}
     for cid, row in matrix["claims"].items():
         for dep in row["depends"]:
             uses[dep].append("prerequisite of "+cid)
-        for tier in sorted({destinations[b] for b in row["blocks"]}):
-            uses[cid].append("placement "+tier)
+        for tier in sorted({destinations[b]["to"] for b in row["blocks"]
+                            if cid not in destinations[b].get("excluded_claims", {})}):
+            uses[cid].append("proposed placement "+tier)
     return uses
 
 
@@ -301,11 +373,20 @@ def render_claims(matrix, decisions, received, uses=None):
              "Consult the source and read the qualifications before acting.", ""]
     if not matrix["claims"]:
         lines += [safe(matrix["no_claims"]), ""]
+    blocked = ineligible_claims(matrix["claims"], decisions)
     for cid, row in matrix["claims"].items():
         lines.extend([f"## {cid} · {row['risk']}", "", safe(row["statement"]), ""])
         if uses is not None:
             lines += ["**Trace** — "+", ".join(uses[cid]), ""]
-            lines += ["Use — "+row["use"]+" · Requires "+(", ".join(row["depends"]) or "no other claim"), ""]
+            status = "withheld" if cid in blocked else "supported"
+            lines += ["**Final use — " + status + "** · Proposed use — " + row["use"]
+                      + " · Requires " + (", ".join(row["depends"]) or "no other claim"), ""]
+            for key in ("verification", "uncertainty"):
+                if key in row:
+                    lines += ["**" + key.title() + "** " + safe(row[key]), ""]
+            for key in ("corrections", "context"):
+                for card, reason in row.get(key, {}).items():
+                    lines += [f"{card} · {key} only — " + safe(reason), ""]
             for value in row["quantities"]:
                 lines += [" · ".join(f"{k} {safe(value[k])}" for k in (
                     "entity","comparator","endpoint","value","unit","denominator","direction","source")), ""]
@@ -317,6 +398,9 @@ def render_claims(matrix, decisions, received, uses=None):
         for k in ("claim:" + cid, "challenge:" + cid):
             if k in decisions:
                 d = decisions[k]
+                if "direct_review" in d:
+                    lines += [f"**Inherited hold** — {safe(d['reason'])}", ""]
+                    d = d["direct_review"]
                 lines += [f"**{k} · {d['verdict']}** " + " · ".join(
                     safe(d[x]) for x in ("source", "test", "result", "reason") if x in d), ""]
             elif row["risk"] != "standard":
@@ -326,11 +410,29 @@ def render_claims(matrix, decisions, received, uses=None):
     return "\n".join(lines)
 
 
-def render_competition(candidates, decisions):
+def competition_choice(row, candidates, blocked):
+    if row["verdict"] != "pass":
+        return row["verdict"]
+    pick = row["choice"]
+    parts = row["parts"] if pick == "hybrid" else [pick]
+    missing = set()
+    for part in parts:
+        item = candidates[part]
+        missing.update(blocked.intersection(item["claims"]) - item.get("corrections", {}).keys())
+    return pick + (" (withheld claims " + ", ".join(sorted(missing)) + ")" if missing else "")
+
+
+def render_competition(candidates, decisions, blocked=frozenset()):
     lines = ["# Four versions of the paper", "", "[Full minimal version exercise](SHORTER.md)", "",
-             "These are proposals. Reviewers judge scientific fidelity before editorial preference.", ""]
+             "Reader preferences and fidelity judgments are advisory. Only supported claims may be asserted.", ""]
     for k in CANDIDATES:
         lines += ["## " + k.title(), "", "Claims " + (", ".join(candidates[k]["claims"]) or "none"), ""]
+        corrections = candidates[k].get("corrections", {})
+        missing = sorted(blocked.intersection(candidates[k]["claims"]) - corrections.keys())
+        if missing:
+            lines += ["**Relies on withheld claims** — " + ", ".join(missing), ""]
+        for cid, reason in corrections.items():
+            lines += [f"Correction only · {cid} — " + safe(reason), ""]
         for item in ("argument", "sequence", "opening", "tradeoff"):
             lines += [f"**{item.title()}** {safe(candidates[k][item])}", ""]
     choices = []
@@ -343,8 +445,8 @@ def render_competition(candidates, decisions):
         if row["verdict"] != "pass":
             continue
         choices.append(row["choice"])
-        lines += ["**Preferred version** " + row["choice"], "", safe(row["tradeoff"]), "",
-                  "Faithful versions · " + ", ".join(row["faithful"]), ""]
+        lines += ["**Preferred version** " + competition_choice(row, candidates, blocked), "", safe(row["tradeoff"]), "",
+                  "Reader judged faithful · " + ", ".join(row["faithful"]), ""]
         for part in ("readbacks", "comparison", "parts"):
             if part == "parts" and row["choice"] != "hybrid":
                 continue

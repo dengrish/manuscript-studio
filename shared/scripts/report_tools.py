@@ -37,14 +37,21 @@ from ms_reports import (  # noqa: E402
 )
 
 
+def _word_limit(value: str) -> int:
+    limit = int(value)
+    if limit < 0:
+        raise argparse.ArgumentTypeError("Use a positive word limit or 0 to disable the check.")
+    return limit
+
+
 def _add_preflight_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--supp", action="append", default=[])
     p.add_argument("--refs")
     p.add_argument("--numbers", help="Optional numbers.json to verify {{placeholder}} key bindings.")
-    p.add_argument("--max-main-words", type=int, default=0)
-    p.add_argument("--max-abstract-words", type=int, default=0)
-    p.add_argument("--max-legend-words", type=int, default=0)
-    p.add_argument("--max-ed-legend-words", type=int, default=0)
+    p.add_argument("--max-main-words", type=_word_limit, default=0)
+    p.add_argument("--max-abstract-words", type=_word_limit, default=0)
+    p.add_argument("--max-legend-words", type=_word_limit, default=0)
+    p.add_argument("--max-ed-legend-words", type=_word_limit, default=0)
     p.add_argument("--spelling", choices=["auto", "uk", "us"], default="auto")
     p.add_argument("--allow-spelling", action="append", default=[], help="Proper-noun term(s) exempt from UK/US spelling checks (repeatable).")
     p.add_argument("--strict-crossrefs", action="store_true", help="Promote advisory display-item cross-reference & panel mismatches to hard blockers.")
@@ -70,7 +77,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_hash = sub.add_parser("hash", help="Compute SHA-256 frontmatter block for manuscript or external review files.")
     p_hash.add_argument("files", nargs="+")
-    p_hash.add_argument("--base-dir", help="Optional base dir for relative keys.")
+    hash_paths = p_hash.add_mutually_exclusive_group()
+    hash_paths.add_argument("--absolute", action="store_true", help="Use resolved paths matching a coordinated review plan.")
+    hash_paths.add_argument("--base-dir", help="Optional base dir for relative keys.")
     p_hash.add_argument("--external", action="store_true", help="Emit external_sources/external_sha256 keys for /ms-ingest.")
     p_hash.add_argument("--json", action="store_true")
     p_hash.set_defaults(func=cmd_hash)
@@ -130,6 +139,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_aud.add_argument("--shelved", help="Path to SHELVED_RESULTS.md (or legacy CUT_FINDINGS.md).")
     _add_preflight_args(p_aud)
     p_aud.add_argument("--strict-no-numeric-change", action="store_true", help="Fail if any numeric token changed (polish-only mode).")
+    p_aud.add_argument("--strict-format", action="store_true",
+                       help="Apply strict numeric checks and protect format-only inputs, templates and bindings.")
     p_aud.add_argument("--json", action="store_true")
     p_aud.set_defaults(func=cmd_audit_diff)
 
@@ -195,6 +206,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if getattr(args, "strict_format", False):
+        args.strict_no_numeric_change = True
     try:
         return int(args.func(args))
     except (OSError, UnicodeDecodeError) as exc:

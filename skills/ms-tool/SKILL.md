@@ -13,11 +13,11 @@ description: >-
 
 # `/ms-tool` — Computational Tool Bug, Reproducibility & Manuscript-Alignment Audit
 
-Audit the **computational tool, package, CLI, pipeline, or pretrained model repository** released alongside a computational biology manuscript—catching real software bugs, silent misalignment between code defaults and Methods/Results prose, installability/packaging failures, hardcoded local paths, and reviewer-facing usability blockers. **Strictly read-only on manuscript and codebase files.**
+Audit the **computational tool, package, CLI, pipeline, or pretrained model repository** released alongside a scientific manuscript—catching real software bugs, silent misalignment between code defaults and Methods/Results prose, installability/packaging failures, hardcoded local paths, and reviewer-facing usability blockers. **Strictly read-only on manuscript and codebase files.**
 
 *(Distinct from `/ms-scrutinize`, which audits the paper's statistical analyses and experiment scripts: `/ms-tool` audits the released software artifact that external users and referees will install and run.)*
 
-*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md`; see `report_contract.md` §0 for cross-agent tool mappings.)*
+Resolve `<plugin_dir>` from the realpath of this skill file, two levels above its directory (`Path(skill_file).resolve().parents[2]`). See `report_contract.md` §0 for tool mappings.
 
 Read [the shared review and standalone procedure](../../shared/references/specialists.md) first. Use only the assigned rubric during coordinated work.
 
@@ -26,14 +26,14 @@ Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2
 ## Guardrails
 
 1. **Read-Only on Manuscript & Tool Repo:** Write ONLY `<run_dir>/10_tool_audit.md` (plus optional `<run_dir>/skill_feedback/ms-tool.md` per `report_contract.md` §5). Never edit source code, configs, `README.md`, or manuscript files (fixes execute in `/ms-synthesize` after Gate 1 approval).
-2. **Zero-Side-Effect Read-Only Execution:** Before running any read-only check (`pytest`, `--help`, version/import checks), inspect `pyproject.toml`/`pytest.ini`/`tests/` for side effects (coverage files, fixture writes, weight downloads) and check `git status --porcelain` before and after. Always run Python/pytest with `PYTHONDONTWRITEBYTECODE=1 pytest -p no:cacheprovider -o addopts=""` and route any temporary test outputs to `/tmp` so zero `.pytest_cache/`, `__pycache__/`, or `.coverage` artifacts mutate the tool repository. Never install into global environments or launch long/expensive compute.
-3. **Zero Speculative Bug Reports:** Every bug or code–manuscript mismatch MUST cite exact file paths, line numbers, and verbatim quotes from both the tool code and the manuscript.
+2. **Read-only testing.** Inspect entry points, imports, fixtures, plugins and configuration for side effects before even a help or version command. Use an authorised isolated scratch copy with writes, caches and temporary outputs confined there. Disable unapproved network access. For pytest use `PYTHONDONTWRITEBYTECODE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 pytest -p no:cacheprovider -o addopts=""` where appropriate and record disabled dependencies. Flags alone do not ensure isolation. Check source state before and after. If safety, scope or dependencies are uncertain, inspect statically and mark execution untested. Never install globally or launch expensive jobs.
+3. **Evidence.** Cite exact paths and lines for a bug and both sources for a claimed mismatch. Redact secrets and sensitive paths from all evidence. Distinguish an observed defect from a suspected risk. For a disputed published algorithm or claimed baseline use the [literature protocol](../../shared/references/literature.md) after blind checks lock. Use relevant installed integrations first, public concepts only and no duplicate novelty search. Verify software releases separately against the official versioned code or documentation.
 
 ## Procedure
 
 ### Step 1 — Discover Manuscript Claims & Tool Repository Scope
 1. Locate `draft.md` (or `*.template.md`), `SUPPLEMENTARY*.md`, `METHODS`, `Code Availability`, and the accompanying tool repository/directory (`src/`, `pyproject.toml`/`setup.py`/`DESCRIPTION`, `environment.yml`/`requirements.txt`/`Dockerfile`, CLI entrypoints, `README.md`, `tests/`, example data/tutorials, model weight download scripts).
-2. Record `tool_repo`, `tool_git_head` (the commit if available) and boolean `tool_git_dirty` without embedding raw status output. From a clean authorised scratch directory follow the public instructions alone to reproduce one meaningful manuscript result. Record dependencies, versions, input provenance, commands, expected and actual output, and a failure case. Check missing or malformed inputs. If setup, installation, network access or execution is unavailable or unauthorised, mark the exact step untested.
+2. Record `tool_repo`, `tool_git_head` (the commit if available), boolean `tool_git_dirty` where known and the tested artifact version without embedding raw status output. Distinguish the release from a dirty working copy. Under the read-only safeguards, follow the public instructions alone in scratch space to attempt to reproduce one meaningful manuscript result. Record dependencies, versions, input provenance, commands, expected and actual output, and a failure case. Check missing or malformed inputs. If setup, installation, network access or execution is unavailable or unauthorised, mark the exact step untested.
 3. Extract every manuscript claim about the tool:
    - Algorithm steps, model architecture, statistical formulas, and filtering thresholds;
    - Claimed default hyperparameters, CLI flags/subcommands, supported input/output formats;
@@ -46,7 +46,7 @@ Inspect the actual tool code, configs, docs, and tests across all six axes:
    - Compare every equation, preprocessing filter, normalization, model hyperparameter, and statistical test described in Methods/Results against the actual implementation.
    - Flag **silent default mismatches** (e.g., manuscript states `FDR < 0.05` or `min_len = 80 aa`, while the CLI/API defaults to `0.10` or `50`).
    - Flag **phantom or stubbed features** (modes, flags, or outputs described in the manuscript/README that are unimplemented, broken, or named differently).
-   - Flag **result-affecting bugs** explicitly inside the card's **`Action`** text (`Affects manuscript numbers: yes/no`, never as a standalone top-level bullet) so `/ms-synthesize` knows whether Stage 1 re-benchmarking is required!
+   - Flag **result-affecting bugs** explicitly inside the card's **`Action`** text (`Affects manuscript numbers: yes/no`, never as a standalone top-level bullet) to guide Stage 1 re-benchmarking. If impact is unknown, record the gap and propose a verification step before signing off either answer.
 2. **Core Logic Bugs & Scientific Computing Pitfalls:**
    - Edge cases: empty inputs, single-sample inputs, missing/NaN/Inf values, zero-variance/zero-division, silent exception swallowing (`except Exception: pass`), silent `None` fallbacks;
    - Domain/bioinformatics traps: 0-based vs. 1-based coordinate off-by-one bugs (BED vs. GFF/VCF/FASTA), strand/reverse-complement handling, sequence case/ambiguous-base handling (`N`, `X`, `*`), header/ID parsing edge cases, silently dropped malformed records;
@@ -56,7 +56,7 @@ Inspect the actual tool code, configs, docs, and tests across all six axes:
    - Check `pyproject.toml` / `setup.py` / `environment.yml` / `requirements.txt` / `Dockerfile` / `DESCRIPTION` for missing dependencies, broken entrypoints (`console_scripts`), unpinned breaking major versions, OS/CUDA assumptions, or import errors.
    - Check whether pretrained model weights / reference databases have clean, documented, checksum-verified download mechanisms (no broken URLs or missing private-bucket instructions).
 4. **CLI / API Usability, Documentation & Minimal Tutorial:**
-   - Run `<tool> --help` (read-only) and verify CLI flags, defaults, and example commands in the repo `README.md` match actual code and manuscript descriptions.
+   - If safe in isolation, run `<tool> --help` and verify CLI flags, defaults, and example commands in the repo `README.md` match actual code and manuscript descriptions.
    - Verify a **minimal runnable example / tutorial** (tiny test input + expected output + approximate runtime) exists so a reviewer can verify installation in `<5` minutes.
    - Check error messages when given invalid inputs (fail loudly with actionable guidance vs. cryptic tracebacks).
 5. **Test Suite & Reproducibility Verification:**

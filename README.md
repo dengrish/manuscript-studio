@@ -6,7 +6,7 @@
 
 **Modular scientific manuscript review, analysis, and synthesis plugin for Markdown manuscripts — compatible with Google Antigravity, Claude Code, and OpenAI Codex.**
 
-## Manuscript Studio 0.21.0
+## Manuscript Studio 0.22.0
 
 `/ms-studio` and `/ms-review` use the same deep review. Choose the **number of distinct review workers**. If you omit it, Studio asks before dispatching anyone. Independent adjudicators count toward that total. The host manages actual agents. The coordinator and any later writing or release work are accounted for separately. A run can be read-only or proceed to a gated revision.
 
@@ -62,6 +62,12 @@ In 0.21, a 200-worker review reserves six independent scientific comparisons wit
 
 ---
 
+## Finding and checking prior work
+
+Use [installed literature-search integrations](shared/references/literature.md) first for relevant searches. For example, a host with Life Sciences Literature can use PubMed via NCBI Entrez for discovery, PMC for article access and status, and bioRxiv or medRxiv records for version and publication links. Choose field-specific alternatives for non-biomedical work. Fill scope gaps through authorised primary-source searches. Record actual coverage, source version and passage, and any unresolved overlap. No special vendor, API key or plugin is required by the CLI.
+
+Keep fresh readings and literature discovery separate. Search public concepts only. Do not send private manuscript text, findings or reviewer comments to external services. If external lookup is restricted or inaccessible, report the gap and leave unverified claims pending.
+
 ## Typical Workflow
 
 ~~~text
@@ -79,6 +85,10 @@ Studio completes review before the author decides on revisions. You may still ru
 
 For synthesis, agree the comparison panel separately before editing. The example reserves 30 additional comparison readers beyond the 200 review workers. Budget independent release checks separately. The host manages dispatch, anonymisation and scientific judgment. `regression/REGRESSION.md` records the submission preference, trade-offs and checks. `regression/STRENGTHS.md` preserves specific strengths for future adjudication after blind readings are locked.
 
+## Before signing off
+
+Keep the first unaided explanation separate from prompted recall. Inspect actual reading load, missing roles, disputed claims and withheld dependencies alongside the recommendations. A preferred story may still rest on unsupported evidence. After changes, recheck all figures and numerical comparisons against the snapshot, including the files marked deferred. Record scientific objections until independently resolved. See the [revision and no-change protocol](shared/references/regression.md).
+
 ## Shared Deterministic CLI (`shared/scripts/report_tools.py`)
 
 Pure Python 3.9+ stdlib (`report_tools.py` over `ms_review.py`, `ms_regression.py`, `ms_revision.py`, `ms_position.py`, `ms_core.py`, `ms_reports.py`, `ms_manuscript.py`, `ms_renumber.py`):
@@ -86,12 +96,12 @@ Pure Python 3.9+ stdlib (`report_tools.py` over `ms_review.py`, `ms_regression.p
 - `regression-plan`, `regression-map`, `regression-open`, `regression-status`, `regression-lock`, `regression-finish` and `regression-check` manage the [post-synthesis comparison](shared/references/regression.md) and its release checks.
 - `review-plan`, `review-status`, `review-advance`, `review-finish` and `review-receipts` manage the frozen plan, wave gates, sign-off and transfer checks. See [the workflow](shared/references/deep_review.md).
 - `init-run --reports-root <dir> [--agent <name>] [--model <id>] [--label <tag>]` — Creates a timestamped, agent/model-labeled `<run_dir>`, writes `run_meta.json`, and prints frontmatter provenance lines.
-- `hash [--external] <files...>` — Emits YAML `manuscript_files`/`manuscript_sha256` (or `external_sources`/`external_sha256` for `/ms-ingest`) frontmatter blocks.
+- `hash [--absolute] [--external] <files...>` — Emits YAML `manuscript_files`/`manuscript_sha256` (or `external_sources`/`external_sha256` for `/ms-ingest`) frontmatter blocks.
 - `validate <report.md>` — Checks frontmatter schema, skill prefix, 64-hex hashes, unique `[PREFIX-NN]` cards, and non-empty `## Self-Review Audit Log`.
 - `inventory --reports-dir <dir>` — Summarizes reports, checks SHA-256 staleness, detects cross-report conflicts across all 12 skills, flags invalid reports (`--strict`), surfaces child `<run_dir>` folders, and optionally emits `--triage-md`.
 - `compare-runs --reports-root <dir>` (`--run`, `--active-only`, `--strict`) — Cross-model triage comparing Antigravity/Claude/Codex runs for consensus (`>=2` runs) and run-unique `HIGH` findings.
-- `snapshot` / `restore` — Permission-preserving SHA-256 backups with atomic rollback (enforcing path containment and write locks unless `--dry-run`).
-- `preflight` / `audit-diff` — Read-only verification separating blocking **`HARD_INVARIANTS`** from advisory `[WARN]` checks (see [manuscript_format.md](shared/references/manuscript_format.md) §7), plus venue telemetry, `PLACEHOLDER_STATUS`, human-only `STYLE_DIAGNOSTICS`, and numeric (`vanished` vs. `still_present_dedup`) / `{{template}}` conservation across `draft.md`, Supplements, and `SHELVED_RESULTS.md`.
+- `snapshot` / `restore` — Permission-preserving SHA-256 backups with per-file atomic replacement and [recoverable multi-file changes](shared/references/manuscript_format.md#scope-of-the-checks) (enforcing path containment and write locks unless `--dry-run`).
+- `preflight` / `audit-diff` (use `--strict-format` for formatting only) — Read-only verification separating blocking **`HARD_INVARIANTS`** from advisory `[WARN]` checks (see [manuscript_format.md](shared/references/manuscript_format.md) §7), plus venue telemetry, `PLACEHOLDER_STATUS`, human-only `STYLE_DIAGNOSTICS`, and numeric (`vanished` vs. `still_present_dedup`) / `{{template}}` conservation across `draft.md`, Supplements, and `SHELVED_RESULTS.md`.
 - `renumber` — Transactional, bijection-verified sequential renumbering of numbered citations (range-collapsed summaries), Supplementary Notes, and Supplementary Tables (all three by default; `--citations`/`--supp-notes`/`--supp-tables`/`--no-*`/`--dry-run`; write-lock gate per [manuscript_format.md](shared/references/manuscript_format.md) §7). Figures and Main/ED Tables remain read-only via `preflight`.
 - `archive-round` — Collision-safe archiving into `<run_dir>/history/round_<timestamp>/` (`--label`, `--keep-file`, `--only`).
 - `config show|check|set` — Global (`<plugin_dir>/studio_config.json`) and per-manuscript (`manuscript_reports/studio_config.json`) fail-closed write locks (`--allow-manuscript-edits`, `--allow-plugin-edits`, `--read-only`, `--allow-all`).

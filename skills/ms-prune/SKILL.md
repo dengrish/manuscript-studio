@@ -9,11 +9,11 @@ description: >-
 
 # Evidence placement, pruning and recovery
 
-*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md`; see `report_contract.md` §0 for cross-agent tool mappings.)*
-
-Read [placement.md](../../shared/references/placement.md) before the audit. Assess the best attainable argument, including strong work hidden outside the main paper. Use a single home for each result with deliberate supporting detail elsewhere. Never move a finding because of its sign.
+Resolve `<plugin_dir>` from the realpath of this skill file, two levels above its directory (`Path(skill_file).resolve().parents[2]`). See `report_contract.md` §0 for tool mappings.
 
 Read [the shared review and standalone procedure](../../shared/references/specialists.md) first. Use only the assigned rubric during coordinated work.
+
+Read [placement.md](../../shared/references/placement.md) before the audit. Assess the best attainable argument, including strong work hidden outside the main paper. Use a single home for each result with deliberate supporting detail elsewhere. Never move a finding because of its sign.
 
 Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2, §4–5) and [venue_guides.md](../../shared/references/venue_guides.md) before starting.
 
@@ -51,7 +51,7 @@ Use the [contribution hierarchy](../../shared/references/contribution.md) to ide
 | Archive | Main | `archive_to_main` |
 | Archive | Supplement | `archive_to_supplement` |
 
-For each promotion check underlying results anew, answer why the prior placement no longer serves readers, and identify what it displaces. Compare the shortest defensible outline with the strongest alternative led by a buried result. Coordinate with ms-rescue and ms-structure. Own the placement decision in a single CUT card. Keep their evidence through explicit Depends On and Potential Conflicts fields. The coordinator records the ledger when using ms-review. Standalone users get the same assessment inside this report.
+For each promotion check underlying results anew, answer why the prior placement no longer serves readers, and identify what it displaces. Compare the shortest defensible outline with the strongest alternative led by a buried result. Coordinate with ms-rescue and ms-structure. Own the placement decision in a single CUT card. Link supporting evidence in the rationale, genuine prerequisites in `Depends On` and only incompatible actions in `Potential Conflicts`. Supporting RES and STR cards do not compete with their single CUT transfer. The coordinator records the ledger when using ms-review. Standalone users get the same assessment inside this report.
 
 ### Step 2b — Give a reason for each proposed cut
 Record the primary reason below in Evidence & Rationale for demotions. Use the actual direction as Category. Only filler deletion can use GENERAL_BLOAT directly.
@@ -65,17 +65,16 @@ Record the primary reason below in Evidence & Rationale for demotions. Use the a
 ### Step 3 — Compute Word-Budget Savings, Cut Ripples & Orphaned References
 1. Include a **Word-Budget Savings Table** (`Tier | Current Words | Target Cap | Gross Additions | Gross Removals | Net Change | Final Words | Display Changes`) for each alternative. Include restored explanations, cross-references and new citations. Avoid counting an offload and an archival move twice.
 2. For every proposed move or cut card (`[CUT-01]`, `[CUT-02]`, ...), explicitly document **4-Point Cut Ripples**:
-   - **Orphaned References:** Citations used *exclusively* inside the cut passage (`0` remaining uses in Main Text, Legends, Methods, or shared-bib Supplement -> safe to remove).
+   - **Orphaned references.** Identify citations unique to the cut passage and recheck all planned destinations under the correct bibliography. Before recommending removal, map every local citation number in archived material to a stable key, DOI or full bibliographic entry for later recovery. Preserve that mapping and the verbatim passage together in the proposed archive entry.
    - **Display Anchors:** Any Figure/panel, Table, or Supplementary Note left uncited if this passage is removed.
    - **Acronym First-Use:** Any acronym whose sole Main-Text definition sits inside the cut passage (must move expansion to the next earliest use).
    - **Downstream Prose Dependencies:** Any Abstract, Discussion, or later Results sentence that references the cut finding and must be trimmed in lockstep.
-3. Emit a dedicated **Orphaned References Summary Table** plus cards (`category: remove_orphaned_reference`) listing exact citation numbers/keys and confirming `0` remaining occurrences outside the proposed cuts (plus optional `adjacent_insight`, 0–3 cap per `report_contract.md` §2C, if scope-mapping surfaces a high-leverage cross-cutting gap).
+3. Emit an **Orphaned References Summary Table** plus cards (`category: remove_orphaned_reference`) listing exact numbers or keys only after confirming `0` remaining uses. A missing identifier alone warrants no new search. For a genuinely ambiguous source use a targeted [literature check](../../shared/references/literature.md) after blind work locks, with relevant installed integrations first and public bibliographic facts only. Avoid duplicate searches. Hold any unresolved deletion. Keep optional `adjacent_insight` cards within the 0–3 cap per `report_contract.md` §2C.
 
 ### Independent Self-Review checks
 
 1. **Zero Cherry-Picking:** Audit every `LOW_POWER_OR_UNRELIABLE`, `OFF_STORY`, and `DENSITY_OVERLOAD` card to confirm no valid contradicting control or disconfirming subgroup on a retained headline claim is being swept under the rug (and that Main → Supplement `DENSITY_OVERLOAD` offloads retain Rule-1 takeaway, direction, and scope boundary in Main Text).
-2. **Zero Lost Unique Findings in `GENERAL_BLOAT`:** Confirm every item marked for direct deletion truly contains zero unique numbers, controls, or empirical findings.
+2. **Zero Lost Unique Findings in `GENERAL_BLOAT`:** Confirm every item marked for direct deletion truly contains zero unique numbers, controls, proof steps, assumptions or empirical findings.
 3. **Exact Orphan Reference Count:** Search the entire remaining manuscript (Abstract, Main, Methods, Legends, shared-bib Supplement) to confirm every reference flagged for deletion truly has **0** remaining in-text citations after the proposed cuts.
 4. **Dangling Dependencies:** Confirm no remaining paragraph depends on a cut result without a matching adjustment noted.
-
 5. **Bidirectional challenge:** Challenge each move and each keep. Recheck promotions against current inputs, search for active archive duplicates, and verify controls, nulls and qualifications in the proposed destination.

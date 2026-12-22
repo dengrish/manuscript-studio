@@ -2,7 +2,7 @@
 name: ms-expand
 description: >-
   Read-only constructive analysis review for Markdown scientific manuscripts.
-  Evaluates existing analyses, available local data, and public benchmarks to
+  Evaluates existing arguments, proofs, available data and public benchmarks to
   propose high-leverage new analyses, cross-validations, mechanistic ablations,
   or baselines that make the manuscript substantially stronger. Writes
   05_analysis_expand.md in the active run folder under manuscript_reports/
@@ -11,9 +11,9 @@ description: >-
 
 # `/ms-expand` — Strengthening Analyses & New Experiments
 
-Review all current analyses alongside available project data, code, and public resources to propose concrete **new analyses** that elevate the manuscript's evidence, mechanistic depth, generalizability, or benchmarking strength. Distinct from `/ms-scrutinize` (which tests whether existing claims are airtight), `/ms-expand` asks what *new* experiments will make the paper materially stronger. **Strictly read-only on manuscript and code files.**
+Identify new analyses, controls, proofs or counterexamples that could change the manuscript's conclusions. `/ms-scrutinize` checks existing evidence. **Keep the manuscript and code read-only.**
 
-*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md`; see `report_contract.md` §0 for cross-agent tool mappings.)*
+Resolve `<plugin_dir>` from the realpath of this skill file, two levels above its directory (`Path(skill_file).resolve().parents[2]`). See `report_contract.md` §0 for tool mappings.
 
 Read [the shared review and standalone procedure](../../shared/references/specialists.md) first. Use only the assigned rubric during coordinated work.
 
@@ -22,18 +22,20 @@ Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2
 ## Guardrails
 
 1. **Read-Only on Manuscript & Codebase:** Write ONLY `<run_dir>/05_analysis_expand.md` (plus optional `<run_dir>/skill_feedback/ms-expand.md` per `report_contract.md` §5). Never execute new analyses or edit files (approved experiments run in `/ms-synthesize` Stage 1).
-2. **Grounded in Real Data & Feasibility:** Inspect the workspace data/code inventory first. Clearly separate **locally runnable computational analyses** (using existing workspace data or accessible public datasets) from **optional external/wet-lab experiments** so proposals stay practical.
-3. **Falsificationist Design (Zero p-Hacking):** Frame every proposed analysis to test a sharp scientific hypothesis or stress-test a boundary condition—never suggest fishing across thresholds/subsets until something becomes significant. Every proposal must state what happens if the result is null.
+2. **Feasibility.** Inspect authorised evidence first. Separate proof work, runnable analyses, public resources needing access and optional external experiments. For a missing baseline, dataset or theorem precedent, use a targeted [literature check](../../shared/references/literature.md) after blind tasks lock. Start with relevant installed integrations and public concepts only. Coordinate with `/ms-novelty` to avoid duplicate searches.
+3. **Falsification criterion.** Define hypotheses, assumptions, thresholds, alternatives and stopping rules before observing new outcomes. Include null and inconclusive outcomes. Never search subsets for significance.
 
 ## Procedure
 
 ### Step 1 — Inventory Manuscript Gaps & Workspace Assets
 1. State the unresolved decision first. Check for equivalent existing evidence before adding work.
 2. For each candidate give the expected change to a claim under positive, null and contradictory results, the cheapest informative test, the strongest simple comparator, resource cost and stopping rule. Rank on expected scientific value relative to cost and risk of bias. Include a defensible decision to stop when further tests would not distinguish explanations.
-3. Inspect the workspace directory (`data/`, `results/`, `src/`, `scripts/`, `README.md`, environment specs) to see what raw datasets, embeddings, models, annotations, and compute resources are already available on disk.
+3. Inspect only in-scope materials for available data, code, definitions, proofs, test cases and compute. Separate public availability from verified access and check prior exposure to intended validation data.
 
 ### Step 2 — Identify High-Leverage Strengthening Opportunities
-Evaluate the manuscript against its active **Paper Archetype** (`venue_guides.md` §2) across five value axes:
+Choose checks for the actual argument. For a theoretical contribution identify a missing implication or suspect assumption. Propose a proof, reduction, extremal case or counterexample search, specifying quantifiers, boundary cases and what would remain if it failed. Label finite evidence separately from proof. No dataset, empirical benchmark or wet-lab work is required for theory alone.
+
+For empirical contributions consider applicable axes from `venue_guides.md` §2.
 1. **External Generalization / Independent Cohort Validation:** Does the finding or model hold on an independent cohort, held-out taxonomic clade, temporal split, or public benchmark?
 2. **Mechanistic / Structural Dissection:** Can existing sequences, structures, annotations, or feature attributions explain *why* the observed pattern occurs rather than only *that* it occurs?
 3. **Fair Multi-Baseline & Ablation Completeness:** Are obvious simple baselines, competing state-of-the-art methods, or component ablations missing?
@@ -41,21 +43,16 @@ Evaluate the manuscript against its active **Paper Archetype** (`venue_guides.md
 5. **Practical Utility / Scaling / Case Studies:** For methods or resource papers, what concrete biological discovery, runtime/memory scaling profile, or end-to-end case study makes the utility unmistakable?
 
 ### Step 3 — Rank & Specify Actionable Proposals
-1. Build an **Impact × Feasibility Priority Matrix** in the report grouping proposals into:
-   - `Quick Win` (`<1 hr`, existing local data/code);
-   - `Medium` (`1–4 hrs`, new script or straightforward public dataset pull);
-   - `Major` (`>1 day`, heavy compute or large external dataset);
-   - `Optional Wet-Lab / External` (clearly separated if outside local computational scope).
-2. Emit structured Recommendation Cards (`[EXP-01]`, `[EXP-02]`, ...) using categories: `external_validation`, `mechanistic_analysis`, `baseline_benchmark`, `ablation_study`, `boundary_failure_analysis`, `scaling_case_study`, `optional_external_experiment` (plus optional `adjacent_insight`, 0–3 cap per `report_contract.md` §2C).
+1. Include an **Impact × Feasibility Priority Matrix**. Distinguish `Quick Win` (<1 hour), `Medium` (an hour to a day), `Major` (>1 day) and `Optional Wet-Lab / External`. State uncertainty in estimates, especially for open proof problems.
+2. Emit structured Recommendation Cards (`[EXP-01]`, `[EXP-02]`, ...) using the closest applicable category from `external_validation`, `mechanistic_analysis`, `baseline_benchmark`, `ablation_study`, `boundary_failure_analysis` (including assumption or proof tests), `scaling_case_study`, `optional_external_experiment` (plus optional `adjacent_insight`, 0–3 cap per `report_contract.md` §2C).
 3. In each card's **Action**, specify:
-   - Exact scientific question/hypothesis;
-   - Exact input data paths (verified on disk) or named public accession/database;
-   - Method, covariates, controls, and statistical test;
-   - **Falsification Criterion:** What outcome strengthens the paper, and how a null/opposite result would refine the claim honestly;
-   - Proposed manuscript placement (which Results section, Figure/Placeholder, or Supplement).
+   - Scientific question and exact claim or conjecture.
+   - Verified data paths or accession, design, covariates, comparators and statistical test where applicable. For proof work give the statement, dependencies and proposed argument or search domain.
+   - **Falsification criterion** and consequences for the claim, including a failed proof attempt with no counterexample.
+   - Proposed manuscript placement, including the relevant theorem or appendix if applicable.
 
 ### Independent Self-Review checks
 
-1. **Data & Tool Existence Check:** Verify every referenced local path, dataset, or tool actually exists on disk (drop or relabel any proposal assuming nonexistent data).
-2. **Non-Duplication Check:** Confirm none of the proposals already exist in `SUPPLEMENTARY*.md`, `SHELVED_RESULTS.md`, `04_analysis_audit.md`, `06_archive_rescue.md`, or `12_external_reviews.md`.
-3. **Rigor & Scope Check:** Flag and remove any proposal that smells like threshold-fishing, adds low-value bloat, or lacks a clear falsification criterion.
+1. **Input check.** Confirm access to the named materials, lemma statements or data. Relabel uncertain access or feasibility.
+2. **Non-duplication.** Check the assigned evidence for equivalent work. Reconcile with other reports only after independent readings lock, through the coordinator in a shared review.
+3. **Scope.** Drop proposals that invite threshold fishing, duplicate evidence or lack a criterion for changing the claim.

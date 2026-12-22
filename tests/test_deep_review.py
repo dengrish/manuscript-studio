@@ -133,6 +133,10 @@ class Workflow(unittest.TestCase):
                      exposure="informed" if j["wave"]>5 else "blind",findings=[])
         if self.p["schema"] >= 2:
             receipt.update(history="unseen")
+            if j.get("prior_exposure"):
+                receipt.update(exposure="compromised" if j["wave"] == 3 else "informed")
+            if j.get("ingest_after_lock"):
+                receipt.update(external_access="after-lock")
         if "whole_read" in j:
             if not j["worker"]:
                 receipt.update(exposure="compromised")
@@ -244,11 +248,13 @@ class Workflow(unittest.TestCase):
             rows=[r for r in self.rows if r.get("card") and r["card"] not in skip] if skill=="ms-prune" else []
             text+="target_venue: Test Journal\nself_review_status: "+("PASSED" if final else "PENDING")
             text+=f"\nrecommendation_count: {len(rows)}\n---\n\n## Recommendations\n"
+            if not rows:
+                text+="No changes recommended.\n"
             for row in rows:
                 src=self.p["blocks"][row["ids"][0]]["tier"]
                 text+="\n### ["+row["card"]+"] Transfer evidence\n"
                 fields=["HIGH",src+"_to_"+row["to"],row["claim"],"proposed","none","none","Test support.",
-                        "Transfer "+row["claim"],"Checked by fixture." if final else "Pending"]
+                        "Transfer "+row["claim"],"VERIFIED — Checked by fixture." if final else "Pending"]
                 for key,val in zip(ms_reports.REQUIRED_CARD_FIELDS,fields):
                     text+=f"- **{key}:** {val}\n"
             if final:

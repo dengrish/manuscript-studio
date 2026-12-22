@@ -28,21 +28,24 @@ Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2
 ## Procedure
 
 ### Step 1 — Extract Claims, Methods & Current Bibliography
-1. Map contributions from the current manuscript and reference list before seeing previous assessments.
-2. Extract:
+1. In standalone work map contributions from the current manuscript and reference list before seeing previous assessments.
+2. For the claim map, extract the following when the source is available.
    - Core thesis and headline claims (numbered `C1..Ck`);
    - Named datasets, organisms/systems, algorithms, statistical models, and benchmarks;
    - Existing reference list (flagging secondary reviews cited where primary empirical papers should be cited).
 
 ### Step 2 — Adversarial External Literature Search
-For each discrete claim `C1..Ck` and core methodological component, conduct systematic external searches (`search_web` targeting PubMed, bioRxiv, arXiv, OpenAlex, Semantic Scholar, *Nature*/*Science*/*Cell*/domain journals; also leverage installed literature skills such as `bgpt-paper-search`, `literature-review`, or `citation-management` when available):
-- **Equivalent results:** Search through the date of review, including foundational papers, recent preprints, competing baselines and neighbouring fields under different terminology. Trace citations backwards and forwards. For each close match record the primary passage or theorem, first public version, applicable assumptions, competing explanation and the smallest defensible difference. Distinguish priority, replication, generalisation and application. Record search coverage and unresolved sources. A search miss cannot establish priority.
+**Use relevant installed literature-search integrations first.** Follow the [literature search protocol](../../shared/references/literature.md). Check which skills, tools and indexes are accessible before choosing queries. In life sciences, use installed PubMed/NCBI Entrez discovery, PMC article lookup and bioRxiv/medRxiv version and publication links for the tasks they support. Use subject-specific integrations in other fields. Fill coverage gaps with authorised public web searches and primary sources. Never transmit unpublished claims, manuscript text or private data.
+
+Search public concepts for each claim and method. Record the date, integrations actually used, query families, access limits and any fallback in the report or assigned receipt. In coordinated work, search from the public brief first, lock the search account and only then compare it with the manuscript and bibliography.
+
+- **Equivalent results:** Search through the date of review, including foundational papers, recent preprints, competing baselines and neighbouring fields under different terminology. Trace citations backwards and forwards. For each close match record the primary passage or theorem, earliest public version containing this result, any later corrections, applicable assumptions, competing explanation and the smallest defensible difference. Distinguish priority, replication, generalisation and application. Record search coverage and unresolved sources. A search miss cannot establish priority.
 - **Competing baselines:** Identify state-of-the-art methods/resources reviewers will expect cited or benchmarked against.
 - **Primary-source check:** Identify foundational primary studies missing from the Introduction or Discussion (or cited only second-hand via reviews).
 
 ### Step 3 — Build the Prior-Art Overlap Matrix & Recommendations
 1. Construct a **Prior-Art Overlap Matrix** in the report:
-   `| Claim | Closest Prior Work (Author, Year, DOI/ID) | Overlap Level (Novel / Incremental / Previously Reported / Contradicted) | Differentiation Strategy |`
+   `| Claim | Closest Prior Work (Author, Year, DOI/ID) | Overlap Level (Distinct in searched sources / Incremental / Previously Reported / Contradicted / Unresolved) | Differentiation Strategy |`
 2. Draft structured Recommendation Cards (`[LIT-01]`, `[LIT-02]`, ...) per [report_contract.md](../../shared/references/report_contract.md) using categories:
    - `add_citation` — Exact insertion target, verified bibliographic entry (DOI/URL), and 1-sentence reason it is needed.
    - `replace_secondary_citation` — Swap review/secondary citation for the verified primary source.
@@ -52,6 +55,6 @@ For each discrete claim `C1..Ck` and core methodological component, conduct syst
 
 ### Independent Self-Review checks
 
-1. **4-Level Citation Verification:** Re-check every recommended DOI/arXiv/bioRxiv/PubMed ID and confirm the paper exists, metadata match, and the cited work actually supports the proposed text. Drop any unverified citation immediately.
+1. **4-Level Citation Verification:** Re-check every recommended DOI/arXiv/bioRxiv/PubMed ID and confirm the paper exists, metadata match, and the cited work actually supports the proposed text. Omit unverified citations from insertion cards. Record unresolved overlap and the evidence still needed. If no permissible route can verify a claim, keep its novelty assessment pending.
 2. **Claim Fidelity:** Verify the report did not misstate what the manuscript currently claims or miss a citation that is *already* in `REFERENCES*.md`.
 3. **Anti-Hype Check:** Reject or tone down any `reframe` suggestion that overstates evidence or dismisses legitimate prior art.

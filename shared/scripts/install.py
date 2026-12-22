@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
 import sys
 from pathlib import Path
 
@@ -97,12 +98,51 @@ def _check_parent_chain(dst: Path) -> str | None:
     return None
 
 
+def _unique_plan(plan: list[tuple[str, Path, Path]]) -> list[tuple[str, Path, Path]]:
+    """Deduplicate aliased directories, keeping different leaf links distinct."""
+    unique: list[tuple[str, Path, Path]] = []
+    destinations: dict[Path, Path] = {}
+    for name, src, dst in plan:
+        key = dst.parent.resolve() / dst.name
+        source = src.resolve()
+        if key in destinations:
+            if source != destinations[key]:
+                raise RuntimeError(f"Conflicting sources for {key}: {destinations[key]} and {source}.")
+            continue
+        destinations[key] = source
+        unique.append((name, src, dst))
+    return unique
+
+
+def _retired_links(plan: list[tuple[str, Path, Path]]) -> list[tuple[str, Path, Path]]:
+    """Find obsolete same-name skill links directly into this checkout, even if dangling."""
+    retired: list[tuple[str, Path, Path]] = []
+    folders: dict[Path, str] = {}
+    current = set()
+    for name, src, dst in plan:
+        if name != "antigravity":
+            folders.setdefault(dst.parent, name)
+            current.add(dst.name)
+    for folder, name in folders.items():
+        if not folder.is_dir() or folder.resolve() == SKILLS_DIR.resolve():
+            continue
+        for dst in sorted(folder.glob("ms-*")):
+            if dst.name in current or not dst.is_symlink():
+                continue
+            src = SKILLS_DIR / dst.name
+            target = folder / os.readlink(dst)
+            # Do not follow a third party's indirect symlink, rename or alias.
+            if target.name == dst.name and target.parent.resolve() == SKILLS_DIR.resolve():
+                retired.append((name, src, dst))
+    return retired
+
+
 def _plan_install(plan: list[tuple[str, Path, Path]], *, force: bool) -> list[tuple[str, str, Path, Path, str]]:
     """Pre-validate every destination atomically before making any filesystem change."""
     ops: list[tuple[str, str, Path, Path, str]] = []
     errors: list[str] = []
     seen_parent_errs: set[tuple[str, str]] = set()
-    for name, src, dst in plan:
+    for name, src, dst in _unique_plan(plan):
         p_err = _check_parent_chain(dst)
         if p_err is not None:
             key = (name, p_err)
@@ -131,9 +171,14 @@ def _plan_install(plan: list[tuple[str, Path, Path]], *, force: bool) -> list[tu
 
 def _plan_uninstall(plan: list[tuple[str, Path, Path]]) -> list[tuple[str, str, Path, Path, str]]:
     ops: list[tuple[str, str, Path, Path, str]] = []
+    plan = _unique_plan(plan)
     for name, src, dst in plan:
+        if dst.name == src.name and dst.parent.resolve() == src.parent.resolve():
+            continue  # In-place checkout, even if a source skill is itself a link.
         if dst.is_symlink() and dst.exists() and Path(os.path.realpath(dst)) == src.resolve():
             ops.append((name, "unlink", src, dst, f"removed: {dst}"))
+    for name, src, dst in _retired_links(plan):
+        ops.append((name, "unlink", src, dst, f"removed retired skill link: {dst}"))
     return ops
 
 
@@ -149,7 +194,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Target runtime(s) to link (repeatable; 'all' links antigravity + claude + codex).",
     )
     parser.add_argument("--home", help="Optional override for home directory (defaults to ~).")
-    parser.add_argument("--uninstall", action="store_true", help="Remove symlinks pointing to this plugin.")
+    parser.add_argument("--uninstall", action="store_true", help="Remove links to this checkout, including retired skills. In-place clones are retained.")
     parser.add_argument("--status", action="store_true", help="Check link health across targets (read-only; exits 1 if any link is missing or unhealthy).")
     parser.add_argument("--force", action="store_true", help="Allow replacing live third-party symlinks during install (never deletes non-symlink paths).")
     parser.add_argument("--dry-run", action="store_true", help="Preview actions without modifying disk.")
@@ -191,8 +236,16 @@ def main(argv: list[str] | None = None) -> int:
             for sk in skills:
                 plan.append((name, sk, dest / sk.name))
 
+    try:
+        plan = _unique_plan(plan)
+        retired = [] if args.uninstall else _retired_links(plan)
+    except (OSError, RuntimeError) as exc:
+        print(f"ERROR: Cannot inspect destinations: {exc}", file=sys.stderr)
+        return 1
     if args.status:
-        unhealthy = 0
+        unhealthy = len(retired)
+        for name, src, dst in retired:
+            print(f"  [{name}] retired skill link: {dst} -> {src}")
         print(f"manuscript-studio link status ({len(skills)} skills from {PLUGIN_ROOT}):")
         for name, src, dst in plan:
             p_err = _check_parent_chain(dst)
@@ -206,7 +259,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  [{name}] {detail}")
         return 0 if unhealthy == 0 else 1
 
-    actions: list[str] = []
+    actions = [f"[{name}] retired skill link retained: {dst} (use --uninstall to remove owned links)"
+               for name, _, dst in retired]
     try:
         ops = _plan_uninstall(plan) if args.uninstall else _plan_install(plan, force=bool(args.force))
         for name, op, src, dst, msg in ops:
@@ -215,10 +269,9 @@ def main(argv: list[str] | None = None) -> int:
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     _create_symlink(src, dst)
                 elif op == "replace":
-                    tmp_link = dst.with_name(f".{dst.name}.tmp.{os.getpid()}")
-                    tmp_link.unlink(missing_ok=True)
+                    tmp_link = dst.with_name(f".{dst.name}.tmp.{secrets.token_hex(10)}")
+                    _create_symlink(src, tmp_link)
                     try:
-                        _create_symlink(src, tmp_link)
                         if os.name == "nt":
                             dst.unlink()
                         os.replace(tmp_link, dst)

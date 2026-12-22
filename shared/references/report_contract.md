@@ -10,10 +10,10 @@ All 12 specialist skills in `manuscript-studio` are **read-only on manuscript an
 
 | Operation in `SKILL.md` | Google Antigravity | Claude Code | OpenAI Codex CLI |
 |---|---|---|---|
-| **Spawn fresh subagent** | `invoke_subagent` (`TypeName: research` offline; `TypeName: self` for web/vision/report writing) | `Agent` / `Task` (`Explore` or read-only prompt offline; general-purpose with explicit read-only guardrail for web/vision/report writing) | `spawn_agent` (read-only/restricted prompt; if multi-agent is unavailable in the session, run waves/self-reviews sequentially in clean verification passes) |
+| **Spawn fresh subagent** | `invoke_subagent` (`TypeName: research` offline; `TypeName: self` for web/vision/report writing) | `Agent` / `Task` (`Explore` or read-only prompt offline; general-purpose with explicit read-only guardrail for web/vision/report writing) | `spawn_agent` (read-only/restricted prompt; if independent reviewers are unavailable, preserve the plan and coverage gap and leave verification pending) |
 | **Message / resume subagent** | `send_message` | Resume agent by ID / `SendMessage` | `send_input` (or follow-up turn) |
 | **Read / inspect PNG / edit** | `read_file` / `edit_file` | `Read` / `Edit` | File read / `view_image` / `apply_patch` |
-| **Web / literature search** | `search_web` | `WebSearch` / `WebFetch` | `web_search` |
+| **[Literature search](literature.md)** | Installed literature integrations first, then `search_web` for gaps | Installed literature integrations first, then `WebSearch` / `WebFetch` | Installed literature integrations first, then host web search such as `web_search` |
 | **Run CLI scripts** | `run_command` (`python3 ...`) | `Bash` (`python3 ...`) | `shell` (`python3 ...`) |
 
 ---
@@ -109,6 +109,8 @@ recommendation_count: 4
 ```
 *(Every file in `manuscript_files` must have a matching 64-char hex entry in `manuscript_sha256`; generate exact blocks via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <draft_path> [<supp_path> ...]`, and `agent`/`model`/`run_id` via `report_tools.py init-run`—never fabricate placeholder hashes. For `/ms-ingest`, also include `external_sources` and `external_sha256` generated via `report_tools.py hash --external <ext_files...>`. If a sibling `*.template.md` exists alongside a rendered `.md`, target the `*.template.md` source and note the companion rendered file.)*
 
+For `inventory`, pass `--manuscript` for each authorised live manuscript input. Without paths, hashes remain unchecked. Missing entries in an explicit set are flagged and never opened by inference from a report. Use `hash --absolute` (and `--external` separately for reviews) in coordinated runs. Match the absolute paths and hashes in the frozen plan exactly. Standalone reports can use relative names where unambiguous. For literature work include search provenance, limitations and the actual supporting passage or locator under the [literature protocol](literature.md).
+
 ### B. Executive Summary & Skill-Specific Tables
 A concise 3–6 sentence executive summary followed by any structured diagnostic tables required by that skill (e.g., Prior-Art Overlap Matrix, Reverse Outline, Word-Budget Savings Table, Statistical Audit Matrix).
 
@@ -131,6 +133,7 @@ Every actionable recommendation MUST use this exact heading and bullet schema so
 Field rules:
 - **ID:** `[PREFIX-01]`, `[PREFIX-02]`, ... unique within the report, matching the skill's assigned prefix.
 - **Priority:** `HIGH`, `MEDIUM`, or `LOW`.
+- Use one field per name. Write a single-line Status. Keep comments in the rationale. For Depends On, use `none` or comma-separated canonical IDs such as `CUT-01, SCR-02`.
 - **Status:** Always written as `proposed` by specialist skills. Humans may edit `proposed` to `approved` or `rejected` directly in the Markdown file before running `/ms-synthesize`, which honors those decisions automatically.
 - **Target:** `<filename> :: <section / Fig. N / Table N / script path>` using consistent section/figure names so `report_tools.py inventory` can detect cross-report target overlaps.
 - **Source (`/ms-ingest` required; optional elsewhere):** `- **Source:** \`<external_file> :: <section/ID>; ...\`` recording exact originating external review provenance on every `[EXT-NN]` card.

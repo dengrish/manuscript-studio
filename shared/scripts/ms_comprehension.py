@@ -7,11 +7,15 @@ PARTS = ("problem", "approach", "discoveries", "implications")
 TESTS = PARTS + ("connection",)
 GRADES = ("clear", "partial", "missed", "misread", "overclaim")
 PROMPT = (
-    "Read the entire main paper in order. Without looking back, explain it to a colleague "
-    "in your own words. What problem led to the work, what did the authors do, what did "
-    "they discover and what changes as a result? Connect the steps. Say what you cannot "
-    "tell and where you lost the thread. Do not guess or repair the argument."
+    "Read the entire main paper in order. Without looking back, what would you tell a colleague "
+    "about it? Use your own words. Say what you are unsure of."
 )
+FOLLOW_UP = {
+    "problem": "What question motivated the work? What could earlier approaches already do?",
+    "approach": "What did the authors do to address the unresolved part?",
+    "discoveries": "What did they find? Which evidence or comparison supports it?",
+    "implications": "What is the strongest conclusion the evidence supports? What remains uncertain?",
+}
 
 
 def assign(jobs, workers):
@@ -23,7 +27,7 @@ def assign(jobs, workers):
         # This worker has never seen the manuscript. Read before the audit brief.
         first.append(next(j for j in jobs if j["wave"] == 2))
     for job in first:
-        job["whole_read"] = dict(source="F1", prompt=PROMPT, parts=list(PARTS))
+        job["whole_read"] = dict(source="F1", prompt=PROMPT)
 
 
 def readers(plan):
@@ -102,7 +106,8 @@ def render(plan, key, received, decisions, outcome=None):
              "**Storytelling verdict — " + gate["verdict"].upper() + "**", "",
              f"{gate['independent_complete']} of {gate['scheduled']} assigned readings were complete and blind.",
              "A pass needs at least two fresh readers, complete independent readings from everyone "
-             "assigned and no unresolved gap. Section scores cannot compensate.", ""]
+             "assigned and no unresolved gap. Section scores cannot compensate.", "",
+             "A model readback tests interpretation under this protocol. It cannot establish human recall.", ""]
     if "whole_paper" in gate:
         lines += ["Whole paper **" + gate["whole_paper"] + "** · [Contribution, opening and recall](CONTRIBUTION.md)",
                   "", "The overall verdict also requires the intellectual advance and the applicable "
@@ -118,13 +123,18 @@ def render(plan, key, received, decisions, outcome=None):
         row = response["readback"]
         check = decisions["comprehension:" + tag]
         source = "eligible" if independent(response) else "excluded from scoring"
+        job = next(j for j in plan["jobs"] if j["id"] == tag)
+        staged = isinstance(job.get("after_account"), dict) and "parts" in job["after_account"]
+        label = ("Open-ended account before focused questions" if staged and independent(response)
+                 else "Prompted or unverified account")
         lines += [f"## [{tag}](inbox/{tag}.json) · {source} · {check['verdict']}", "",
                   f"Exposure {response['exposure']} · complete {row['complete']}", "",
-                  safe(row["account"]), "", "**First difficulty** — " + safe(row["breakdown"]), "",
-                  "| Question | Reader's words | Assessment | Reason |", "|---|---|---|---|"]
+                  f"**{label}**", "", safe(row["account"]), "",
+                  "**First difficulty** — " + safe(row["breakdown"]), ""]
         if check.get("recused"):
             lines += ["", "Adjudicator recused. " + safe(check["reason"]), ""]
             continue
+        lines += ["| Follow-up | Reader's words | Assessment | Reason |", "|---|---|---|---|"]
         for part in TESTS:
             item = check["assessment"][part]
             answer = row["parts"].get(part, "See the full account above.")

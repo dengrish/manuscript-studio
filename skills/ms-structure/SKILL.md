@@ -14,7 +14,7 @@ description: >-
 
 Audit the manuscript's overall narrative architecture, section-by-section presentation, cross-section flow, and Main-vs-Supplement placement, then recommend concrete structural rewrites (from targeted reordering up to full re-architecture when a much stronger story emerges). **Strictly read-only on manuscript files.**
 
-*(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md`; see `report_contract.md` §0 for cross-agent tool mappings.)*
+Resolve `<plugin_dir>` from the realpath of this skill file, two levels above its directory (`Path(skill_file).resolve().parents[2]`). See `report_contract.md` §0 for tool mappings.
 
 Read [the shared review and standalone procedure](../../shared/references/specialists.md) first. Use only the assigned rubric during coordinated work.
 
@@ -33,7 +33,7 @@ Follow the [placement protocol](../../shared/references/placement.md) and [four-
 ### Step 1 — Discover Bundle & Build Current Reverse Outline
 1. Locate `draft.md` (or `*.template.md`), `SUPPLEMENTARY*.md`, `REFERENCES*.md`, `COVER_LETTER.md` / `COVER_LETTER*.md` (if present), and any local `verify_*.py` (noting hard word/heading/legend caps).
 2. Use the [contribution hierarchy](../../shared/references/contribution.md) before restructuring. Distinguish the advance from its demonstrations. Map the prerequisites for the most consequential claim and for the hardest explanation. Check whether each appears before the reader needs it.
-3. Run `report_tools.py preflight --draft "<draft_path>" [--supp "<supp_path>" ...] [--refs "<refs_path>"] [--numbers "<numbers_json>"]` (read-only) to capture current Abstract, Main Body, Legend, and venue-telemetry counts plus active venue profile & archetype (`venue_guides.md`).
+3. Run `report_tools.py preflight --draft "<draft_path>" [--supp "<supp_path>" ...] [--refs "<refs_path>"] [--numbers "<numbers_json>"]` read-only with applicable caps. Report measured counts and warnings separately from the manually identified audience, genre, venue and article type. Cite the source of each binding limit. Mark unconfirmed targets as provisional. Preflight cannot infer venue fit.
 4. Build a **Current Reverse Outline & Vertical Spine Check** in the report:
    - Manuscript title + every `##` / `###` heading + every figure/table title (`Fig. N`, `Extended Data Fig. N`, `Table N`, or `<!-- FIGURE-PLACEHOLDER -->`);
    - One-sentence summary + word count per paragraph/subsection, noting logical bridges, abrupt jumps, or forward references;
@@ -43,9 +43,9 @@ Follow the [placement protocol](../../shared/references/placement.md) and [four-
 
 **Maximize scientific understanding per unit of reader effort.** Follow [clarity.md](../../shared/references/clarity.md). Compare actual alternatives throughout the main article and supplement, including each Results subsection. Add context when it prevents a misreading. In a coordinated review return the assigned entries to the coordinator. In a standalone review include the comparisons in this report and have the independent verifier perform the same reader check before seeing your preferred wording.
 
-Evaluate every section explicitly against [section_guidelines.md](../../shared/references/section_guidelines.md) (§§0–10) and the active venue profile in [venue_guides.md](../../shared/references/venue_guides.md):
+Apply [section_guidelines.md](../../shared/references/section_guidelines.md) and [venue_guides.md](../../shared/references/venue_guides.md) to the sections and genre in scope. For theory, trace definitions, dependent lemmas, proof, example and limits. Do not require empirical sections, figures or biological validation for a theorem. For an unresolved premise about prior work, request only a targeted [literature check](../../shared/references/literature.md) after independent readings lock, using relevant installed integrations first and public concepts only. Coordinate with `/ms-novelty` to avoid duplicate discovery.
 1. **Title, Headings, Subheadings & Figure Titles (§1):** Are Results headings declarative claims that narrate the arc on their own? Are figure titles crisp, honest, and aligned to all panels? Do headings fit venue character limits?
-2. **Abstract:** Compare the original and three complete abstract alternatives under the contribution protocol. Can a reader explain the problem, contribution, scope, strongest evidence and consequence within the applicable limit?
+2. **Abstract:** Compare the original and three complete abstract alternatives under the contribution protocol. Identify the different argument or lead in each. Flag any proposal that depends on a withheld claim. Can a reader explain the problem, contribution, scope, strongest evidence and consequence within the applicable limit?
 3. **Introduction:** Does each paragraph establish a necessary fact, gap, question or approach? Identify the shortest path to the discovery that still motivates it.
 4. **Results:** Can a reader follow the sequence from question through evidence and limitations? Where helpful, test a different order with a new opening and transitions. Identify:
    - Results better placed in a *different* Results section (e.g., merging fragmented subsections, splitting overloaded ones, or reordering to eliminate forward references);
@@ -59,7 +59,7 @@ Evaluate every section explicitly against [section_guidelines.md](../../shared/r
 1. Include a concise **Applied Guidelines Summary** highlighting the specific rubric principles most violated in this draft (for Vertical Spine, headings/figure titles, Intro, Results/archetype flow, Discussion, Legends/Tables, Methods/Supplements, and companion frontmatter).
 2. Compare the original with minimal, impact and clarity alternatives, even under the word limit. Show each opening, section and figure order, the claim that could be misunderstood, and the scientific cost of the sequence.
    - Reconstruct the alternative most likely to change the paper’s contribution from the evidence, including useful results now outside the main text.
-   - For the recommended version or hybrid provide a **Proposed Reverse Outline** and **Cross-Section Move Table** with dependencies, costs and reasons. A comparison can support retaining the original.
+   - Distinguish a reader preference from permission to rely on unverified evidence. For the recommended version or hybrid provide a **Proposed Reverse Outline** and **Cross-Section Move Table** with dependencies, costs and reasons. A comparison can support retaining the original.
 3. Emit structured Recommendation Cards (`[STR-01]`, `[STR-02]`, ...) using categories: `rewrite_title_headings`, `rewrite_section`, `reorder_sections`, `merge_or_split`, `move_results`, `move_to_supplement`, `promote_from_supplement`, `legend_structure`, `table_structure`, `methods_supplement_alignment`, `companion_frontmatter`, `full_rearchitecture` (plus optional `adjacent_insight`, 0–3 cap per `report_contract.md` §2C).
 
 ### Independent Self-Review checks

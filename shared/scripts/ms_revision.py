@@ -1,7 +1,7 @@
 """Comparing the revised argument, its evidence and independent reader responses."""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 import re
 
@@ -9,8 +9,8 @@ import ms_comprehension as story
 import ms_contribution as advance
 from ms_adjudication import exact, fields, refs, require, text
 from ms_clarity import sections
-from ms_core import read_text_utf8
-from ms_manuscript import meaning_changes, _extract_numeric_tokens
+from ms_core import read_text_utf8, scan_markdown
+from ms_manuscript import _VALUE, _extract_numeric_tokens, meaning_change_records, number_contexts, numeric_view
 from ms_transfers import protection_status, visible_paragraphs
 
 SIDES = ("previous","current")
@@ -18,13 +18,13 @@ FRESH = (*advance.OPENINGS, "whole1", "whole2")
 
 
 def inventory(files, key):
-    """Use unique body anchors before headings. Leave ambiguous counterparts explicit."""
-    prose = [dict(f,path=f[key]) for f in files if f["role"]!="figure" and f[key] and Path(f[key]).is_file()]
-    docs = {f["id"]: read_text_utf8(Path(f["path"])).splitlines() for f in prose}
+    """Use both unique body anchors and headings. Leave ambiguous counterparts explicit."""
+    prose = [dict(f,path=f[key]) for f in files if f["role"] in ("main","supplement") and f[key] and Path(f[key]).is_file()]
+    docs = {f["id"]: scan_markdown(read_text_utf8(Path(f["path"])))[0] for f in prose}
     items = {}
     for start, unit in sections(prose).items():
         source = docs[unit["source"]]
-        body = [" ".join(source[i-1].casefold().split()) for i in unit["content"]]
+        body = [" ".join(source[i-1].prose_text.casefold().split()) for i in unit["content"]]
         heading = " ".join(unit["title"].casefold().split())
         anchors = {("body"," ".join(body))}
         anchors.update(("line",line) for line in body if len(line.split()) >= 5)
@@ -32,7 +32,7 @@ def inventory(files, key):
             anchors.add(("heading",heading))
         items[f"{start}-{unit['end']}"] = anchors
     for f in files:
-        if f["role"]=="figure" and f[key] and Path(f[key]).is_file():
+        if f["role"] in ("figure","companion") and f[key] and Path(f[key]).is_file():
             items[f["id"]] = {("asset",f["id"])}
     return items
 
@@ -55,13 +55,16 @@ def counterparts(sides, overrides):
             for anchor in sides[k][unit]:
                 by_anchor[anchor][k].append((k,unit))
     edges = defaultdict(set)
+    conflicts = set()
     for kind in ("body","line","heading","asset"):
         for (category,_), nodes in by_anchor.items():
             if kind!=category or not all(len(nodes[k])==1 for k in SIDES):
                 continue
             left,right = [nodes[k][0] for k in SIDES]
-            if kind=="heading" and (left in edges or right in edges):
-                continue
+            if kind=="heading" and (edges[left] - {right} or edges[right] - {left}):
+                # A moved quotation can point to a different section than its heading.
+                # Preserve both hypotheses for the same reader and require adjudication.
+                conflicts.update((left, right))
             edges[left].add(right)
             edges[right].add(left)
     for side in SIDES:
@@ -76,7 +79,10 @@ def counterparts(sides, overrides):
                 members.add(node)
                 free[node[0]].remove(node[1])
                 pending.extend(edges[node])
-            groups.append({k:[u for u in sides[k] if (k,u) in members] for k in SIDES})
+            component = {k:[u for u in sides[k] if (k,u) in members] for k in SIDES}
+            if members & conflicts:
+                component.update(unmatched=True, conflict=True)
+            groups.append(component)
     if any(free.values()):
         # One reader sees all unidentified additions/omissions. Never zip by position.
         groups.append(dict(unmatched=True, **{k:[u for u in sides[k] if u in free[k]] for k in SIDES}))
@@ -87,16 +93,79 @@ def material(plan, bundle, retired):
     """Keep only cues and exact audit obligations in the private checkpoint."""
     prose = {}
     for side, key in zip(SIDES,("old","path")):
-        prose[side] = "\n\n".join(read_text_utf8(Path(f[key])) for f in plan["files"]
-                                    if f["role"]!="figure" and f[key] and Path(f[key]).is_file())
+        prose[side] = [read_text_utf8(Path(f[key])) for f in plan["files"]
+                       if f["role"] in ("main","supplement") and f[key] and Path(f[key]).is_file()]
     main = read_text_utf8(Path(plan["files"][0]["path"]))
     missing = protection_status(bundle.get("protected",[]), main)
-    tasks = {"change-"+str(i):v for i,v in enumerate(meaning_changes(*prose.values()),1)}
+    records = meaning_change_records(*prose.values())
+    tasks = {"change-"+str(i):v for i,v in enumerate(records,1)}
+    operands = {tag:records[description] for tag,description in tasks.items()}
     for cid, values in bundle.get("quantities",{}).items():
         for i, item in enumerate(values,1):
             tasks[f"{cid}.{i}"] = item
-    return dict(numeric=tasks, protected=missing, retired=retired,
+    return dict(numeric=tasks, numeric_operands=operands, protected=missing, retired=retired,
                 figure=[f["id"] for f in plan["files"] if f["role"]=="figure" and Path(f["path"]).is_file()])
+
+
+def _numeric_quotation(source, quote):
+    """Match a visible excerpt without allowing a cut through a signed number or percentage."""
+    source = re.sub(r"(!?\[[^\]]*\])\([^)]+\)", r"\1", source)
+    source = re.sub(r"https?://\S+", " ", source)
+    if quote not in source:
+        return False
+    # Compare token boundaries after exposing markup (e.g. − **12** is a single value).
+    visible, needle = numeric_view(source), numeric_view(quote)
+    if not needle:
+        return False
+    interior = {i for m in re.finditer(_VALUE, visible, re.I) for i in range(m.start()+1, m.end())}
+    # Do not let a fragment of an identifier (or group name) stand in for the value or entity.
+    pattern = (r"(?<!\w)" if needle[0].isalnum() else "") + re.escape(needle)
+    if needle[-1].isalnum():
+        pattern += r"(?!\w)"
+    return any(m.start() not in interior and m.end() not in interior
+               for m in re.finditer(pattern, visible))
+
+
+def _verify_numeric(tag, row, evidence, documents):
+    quotations = row.get("quotes", [row])
+    require(isinstance(quotations, list) and quotations and
+            ("quotes" not in row or not {"quote","file"}.intersection(row)),
+            tag+": supply file and quote or a nonempty quotes list.")
+    excerpts, values = [], Counter()
+    for item in quotations:
+        fields(item, ("file","quote"), tag+" check the revised comparison")
+        if documents is None:  # Prior sealed round, whose text may since have been revised.
+            continue
+        source, quote = documents.get(item["file"]), item["quote"]
+        require(source is not None, tag+": unknown or missing revised source.")
+        if isinstance(source,str):
+            require(_numeric_quotation(source, quote),
+                    tag+": locate the complete numeric quotation in visible revised text.")
+        else:
+            fields(item, ("visual_check",), tag+" rendered figure")
+        found = _extract_numeric_tokens(quote)
+        require(found, tag+": include a measured value in the quotation.")
+        values.update(found)
+        excerpts.append(quote)
+    if documents is None:
+        return
+    original = evidence["numeric"][tag]
+    if isinstance(original,dict):
+        if row["status"]=="preserved":
+            expected = _extract_numeric_tokens(original["value"])
+            require(expected and not (expected-values),
+                    tag+": cited text omits the original value. Justify and approve a correction.")
+        return
+    # The warning remains a human-readable string. Its revised operands are immutable
+    # obligations, including which group now has which value for a possible swap.
+    operands = evidence.get("numeric_operands",{}).get(tag)
+    require(operands, tag+": legacy alert without operands. Reopen this comparison from its snapshot.")
+    cues = number_contexts(excerpts)
+    for cue in operands["after"]:
+        require(cues[tuple(cue[:-1])][cue[-1]] > 0,
+                tag+": quote the revised comparison including "+str(cue)+".")
+    if row["status"]=="preserved":
+        fields(row, ("false_positive",), tag+" explain why the automatic cue is a false alarm")
 
 
 def audit(decision, evidence, unmatched, documents=None):
@@ -115,20 +184,7 @@ def audit(decision, evidence, unmatched, documents=None):
         if state in ("corrected","withdrawn"):
             fields(row, ("approval",), tag+" change authority")
         if state in ("preserved","corrected"):
-            fields(row, ("quote","file"), tag+" check the revised comparison")
-            if documents is not None:
-                source = documents.get(row["file"])
-                require(source is not None, tag+": unknown or missing revised source.")
-                if isinstance(source,str):
-                    require(row["quote"] in source and re.search(r"\d",row["quote"]),
-                            tag+": locate the numeric quotation in visible revised text.")
-                else:
-                    fields(row, ("visual_check",), tag+" rendered figure")
-                original = evidence["numeric"][tag]
-                if state=="preserved" and isinstance(original,dict):
-                    values = _extract_numeric_tokens(original["value"])
-                    require(not (values-_extract_numeric_tokens(row["quote"])),
-                            tag+": cited text omits the original value. Justify and approve a correction.")
+            _verify_numeric(tag, row, evidence, documents)
     absent = [k for k,v in evidence["protected"].items() if v=="absent"]
     for k,state in evidence["protected"].items():
         if state=="unqualified":
@@ -146,7 +202,7 @@ def audit(decision, evidence, unmatched, documents=None):
 
 def visible_sources(files):
     return {f["id"]:("\n\n".join(visible_paragraphs(read_text_utf8(Path(f["path"]))))
-                        if f["role"]!="figure" else True) for f in files if Path(f["path"]).is_file()}
+                        if f["role"]!="figure" else True) for f in files if f["role"]!="companion" and Path(f["path"]).is_file()}
 
 
 def reader_jobs(answers, gate, figure):
