@@ -52,7 +52,7 @@ Open every supplied image, SVG and rendered PDF page with a suitable viewer, inc
 4. **PNG ↔ Caption ↔ Source-Data ↔ Prose Parity:** Verify plotted numbers, panel letters, axis labels, units, UK/US spelling, and legend series match the caption, `Source_Data`, and Main Text 1-to-1. Flag any mismatch explicitly.
 
 ### Step 3 — Evaluate Figure Architecture & Author Structured Text Placeholders
-1. Check venue display-item limits (`venue_guides.md`) and whether each Main Figure justifies its real estate:
+1. Compare a verified worked example or conceptual illustration with an empirical panel or prose alone under the [contribution protocol](../../shared/references/contribution.md). Test whether the reader can explain the mechanism. Check venue display-item limits (`venue_guides.md`) and whether each Main Figure justifies its real estate:
    - Propose **adding a figure** (or splitting an overcrowded figure) when a headline result or workflow lacks visual grounding.
    - Propose **removing or demoting a figure** to Extended Data / Supplement (or `SHELVED_RESULTS.md`) when redundant or off-story.
    - **One visual question per Main panel:** Flag overpacked Main panels that cram multiple distinct analyses, cohorts, or sensitivity checks into one panel letter (forcing dense Main-Text narration and legend-cap bloat), and proactively demote secondary sub-panels to Extended Data, Supplement, or `SHELVED_RESULTS.md`.

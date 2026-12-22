@@ -32,7 +32,7 @@ Follow the [placement protocol](../../shared/references/placement.md) and [four-
 
 ### Step 1 — Discover Bundle & Build Current Reverse Outline
 1. Locate `draft.md` (or `*.template.md`), `SUPPLEMENTARY*.md`, `REFERENCES*.md`, `COVER_LETTER.md` / `COVER_LETTER*.md` (if present), and any local `verify_*.py` (noting hard word/heading/legend caps).
-2. Map the prerequisites for the most consequential claim and for the hardest explanation. Check whether each appears before the reader needs it.
+2. Use the [contribution hierarchy](../../shared/references/contribution.md) before restructuring. Distinguish the advance from its demonstrations. Map the prerequisites for the most consequential claim and for the hardest explanation. Check whether each appears before the reader needs it.
 3. Run `report_tools.py preflight --draft "<draft_path>" [--supp "<supp_path>" ...] [--refs "<refs_path>"] [--numbers "<numbers_json>"]` (read-only) to capture current Abstract, Main Body, Legend, and venue-telemetry counts plus active venue profile & archetype (`venue_guides.md`).
 4. Build a **Current Reverse Outline & Vertical Spine Check** in the report:
    - Manuscript title + every `##` / `###` heading + every figure/table title (`Fig. N`, `Extended Data Fig. N`, `Table N`, or `<!-- FIGURE-PLACEHOLDER -->`);
@@ -45,7 +45,7 @@ Follow the [placement protocol](../../shared/references/placement.md) and [four-
 
 Evaluate every section explicitly against [section_guidelines.md](../../shared/references/section_guidelines.md) (§§0–10) and the active venue profile in [venue_guides.md](../../shared/references/venue_guides.md):
 1. **Title, Headings, Subheadings & Figure Titles (§1):** Are Results headings declarative claims that narrate the arc on their own? Are figure titles crisp, honest, and aligned to all panels? Do headings fit venue character limits?
-2. **Abstract:** Can a reader explain the problem, contribution, scope, strongest evidence and consequence within the applicable limit?
+2. **Abstract:** Compare the original and three complete abstract alternatives under the contribution protocol. Can a reader explain the problem, contribution, scope, strongest evidence and consequence within the applicable limit?
 3. **Introduction:** Does each paragraph establish a necessary fact, gap, question or approach? Identify the shortest path to the discovery that still motivates it.
 4. **Results:** Can a reader follow the sequence from question through evidence and limitations? Where helpful, test a different order with a new opening and transitions. Identify:
    - Results better placed in a *different* Results section (e.g., merging fragmented subsections, splitting overloaded ones, or reordering to eliminate forward references);

@@ -13,6 +13,7 @@ import tempfile
 
 import ms_adjudication as audit
 import ms_clarity
+import ms_contribution as contribution
 import ms_comprehension as story
 from ms_core import read_text_utf8, sha256_file
 from ms_reports import (_default_global_config_path, _effective_config, parse_report,
@@ -248,7 +249,8 @@ def create(a, deep):
                          (f["role"] == "evidence" and job["wave"] in (2,3,4,6,7,8))
                          or (f["role"] == "external" and "ms-ingest" in job["skills"])]
     story.assign(assignments, a.workers)
-    plan = dict(schema=3, run=deep.parent.name, created=now(), venue=a.venue, workers=a.workers,
+    contribution.assign(assignments)
+    plan = dict(schema=4, run=deep.parent.name, created=now(), venue=a.venue, workers=a.workers,
                 parallel=min(a.parallel, a.workers), archive_excluded=a.no_archive, shorter_version=True,
                 skills=sorted(skills), sources=files, blocks=items,
                 sections=sections, jobs=assignments)
@@ -268,7 +270,7 @@ def load_plan(deep, live=True):
     path = deep/"plan.json"
     require(sha256_file(path) == read_text_utf8(deep/"plan.sha256").strip(), "Plan changed.")
     plan = read(path)
-    require(plan["run"] == deep.parent.name and plan["schema"] in (1, 2, 3), "Wrong run or schema.")
+    require(plan["run"] == deep.parent.name and plan["schema"] in (1, 2, 3, 4), "Wrong run or schema.")
     if live:
         for f in plan["sources"]:
             src = Path(f["path"])
@@ -277,15 +279,28 @@ def load_plan(deep, live=True):
     return plan
 
 
-def gate_id(deep, wave, plan):
+def reference(deep, plan, wave):
+    if plan["schema"] < 4:
+        return None
+    key = read(deep/"advance.json")
+    if wave == 8:
+        key["central"] = read(deep/"hierarchy.json")["roles"]["central"]
+    return key
+
+
+def gate_id(deep, wave, plan, private):
     if wave == 1 and plan["schema"] >= 3:
         key = read(deep/"story.json")
         story.validate_key(plan, key)
-        return digest([sha256_file(deep/"plan.json"), key])
+        inputs = [sha256_file(deep/"plan.json"), key]
+        if plan["schema"] >= 4:
+            contribution.validate_reference(plan, private, live=not (deep/"wave-1.json").exists())
+            inputs.append(private)
+        return digest(inputs)
     return sha256_file(deep/("plan.json" if wave == 1 else f"wave-{wave-1}.json"))
 
 
-def check_result(job, data, agents, gate):
+def check_result(job, data, agents, gate, private=None):
     tag = job["id"]
     require(isinstance(data, dict) and data.get("id") == tag, f"{tag}: wrong report ID")
     require(data.get("gate") == gate, f"{tag}: missing or stale input gate")
@@ -310,6 +325,7 @@ def check_result(job, data, agents, gate):
                     f"{tag}: report loss of blinding")
     if "whole_read" in job:
         story.validate_reader(job, data)
+    contribution.validate_reader(job, data, private)
     checks = data.get("findings")
     require(isinstance(checks, list), f"{tag}: findings must be an array, possibly empty")
     for f in checks:
@@ -426,6 +442,8 @@ def checks_for(plan, cards, claims=None):
         seats = sorted(work, key=lambda tag: len(work[tag]))
         for i, reader in enumerate(story.readers(plan)):
             work[seats[i % len(seats)]].append("comprehension:" + reader)
+        if plan["schema"] >= 4:
+            contribution.assign_checks(work, plan)
         return work
     # Assign every specialist (including zero-card reports), recommendation and placement.
     targets = ["claims"] + sorted(cards) + list(plan["skills"]) + ["placement:"+k for k in plan["blocks"]]
@@ -436,7 +454,7 @@ def checks_for(plan, cards, claims=None):
     return {tag:targets[i::len(final)] for i,tag in enumerate(final)}
 
 
-def adjudications(receipt, targets, received):
+def adjudications(receipt, targets, received, private):
     tag = receipt["id"]
     checks = receipt["checks"]
     require(set(checks)==set(targets), f"{tag}: verify every assigned target")
@@ -444,6 +462,7 @@ def adjudications(receipt, targets, received):
         require(isinstance(check,dict) and check.get("verdict") in ("pass","drop","hold")
                 and nonempty(check.get("reason")), f"{tag}: invalid check for {key}")
         audit.check(key, check)
+        contribution.check(key, check, received, private)
         if key.startswith("comprehension:"):
             story.validate_check(key, check, received[key.split(":")[1]])
         if key.startswith("clarity:"):
@@ -484,14 +503,19 @@ def gates(deep, plan, advance=False):
             require(not unexpected, f"Unexpected or premature responses: {sorted(unexpected)}")
         if not completed and not advance:
             break
-        gate = gate_id(deep, wave, plan)
+        private = reference(deep, plan, wave)
+        gate = gate_id(deep, wave, plan, private)
         if wave == 1 and plan["schema"] >= 3:
             prior["story"] = gate
         for job in group:
             tag = job["id"]
             receipt = read(deep/"inbox"/(tag+".json"))
-            check_result(job, receipt, agents, gate)
+            check_result(job, receipt, agents, gate, private)
             received[tag] = receipt
+        if wave == 6 and plan["schema"] >= 4:
+            hierarchy = read(deep/"hierarchy.json")
+            contribution.validate_hierarchy(plan, hierarchy, received)
+            prior["hierarchy"] = digest(hierarchy)
         if wave == 7:
             ledger = read(deep/"placements.json")
             moves = validate_placements(plan, ledger, received)
@@ -504,6 +528,10 @@ def gates(deep, plan, advance=False):
                 candidates = read(deep/"architectures.json")
                 audit.validate_candidates(candidates, claims)
                 prior.update(claims=digest(matrix), architectures=digest(candidates))
+                if plan["schema"] >= 4:
+                    proposals = read(deep/"presentation.json")
+                    contribution.validate_proposals(proposals, claims, private)
+                    prior["presentation"] = digest(proposals)
             else:
                 path = deep/"claims.md"
                 require(path.is_file() and not path.is_symlink() and nonempty(read_text_utf8(path)),
@@ -522,7 +550,10 @@ def gates(deep, plan, advance=False):
             prior["drafts"] = {s:sha256_file(deep/"drafts"/REPORTS[s]) for s in plan["skills"]}
         if wave == 8:
             for tag, targets in checks_for(plan, cards, claims).items():
-                decisions.update(adjudications(received[tag], targets, received))
+                decisions.update(adjudications(received[tag], targets, received, private))
+            if "abstracts:challenge" in decisions:
+                require(decisions["abstracts"]["order"] != decisions["abstracts:challenge"]["order"],
+                        "Vary the blinded abstract order between readers.")
             if claims is not None:
                 audit.reconcile(claims, decisions, cards, REC_ID_RE)
         prior[str(wave)] = digest([received[j["id"]] for j in group])
@@ -537,12 +568,20 @@ def gates(deep, plan, advance=False):
     return wave, received, cards, decisions
 
 
+def storytelling(deep, plan, received, decisions):
+    body = story.result(plan, received, decisions)
+    if plan["schema"] >= 4:
+        return contribution.integrate(body, plan, received, decisions, read(deep/"advance.json"))
+    return body
+
+
 def status(deep, plan):
     wave, received, cards, decisions = gates(deep, plan)
     group = [j for j in plan["jobs"] if j["wave"] == wave]
     claims = read(deep/"claims.json")["claims"] if wave == 8 and plan["schema"] >= 2 else None
     assigned = checks_for(plan, cards, claims) if wave == 8 else {}
-    gate = gate_id(deep, wave, plan) if group else None
+    private = reference(deep, plan, wave) if group else None
+    gate = gate_id(deep, wave, plan, private) if group else None
     pending = []
     errors = []
     agents = {}
@@ -555,9 +594,9 @@ def status(deep, plan):
         if path.exists():
             try:
                 receipt = read(path)
-                check_result(job, receipt, agents, gate)
+                check_result(job, receipt, agents, gate, private)
                 if wave == 8:
-                    adjudications(receipt, assigned[tag], received)
+                    adjudications(receipt, assigned[tag], received, private)
                 continue
             except ValueError as exc:
                 errors.append(str(exc))
@@ -565,7 +604,7 @@ def status(deep, plan):
         if wave == 8 and plan["schema"] >= 2:
             # Give the coordinator an explicit dispatch order, without revealing expected answers.
             item["read_first"] = [k for k in item["verify"]
-                                  if k.startswith(("clarity:", "competition")) or k == "shorter"]
+                                  if k.startswith(("clarity:", "competition", "abstracts")) or k == "shorter"]
             lenses = {prefix:skill for skill,prefix in SKILL_PREFIX_MAP.items()}
             item["skills"] = sorted({k if k in REPORTS else lenses.get(k.split("-")[0], "")
                                      for k in item["verify"]} - {""})
@@ -573,8 +612,9 @@ def status(deep, plan):
     state = "reviewing" if wave <= 8 else "ready for final reports"
     if (deep/"final.json").exists():
         state = "closed"
-    return dict(run=plan["run"], state=state,
-                comprehension=story.result(plan, received, decisions) if wave == 9 else None,
+    due = {6: "hierarchy.json", 7: "presentation.json"} if plan["schema"] >= 4 else {}
+    return dict(run=plan["run"], state=state, contribution_file_due=due.get(wave),
+                comprehension=storytelling(deep, plan, received, decisions) if wave == 9 else None,
                 wave=wave if group else None, workers=plan["workers"],
                 distinct_recorded=len(set(agents)-{0}), parallel=plan["parallel"],
                 jobs=len(plan["jobs"]), sealed=len(received), pending_this_wave=len(pending),
@@ -636,8 +676,14 @@ def publish_summary(deep, plan, results, ledger, decisions, cards):
         lines[7:7] = ["## Section clarity", "", "[Compare the wording and independent readings](CLARITY.md)",
                       "", " · ".join(f"{key.title()} {n}" for key,n in sorted(tally.items())), ""]
     if plan["schema"] >= 3:
-        outcome = story.result(plan, results, decisions)
-        publish_once(deep/"COMPREHENSION.md", story.render(plan, read(deep/"story.json"), results, decisions))
+        outcome = storytelling(deep, plan, results, decisions)
+        publish_once(deep/"COMPREHENSION.md", story.render(plan, read(deep/"story.json"), results, decisions, outcome))
+        if plan["schema"] >= 4:
+            hierarchy = read(deep/"hierarchy.json")
+            publish_once(deep/"CONTRIBUTION.md", contribution.render(
+                plan, read(deep/"advance.json"), hierarchy,
+                read(deep/"presentation.json"), results, decisions, outcome))
+            lines[7:7] = contribution.brief(hierarchy, decisions, outcome)
         lines[7:7] = ["## Whole-manuscript comprehension", "",
                       "[Storytelling verdict](COMPREHENSION.md) — **" + outcome["verdict"].upper() + "**",
                       "", f"{outcome['independent_complete']} complete blind readings. "
@@ -732,8 +778,10 @@ def close(deep, plan, check_only):
     if plan["schema"] >= 2:
         outputs.extend(["claims.md", "COMPETITION.md"])
     if plan["schema"] >= 3:
-        sealed["comprehension"] = story.result(plan, results, decisions)
+        sealed["comprehension"] = storytelling(deep, plan, results, decisions)
         outputs.append("COMPREHENSION.md")
+    if plan["schema"] >= 4:
+        outputs.append("CONTRIBUTION.md")
     for name in outputs:
         target = deep/name
         require(target.is_file() and not target.is_symlink(), f"Missing review output: {name}")
@@ -838,7 +886,8 @@ def run(args):
             result=dict(plan=str(deep/"plan.json"),workers=plan["workers"],parallel=plan["parallel"],
                         assignments=allocate(plan["workers"]),skills=plan["skills"],blocks=len(plan["blocks"]),
                         sections=plan["sections"], whole_readers=story.readers(plan),
-                        next_step="Write private deep/story.json before review-status. See comprehension.md.")
+                        opening_readers=contribution.openings(plan),
+                        next_step="Prepare deep/story.json and deep/advance.json before dispatch. See contribution.md.")
         else:
             plan=load_plan(deep,live=cmd!="review-receipts")
             if cmd=="review-advance":

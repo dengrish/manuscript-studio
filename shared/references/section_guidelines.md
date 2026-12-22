@@ -24,13 +24,8 @@ Before auditing individual sections, verify that the manuscript tells **one cohe
 
 ## 2. Abstract / Summary Paragraph
 
-- Follow the high-impact **6-move funnel** (Nature's 7-move Summary Paragraph if targeting flagship *Nature*):
-  1. **Broad context** (1 sentence accessible across disciplines);
-  2. **Specific context** (1–2 sentences narrowing to the exact problem);
-  3. **Knowledge gap / bottleneck** (1 crisp sentence starting with `However,` or `Yet,`);
-  4. **Main advance** (`Here we show/develop...`, stating exact system/cohort/method);
-  5. **Core quantified findings** (2–3 sentences with primary effect sizes, key comparators, and boundary conditions—skip secondary sweeps);
-  6. **Broader implication** (1 grounded sentence on what the advance enables, without brochure hype).
+- Let a reader identify what became possible, how the authors achieved it and which evidence supports it. Compare contribution-first, discovery-first and practical problem–solution openings under [the contribution protocol](contribution.md). Retain the original when it works better.
+- Context, gap, approach, evidence and consequence can appear in whichever order communicates the contribution most faithfully. Use only the numbers needed to establish scope and importance. A single decisive comparison may be enough. Keep essential qualifiers. Follow verified venue requirements without inventing a sentence template or a quota of findings.
 - Must stand completely alone: define non-universal acronyms at first use inside the Abstract (and redefine them at first use in the Main Text), avoid undefined pipeline jargon, and stay strictly within the venue word cap.
 
 ---

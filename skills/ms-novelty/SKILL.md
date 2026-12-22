@@ -15,7 +15,7 @@ Evaluate whether the manuscript's claims have been reported before, identify mis
 
 *(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md`; see `report_contract.md` §0 for cross-agent tool mappings.)*
 
-Read [the shared review and standalone procedure](../../shared/references/specialists.md) first. Use only the assigned rubric during coordinated work.
+Read [the shared review and standalone procedure](../../shared/references/specialists.md) first. Use only the assigned rubric during coordinated work. Supply the closest verified alternative, the precise difference and unresolved priority for the [contribution hierarchy](../../shared/references/contribution.md) after independent searching. Keep the authors’ interpretation out of the search brief.
 
 Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2, §5) and [venue_guides.md](../../shared/references/venue_guides.md) before starting.
 

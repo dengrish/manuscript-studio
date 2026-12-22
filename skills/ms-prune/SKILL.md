@@ -40,7 +40,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2
 
 ### Step 2 — Compare all six moves and the option to stay
 
-For every result, compare Main, Supplement and Archive in a placement table. Include promotions, retained contradictions, empty tiers, estimated gross and net change in words and panels, costs of promotions, and the strongest rejected alternative. Use these exact transfer categories for CUT cards, in both standalone and orchestrated reviews.
+Use the [contribution hierarchy](../../shared/references/contribution.md) to identify what supports or qualifies the central advance. An impressive demonstration may be secondary. Never demote a material caveat just because it complicates the pitch. For every result, compare Main, Supplement and Archive in a placement table. Include promotions, retained contradictions, empty tiers, estimated gross and net change in words and panels, costs of promotions, and the strongest rejected alternative. Use these exact transfer categories for CUT cards, in both standalone and orchestrated reviews.
 
 | From | To | Category |
 |---|---|---|

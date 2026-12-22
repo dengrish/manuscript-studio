@@ -54,10 +54,10 @@ def validate_reader(job, response):
             f"{tag}: declare the exposure of the first reading.")
 
 
-def validate_check(target, check, response):
+def validate_check(target, check, response, tests=TESTS):
     """A verified gap requires a concrete diagnosis even if every section passes."""
-    exact(check.get("assessment"), TESTS, target)
-    for part in TESTS:
+    exact(check.get("assessment"), tests, target)
+    for part in tests:
         assessment = check["assessment"][part]
         fields(assessment, ("reason",), target + " " + part)
         require(assessment.get("grade") in GRADES, f"{target}: invalid grade for {part}.")
@@ -70,7 +70,7 @@ def validate_check(target, check, response):
 
 
 def issues(check):
-    return [p for p in TESTS if check["assessment"][p]["grade"] != "clear"]
+    return [p for p, item in check["assessment"].items() if item["grade"] != "clear"]
 
 
 def independent(response):
@@ -96,13 +96,17 @@ def result(plan, received, decisions):
                 excluded=[t for t in tags if t not in eligible], failed=failed, held=held)
 
 
-def render(plan, key, received, decisions):
-    gate = result(plan, received, decisions)
+def render(plan, key, received, decisions, outcome=None):
+    gate = outcome or result(plan, received, decisions)
     lines = ["# Can a reader explain the whole paper?", "",
              "**Storytelling verdict — " + gate["verdict"].upper() + "**", "",
              f"{gate['independent_complete']} of {gate['scheduled']} assigned readings were complete and blind.",
              "A pass needs at least two fresh readers, complete independent readings from everyone "
              "assigned and no unresolved gap. Section scores cannot compensate.", ""]
+    if "whole_paper" in gate:
+        lines += ["Whole paper **" + gate["whole_paper"] + "** · [Contribution, opening and recall](CONTRIBUTION.md)",
+                  "", "The overall verdict also requires the intellectual advance and the applicable "
+                  "opening tests to pass. A strong full reading cannot clear a misleading abstract.", ""]
     if gate["verdict"] != "pass":
         lines += ["Withhold storytelling sign-off. Resolve the issues and repeat the test with "
                   "fresh readers before claiming success.", ""]

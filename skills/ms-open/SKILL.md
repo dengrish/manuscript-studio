@@ -32,7 +32,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2
 ## Procedure
 
 ### Step 1 — Unprimed Read of the Manuscript
-1. Read only the assigned material. For a Studio `whole_read`, first complete the isolated [whole-paper reading](../../shared/references/comprehension.md) before using this rubric. For a cold excerpt, record what you infer and stop there. A full standalone reading can include the supplied supplement afterwards.
+1. Read only the assigned material. For `opening_read` use only the assigned [opening exposure](../../shared/references/contribution.md) before this rubric. For a Studio `whole_read`, first complete the isolated [whole-paper reading](../../shared/references/comprehension.md) before using this rubric. For a cold excerpt, record what you infer and stop there. A full standalone reading can include the supplied supplement afterwards.
 2. For a full-paper assignment, read the draft end-to-end as a curious, skeptical scientist—not as a copyeditor—noting where your intuition perks up, where a deeper insight seems buried, or where an implicit assumption goes unchallenged.
 
 ### Step 2 — High-Altitude Open Provocations (Not a Mandatory Checklist)

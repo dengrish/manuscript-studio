@@ -8080,7 +8080,7 @@ class TestExternalReviewIngest(unittest.TestCase):
             rel: json.loads((PLUGIN_ROOT / rel).read_text(encoding="utf-8"))["version"]
             for rel in ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json")
         }
-        self.assertEqual(set(versions.values()), {"0.16.0"}, f"Manifest version mismatch: {versions}")
+        self.assertEqual(set(versions.values()), {"0.17.0"}, f"Manifest version mismatch: {versions}")
 
     def test_whole_manuscript_gate_contract_and_documented_examples(self) -> None:
         import ms_comprehension as story
@@ -8097,6 +8097,30 @@ class TestExternalReviewIngest(unittest.TestCase):
         story.validate_check("comprehension:W1-0001", check, receipt)
         self.assertEqual(story.issues(check), ["implications"])
         self.assertEqual(len(story.TESTS), 5)
+
+    def test_contribution_protocol_examples_validate_across_the_workflow(self) -> None:
+        import ms_contribution as stage
+        for skill in ("ms-studio", "ms-review", "ms-open", "ms-structure", "ms-figures",
+                      "ms-prune", "ms-novelty", "ms-synthesize"):
+            self.assertIn("contribution.md",(PLUGIN_ROOT/"skills"/skill/"SKILL.md").read_text(encoding="utf-8"))
+        refs=PLUGIN_ROOT/"shared/references"
+        self.assertNotIn("6-move funnel",(refs/"section_guidelines.md").read_text(encoding="utf-8"))
+        protocol=(refs/"contribution.md").read_text(encoding="utf-8")
+        key, opening, account, hierarchy, proposals, verdict = map(
+            json.loads, re.findall(r"~~~json\n(.*?)\n~~~",protocol,re.S))
+        with tempfile.TemporaryDirectory() as td:
+            manuscript=Path(td)/"test.md"
+            manuscript.write_text("\n".join((key["title"]["text"],key["abstract"]["text"],
+                                              key["figure"]["caption"])),encoding="utf-8")
+            plan={"sources":[dict(id="F1",path=str(manuscript),role="main"),dict(id="F3",role="evidence")],
+                  "blocks":{f"F1.{n}-{n}":{"tier":"main"} for n in (3,5,7)}}
+            stage.validate_reference(plan,key,True)
+            stage.validate_reader(dict(id="X",opening_read={"stage":"abstract"}),
+                                  dict(exposure="blind",opening=opening),key)
+            stage.validate_reader(dict(id="Y",after_account={}),dict(contribution=account),key)
+            stage.validate_hierarchy(plan,hierarchy,{"W5-0001":{}})
+            stage.validate_proposals(proposals,{"C1":{}},key)
+            stage.check("abstracts",verdict,{},key)
 
     def test_v0130_renumber_companion_ref_sync_and_supp_dash_diff_warning(self) -> None:
         with tempfile.TemporaryDirectory() as td:
