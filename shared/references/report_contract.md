@@ -70,6 +70,7 @@ Files written by `/ms-synthesize` (with `backups/` also written by `/ms-format` 
   - `PRE_FREEZE_RENDER_LOCK` — figure placeholders & `EXTERNAL_SYNC_REQUIRED` workbooks awaiting `/ms-figures render`;
   - `AUTHOR_SIGNOFF_ONLY` — `[AUTHOR TO INSERT: ...]` slots & licensing confirmations;
   - `SETTLED_DECISIONS` — accepted architectures and explicitly rejected proposals.
+- `regression/` — [Comparative regression review](regression.md) of actual drafts during synthesis. Preserve the private baseline, per-round assignments, locked readings, independent decisions, `REGRESSION.md` and `STRENGTHS.md` across archiving. Exclude from active specialist inventories and all blind materials.
 - `backups/<timestamp>/` — Pre-edit SHA-256-verified snapshot created via `report_tools.py snapshot` (written by `/ms-synthesize` as `<timestamp>/`, `/ms-format` as `pre_format_*`, and standalone `/ms-figures render` as `pre_render_*`).
 - `history/round_<YYYYMMDD_HHMMSS>/` — Processed reports archived by `report_tools.py archive-round` at the end of a completed synthesis round so the next iteration starts clean.
 

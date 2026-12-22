@@ -5,7 +5,8 @@ description: >-
   Choose the total review workforce with --workers N. Review scientific claims,
   code, figures, novelty and placement across the article, supplement and archive.
   Use --review-only for reports alone. Otherwise review the verified findings with
-  the author before a single controlled revision and independent final checks.
+  the author before a controlled revision. Agree --regression-workers N for the
+  separate blind comparison and targeted repairs before signing off a new draft.
 ---
 
 # Manuscript Studio
@@ -24,7 +25,8 @@ Read [ms-review](../ms-review/SKILL.md) and the [report contract](../../shared/r
 
 ## Revision and closeout
 
-- Only for authorised edits, load and run one [ms-synthesize](../ms-synthesize/SKILL.md) pass on the verified run. Resolve conflicts in the priorities before combining changes. Keep Gate 1 for the plan, backups, scientific checks and Gate 2 for experimental outcomes. Resolve changes in evidence before applying placement. Defer a promotion if verification is incomplete. Only the synthesizer edits manuscript files. Run the transfer receipts check, numerical and citation checks, then independent diff and cold-reader checks. Return the rollback instructions.
+- Agree a separate [post-synthesis comparison](../../shared/references/regression.md) budget before editing. Accept `--regression-workers N` or ask at Gate 1. Include the independent checks and possible rechecks in the estimate. The original review workforce does not authorise this panel. Review-only never opens it.
+- Only for authorised edits, load and run one [ms-synthesize](../ms-synthesize/SKILL.md) pass on the verified run. Resolve conflicts in the priorities before combining changes. Keep Gate 1 for the plan, backups, scientific checks and Gate 2 for experimental outcomes. Resolve changes in evidence before applying placement. Defer a promotion if verification is incomplete. Only the synthesizer edits manuscript files. Run the transfer receipts check, numerical and citation checks, then independent diff and cold-reader checks. Require the blind comparison with the frozen original, independent adjudication and up to two targeted repair cycles in total. Check `regression-check` before sign-off. Report any withheld verdict, remaining trade-offs and which draft the auditor would submit. Link `regression/REGRESSION.md` and `regression/STRENGTHS.md` with rollback instructions.
 - **Autonomous policy.** Only explicit `--autonomous` activates the synthesis skill's bounded automatic decisions. Keep locks, author rejections, source exclusions, verification and snapshot requirements. Resolve any unapproved material reorganisation with the author. A review worker count grants no experiment, external service, transmission, submission or publication permission.
 - **0-Active-Card Convergence Exit.** If the verified set contains no proposed or approved actions, report unresolved holds and skip edits. Report storytelling convergence only with a passing whole-paper verdict on the current text. If the user rejects every recommendation, record that decision through the existing all-rejected workflow. Never enter polish-only because workers are pending.
 - The standalone `/ms-format` utility remains optional outside the frozen review. Use `--render-figures` only with explicit permission in the final synthesis. Offer [ms-evolve](../ms-evolve/SKILL.md) for genuine plugin feedback only when plugin edits are enabled. Optional friction record in `<run_dir>/skill_feedback/ms-studio.md`.

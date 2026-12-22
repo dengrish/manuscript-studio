@@ -1216,10 +1216,13 @@ def cmd_archive_round(args: argparse.Namespace) -> int:
     if (rdir/"deep"/"plan.json").is_file() and not (rdir/"deep"/"final.json").is_file():
         print("ERROR: Finish the review before archiving its reports.", file=sys.stderr)
         return 1
-    if (rdir/"deep"/"plan.json").is_file() and (args.label or "").strip().casefold() == "converged":
-        # Import here because the review scheduler itself uses the report parser.
-        from ms_review import close, load_plan, location
-        try:
+    # Comparison records live outside the active reports. A frozen review alone
+    # cannot certify a revised draft. Preserve read-only and no-change archives.
+    try:
+        from ms_regression import verify_archive
+        compared = verify_archive(rdir, (args.label or "").strip().casefold())
+        if not compared and (rdir/"deep"/"plan.json").is_file() and (args.label or "").strip().casefold()=="converged":
+            from ms_review import close, load_plan, location
             deep = location(str(rdir))
             plan = load_plan(deep, live=False)
             if plan["schema"] >= 3:
@@ -1228,9 +1231,9 @@ def cmd_archive_round(args: argparse.Namespace) -> int:
                     raise ValueError("Editorial conflicts unresolved. Use --label reviewed.")
                 if verified["comprehension"]["verdict"] != "pass":
                     raise ValueError("Whole-manuscript comprehension did not pass. Use --label reviewed.")
-        except (ValueError, KeyError, TypeError, IndexError, RuntimeError, AttributeError) as exc:
-            print(f"ERROR: Cannot record convergence. {exc}", file=sys.stderr)
-            return 1
+    except (ValueError, KeyError, TypeError, IndexError, RuntimeError, AttributeError, OSError) as exc:
+        print(f"ERROR: Cannot record convergence or archive the revision. {exc}", file=sys.stderr)
+        return 1
     only_raw = getattr(args, "only", None) or []
     keep_raw = args.keep_file or []
     if only_raw and keep_raw:

@@ -6,10 +6,11 @@
 
 **Modular scientific manuscript review, analysis, and synthesis plugin for Markdown manuscripts — compatible with Google Antigravity, Claude Code, and OpenAI Codex.**
 
-## Manuscript Studio 0.18.0
+## Manuscript Studio 0.19.0
 
 `/ms-studio` and `/ms-review` use the same deep review. Choose the **number of distinct review workers**. If you omit it, Studio asks before dispatching anyone. Independent adjudicators count toward that total. The host manages actual agents. The coordinator and any later writing or release work are accounted for separately. A run can be read-only or proceed to a gated revision.
 
+- **Did the actual revision improve the paper?** Every changed synthesis draft gets a [comparative regression review](shared/references/regression.md). Independent readers compare both versions under neutral labels, look for lost strengths and check the whole paper and its sections. An independent auditor resolves objections across twelve dimensions. Up to two targeted repair cycles preserve scientific corrections. If improvement remains unclear, Studio withholds sign-off. Review-only runs stay unchanged.
 - **Which changes would make the paper stronger together?** The [editorial priorities](shared/references/deep_review.md#5-editorial-priorities) in `deep/SUMMARY.md` rank up to five verified changes, protect strong material, surface incompatible recommendations and identify analyses to skip.
 - Studio estimates workloads from manuscript size, review scope and evidence files, then distributes final checks using the actual claim and recommendation counts. An unresolved move holds dependent proposals. Unrelated verified changes can proceed.
 - **Can readers identify the advance?** Compare separate first impressions of the title, abstract, first figure with context and complete paper. Readers distinguish the contribution from its demonstrations and explain what they remember. A lucid article cannot rescue an opaque abstract. See the [contribution protocol](shared/references/contribution.md).
@@ -51,7 +52,7 @@
 | **`/ms-studio`** | Default orchestrator | Runs one eight-wave review with `--workers N` and optional `--parallel P`. Asks for the worker total if missing. Stops after review when locked or given `--review-only`. Otherwise uses one gated synthesis. |
 | **`/ms-review`** | Read-only orchestrator | Freezes the selected files, coordinates the same eight waves, checks each report and records recommendations, unresolved disputes, placements and prior work. Supports resumable runs, specialist presets and `--external` material. |
 | **`/ms-format`** | Mechanical normalizer | Normalizes headings, `<!-- END-ABSTRACT -->`, bold pipe-delimited captions, explicit display prefixes, and `References` to [manuscript_format.md](shared/references/manuscript_format.md). Zero prose/citation/number changes; enforces write locks, `snapshot`, `audit-diff --strict-no-numeric-change` (auto-rollback), diff audit, and `--dry-run`. |
-| **`/ms-synthesize`** | Single executing writer | Synthesizes active `<run_dir>` reports in causality order: `SYNTHESIS_PLAN.md` (Gate 1) → `snapshot` → Stage 1 compute/tool fixes + diagnostics (`EXPERIMENT_LOG.md`, Gate 2) → cuts (`SHELVED_RESULTS.md`) → structural/literature/peer-review/placeholder edits → `scidedense` + `/sciwrite` + `/humanizer` polish → `renumber`, `audit-diff`, diff review, `IMPLEMENTATION_LOG.md`, and `archive-round`. Also supports zero-report polish-only mode (see below). |
+| **`/ms-synthesize`** | Single executing writer | Synthesizes active `<run_dir>` reports in causality order: `SYNTHESIS_PLAN.md` (Gate 1) → `snapshot` → Stage 1 compute/tool fixes + diagnostics (`EXPERIMENT_LOG.md`, Gate 2) → cuts (`SHELVED_RESULTS.md`) → structural/literature/peer-review/placeholder edits → `scidedense` + `/sciwrite` + `/humanizer` polish → `renumber`, `audit-diff`, independent checks, blind comparison and targeted repairs, `IMPLEMENTATION_LOG.md`, and `archive-round`. Also supports zero-report polish-only mode (see below). |
 | **`/ms-evolve`** | Optional plugin updater | Strictly read-only on manuscript files; sole skill allowed to edit `manuscript-studio`. Triages `<run_dir>/skill_feedback/*.md` (and legacy flat `manuscript_reports/skill_feedback/*.md`) or user feedback, applying approved patches under `unittest` + diff-audit gates. |
 
 ---
@@ -60,7 +61,7 @@
 
 ~~~text
 /ms-studio --workers 100 --parallel 8 --review-only
-/ms-studio --workers 200
+/ms-studio --workers 200 --regression-workers 30
 /ms-review --workers 40
 /ms-prune
 ~~~
@@ -71,9 +72,12 @@ Read the decision brief, `deep/SUMMARY.md`, the transfer matrix in `deep/PLACEME
 
 Studio completes review before the author decides on revisions. You may still run individual specialist skills, render figures explicitly, or use standalone utilities on earlier reports.
 
+For synthesis, agree the comparison panel separately before editing. The example reserves 30 additional comparison readers beyond the 200 review workers. Budget independent release checks separately. The host manages dispatch, anonymisation and scientific judgment. `regression/REGRESSION.md` records the submission preference, trade-offs and checks. `regression/STRENGTHS.md` preserves specific strengths for future adjudication after blind readings are locked.
+
 ## Shared Deterministic CLI (`shared/scripts/report_tools.py`)
 
-Pure Python 3.9+ stdlib (`report_tools.py` over `ms_review.py`, `ms_core.py`, `ms_reports.py`, `ms_manuscript.py`, `ms_renumber.py`):
+Pure Python 3.9+ stdlib (`report_tools.py` over `ms_review.py`, `ms_regression.py`, `ms_core.py`, `ms_reports.py`, `ms_manuscript.py`, `ms_renumber.py`):
+- `regression-plan`, `regression-open`, `regression-status`, `regression-lock`, `regression-finish` and `regression-check` manage the [post-synthesis comparison](shared/references/regression.md) and its release checks.
 - `review-plan`, `review-status`, `review-advance`, `review-finish` and `review-receipts` manage the frozen plan, wave gates, sign-off and transfer checks. See [the workflow](shared/references/deep_review.md).
 - `init-run --reports-root <dir> [--agent <name>] [--model <id>] [--label <tag>]` — Creates a timestamped, agent/model-labeled `<run_dir>`, writes `run_meta.json`, and prints frontmatter provenance lines.
 - `hash [--external] <files...>` — Emits YAML `manuscript_files`/`manuscript_sha256` (or `external_sources`/`external_sha256` for `/ms-ingest`) frontmatter blocks.
