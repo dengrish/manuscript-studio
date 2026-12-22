@@ -1224,6 +1224,8 @@ def cmd_archive_round(args: argparse.Namespace) -> int:
             plan = load_plan(deep, live=False)
             if plan["schema"] >= 3:
                 verified = close(deep, load_plan(deep), check_only=True)
+                if verified.get("coherent") is False:
+                    raise ValueError("Editorial conflicts unresolved. Use --label reviewed.")
                 if verified["comprehension"]["verdict"] != "pass":
                     raise ValueError("Whole-manuscript comprehension did not pass. Use --label reviewed.")
         except (ValueError, KeyError, TypeError, IndexError, RuntimeError, AttributeError) as exc:

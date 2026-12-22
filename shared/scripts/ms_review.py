@@ -13,9 +13,10 @@ import tempfile
 
 import ms_adjudication as audit
 import ms_clarity
+import ms_transfers
 import ms_contribution as contribution
 import ms_comprehension as story
-from ms_core import read_text_utf8, sha256_file
+from ms_core import read_text_utf8, sha256_file, scan_markdown
 from ms_reports import (_default_global_config_path, _effective_config, parse_report,
                         SKILL_PREFIX_MAP, SKIP_NAMES, REC_ID_RE)
 
@@ -63,7 +64,7 @@ WAVES = (
         ("prune", "Find decisive evidence buried in the supplement or archive."),
         ("prune", "Protect controls and challenge every proposed transfer or keep."),
         ("figures", "Independently decode rendered displays and try a simpler encoding."))),
-    ("Independent adjudication", 12, (
+    ("Independent adjudication", None, (
         ("", "Challenge evidence and proposed changes against the frozen sources."),
         ("", "Look for suppressed caveats, false alarms, duplication and missing dependencies."),
         ("", "Check the strongest alternative placement for every disputed item."),
@@ -131,43 +132,54 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def allocate(n):
-    """One seat per wave, then largest remainders. Small teams reuse early seats."""
+def allocate(n, blocks=0, sections=0, evidence=0, skills=0):
+    """Estimate verification work before claims exist. Keep all eight waves inside N."""
     require(type(n) is int and n >= 1, "Choose a positive integer worker count.")
-    extra = max(n - 8, 0)
-    counts = [1 + extra * row[1] // 100 for row in WAVES]
-    order = sorted(range(8), key=lambda i: -(extra * WAVES[i][1] % 100))
-    for i in order[:max(n - sum(counts), 0)]:
+    if n < 8:
+        return [1]*8
+    # Reserve distinct abstract, architecture, shorter and section comparisons first.
+    # Allow for ~one claim and one proposal per section, then balance actual checks in W8.
+    checks = blocks + 3*sections + skills + evidence
+    reserve = max(6, (checks+23)//24, (n+7)//8)
+    final = min(n-7, max(1, 2*n//5), reserve)
+    extra = n - 7 - final
+    weights = [row[1] for row in WAVES[:-1]]
+    weights[2] += min(12, evidence)
+    weights[6] += min(12, (blocks + sections)//50)
+    total = sum(weights)
+    counts = [1 + extra*w//total for w in weights]
+    for i in sorted(range(7), key=lambda i: -(extra*weights[i] % total))[:n-final-sum(counts)]:
         counts[i] += 1
-    return counts
+    return counts + [final]
 
 
 def blocks(files):
-    """Stable line locators for placement. These are review units, not inferred claims."""
+    """Keep immutable manuscript ranges. References and production metadata have separate audits."""
     out = {}
     for src in files:
         kind = src["role"]
         if kind not in TIERS:
             continue
-        lines = read_text_utf8(Path(src["path"])).splitlines()
+        lines = scan_markdown(read_text_utf8(Path(src["path"])))[0]
+        active = {x.lineno for x in ms_clarity.relevant(lines)}
         start = None
-        for line_num, line in enumerate(lines + [""], 1):
-            if line.strip():
+        for n in range(1, len(lines)+2):
+            if n in active and lines[n-1].clean_text.strip():
                 if start is None:
-                    start = line_num
+                    start = n
             elif start is not None:
-                text = "\n".join(lines[start-1:line_num-1])
-                if not re.fullmatch(r"#{1,6}\s+[^\n]+", text):
-                    key = f"{src['id']}.{start}-{line_num-1}"
-                    out[key] = {"tier": kind, "words": len(text.split()), "digest": digest(text)}
+                text = "\n".join(x.text for x in lines[start-1:n-1])
+                if any(not x.heading_level or "|" in x.clean_text for x in lines[start-1:n-1]):
+                    key = f"{src['id']}.{start}-{n-1}"
+                    out[key] = {"tier":kind, "words":len(text.split()), "digest":digest(text)}
                 start = None
     require(any(b["tier"] == "main" for b in out.values()), "Draft contains no reviewable blocks.")
     return out
 
 
-def jobs(n, items, skills):
+def jobs(n, items, skills, counts=None):
     out = []
-    for wave, count in enumerate(allocate(n), 1):
+    for wave, count in enumerate(counts or allocate(n, len(items), skills=len(skills)), 1):
         name, _, questions = WAVES[wave-1]
         tasks = [dict(skill="ms-"+role if role else "", question=q)
                  for role, q in questions
@@ -240,7 +252,8 @@ def create(a, deep):
         skills.add("ms-tool")
     items = blocks(files)
     sections = ms_clarity.sections(files)
-    assignments = jobs(a.workers, items, skills)
+    counts = allocate(a.workers, len(items), len(sections), len(a.evidence), len(skills))
+    assignments = jobs(a.workers, items, skills, counts)
     writers = [job for job in assignments if job["wave"] == 7]
     for i, job in enumerate(writers):
         job["clarity"] = list(sections)[i::len(writers)]
@@ -250,7 +263,7 @@ def create(a, deep):
                          or (f["role"] == "external" and "ms-ingest" in job["skills"])]
     story.assign(assignments, a.workers)
     contribution.assign(assignments)
-    plan = dict(schema=4, run=deep.parent.name, created=now(), venue=a.venue, workers=a.workers,
+    plan = dict(schema=5, allocation=counts, run=deep.parent.name, created=now(), venue=a.venue, workers=a.workers,
                 parallel=min(a.parallel, a.workers), archive_excluded=a.no_archive, shorter_version=True,
                 skills=sorted(skills), sources=files, blocks=items,
                 sections=sections, jobs=assignments)
@@ -270,7 +283,7 @@ def load_plan(deep, live=True):
     path = deep/"plan.json"
     require(sha256_file(path) == read_text_utf8(deep/"plan.sha256").strip(), "Plan changed.")
     plan = read(path)
-    require(plan["run"] == deep.parent.name and plan["schema"] in (1, 2, 3, 4), "Wrong run or schema.")
+    require(plan["run"] == deep.parent.name and plan["schema"] in (1, 2, 3, 4, 5), "Wrong run or schema.")
     if live:
         for f in plan["sources"]:
             src = Path(f["path"])
@@ -334,7 +347,8 @@ def check_result(job, data, agents, gate, private=None):
         require(f.get("verdict") in ("keep","fix","test","hold","dispute"),
                 f"{tag}: invalid finding verdict")
     if job["wave"] == 8:
-        require(data["exposure"] == "informed", f"{tag}: the final check must review draft findings")
+        require(data["exposure"] in ("informed", "compromised"),
+                f"{tag}: the final check must review draft findings or disclose compromised access")
         require(isinstance(data.get("checks"), dict), f"{tag}: missing checks")
     agents[slot] = agent
 
@@ -379,6 +393,8 @@ def validate_placements(plan, rows, received):
                     err+": material counterevidence must stay visible with the claim")
         if src == "archive" or dest == "main":
             require(row["status"]=="verified", err+": reverify before promotion")
+        if plan.get("schema",1) >= 5:
+            ms_transfers.destination(plan,row)
         moves[card] = src + "_to_" + dest
     missing = plan["blocks"].keys() - used
     require(not missing, f"Unassessed source blocks: {sorted(missing)[:10]}")
@@ -438,6 +454,8 @@ def shorter_version_digest(deep):
 
 def checks_for(plan, cards, claims=None):
     if plan["schema"] >= 2:
+        if plan["schema"] >= 5:
+            return audit.balanced_checks(plan, cards, claims, story.readers(plan), contribution.openings(plan))
         work = audit.assignments(plan, cards, claims)
         seats = sorted(work, key=lambda tag: len(work[tag]))
         for i, reader in enumerate(story.readers(plan)):
@@ -457,6 +475,9 @@ def checks_for(plan, cards, claims=None):
 def adjudications(receipt, targets, received, private):
     tag = receipt["id"]
     checks = receipt["checks"]
+    if receipt.get("exposure") == "compromised":
+        require(not checks, f"{tag}: record recusal with empty checks and explain exposure in the summary")
+        return {k:dict(verdict="hold", reason=receipt["summary"], recused=True) for k in targets}
     require(set(checks)==set(targets), f"{tag}: verify every assigned target")
     for key, check in checks.items():
         require(isinstance(check,dict) and check.get("verdict") in ("pass","drop","hold")
@@ -521,7 +542,7 @@ def gates(deep, plan, advance=False):
             moves = validate_placements(plan, ledger, received)
             cards = reports(deep/"drafts", plan, moves)
             if plan["schema"] >= 2:
-                check_dependencies(cards, complete=False)
+                check_dependencies(cards, complete=plan["schema"] >= 5)
                 require((deep/"claims.json").is_file(), "Write the scientific claim matrix in claims.json.")
                 matrix = read(deep/"claims.json")
                 claims = audit.validate_claims(plan, matrix, received, cards, ledger)
@@ -530,7 +551,7 @@ def gates(deep, plan, advance=False):
                 prior.update(claims=digest(matrix), architectures=digest(candidates))
                 if plan["schema"] >= 4:
                     proposals = read(deep/"presentation.json")
-                    contribution.validate_proposals(proposals, claims, private)
+                    contribution.validate_proposals(proposals, claims, private, plan["schema"])
                     prior["presentation"] = digest(proposals)
             else:
                 path = deep/"claims.md"
@@ -551,11 +572,21 @@ def gates(deep, plan, advance=False):
         if wave == 8:
             for tag, targets in checks_for(plan, cards, claims).items():
                 decisions.update(adjudications(received[tag], targets, received, private))
-            if "abstracts:challenge" in decisions:
+            if plan["schema"] >= 5:
+                for key, row in comparisons.items():
+                    check = decisions["clarity:"+key]
+                    if "keep" in row and check["verdict"] == "pass":
+                        require(check["choice"] == "original" and check["preserved"],
+                                f"{key}: a keep requires independent confirmation or a hold.")
+                blockers = blocking_checks(plan, decisions)
+                require(not blockers, "Final wave remains unsealed. Mandatory coverage missing: "
+                        + ", ".join(blockers) + ". Preserve dissent and resolve coverage before approval.")
+            if "abstracts:challenge" in decisions and not any(
+                    decisions[k].get("recused") for k in ("abstracts","abstracts:challenge")):
                 require(decisions["abstracts"]["order"] != decisions["abstracts:challenge"]["order"],
                         "Vary the blinded abstract order between readers.")
             if claims is not None:
-                audit.reconcile(claims, decisions, cards, REC_ID_RE)
+                audit.reconcile(claims, decisions, cards, REC_ID_RE, ledger if plan["schema"] >= 5 else ())
         prior[str(wave)] = digest([received[j["id"]] for j in group])
         if completed:
             require(read(seal)["digests"] == prior, f"Wave {wave} changed after sign-off.")
@@ -571,8 +602,15 @@ def gates(deep, plan, advance=False):
 def storytelling(deep, plan, received, decisions):
     body = story.result(plan, received, decisions)
     if plan["schema"] >= 4:
-        return contribution.integrate(body, plan, received, decisions, read(deep/"advance.json"))
+        outcome = contribution.integrate(body, plan, received, decisions, read(deep/"advance.json"))
+        if any(d.get("recused") for d in decisions.values()) and outcome["verdict"]=="pass":
+            outcome["verdict"] = "inconclusive"
+        return outcome
     return body
+
+
+def blocking_checks(plan, decisions):
+    return [k for k in ["claims", *plan["skills"]] if k in decisions and decisions[k]["verdict"]!="pass"]
 
 
 def status(deep, plan):
@@ -596,7 +634,9 @@ def status(deep, plan):
                 receipt = read(path)
                 check_result(job, receipt, agents, gate, private)
                 if wave == 8:
-                    adjudications(receipt, assigned[tag], received, private)
+                    checks = adjudications(receipt, assigned[tag], received, private)
+                    if plan["schema"] >= 5:
+                        errors.extend(f"{tag}: unresolved coverage for {k}" for k in blocking_checks(plan, checks))
                 continue
             except ValueError as exc:
                 errors.append(str(exc))
@@ -605,6 +645,8 @@ def status(deep, plan):
             # Give the coordinator an explicit dispatch order, without revealing expected answers.
             item["read_first"] = [k for k in item["verify"]
                                   if k.startswith(("clarity:", "competition", "abstracts")) or k == "shorter"]
+            if plan["schema"] >= 5:
+                item["overlap_risk"] = len({key.split(":")[0] for key in item["read_first"]}) > 1
             lenses = {prefix:skill for skill,prefix in SKILL_PREFIX_MAP.items()}
             item["skills"] = sorted({k if k in REPORTS else lenses.get(k.split("-")[0], "")
                                      for k in item["verify"]} - {""})
@@ -618,6 +660,8 @@ def status(deep, plan):
                 wave=wave if group else None, workers=plan["workers"],
                 distinct_recorded=len(set(agents)-{0}), parallel=plan["parallel"],
                 jobs=len(plan["jobs"]), sealed=len(received), pending_this_wave=len(pending),
+                priorities_due=wave == 9 and plan["schema"] >= 5 and not (deep/"final.json").exists(),
+                verification_load={tag:len(keys) for tag,keys in assigned.items()},
                 errors=errors, withhold=[k for k in cards if k in decisions and decisions[k]["verdict"] != "pass"],
                 next_batch=pending[:plan["parallel"]])
 
@@ -629,7 +673,8 @@ def checked_reports(deep, plan):
     moves = validate_placements(plan, ledger, results)
     final = reports(deep.parent, plan, moves, True)
     for k, card in final.items():
-        require(k in original and decisions[k]["verdict"]=="pass", f"{k}: no independent pass.")
+        require(k in original and decisions[k]["verdict"]=="pass",
+                f"{k}: no independent pass. " + decisions.get(k,{}).get("reason",""))
         fields = card["fields"]
         require(card["title"] == original[k]["title"] and
                 {a:b for a,b in fields.items() if a not in ("Status","Self-Review Check")} ==
@@ -648,7 +693,7 @@ def checked_reports(deep, plan):
     return results, ledger, decisions, final
 
 
-def publish_summary(deep, plan, results, ledger, decisions, cards):
+def publish_summary(deep, plan, results, ledger, decisions, cards, priorities=()):
     """Render a compact, stable evidence index. Individual checks remain in the inbox."""
     lines = ["# Review coverage", "", plan["venue"], "",
              f"{plan['workers']} worker identities, {len(results)} assignments and {len(cards)} verified cards.",
@@ -689,6 +734,7 @@ def publish_summary(deep, plan, results, ledger, decisions, cards):
                       "", f"{outcome['independent_complete']} complete blind readings. "
                       + ("This applies only to the frozen manuscript." if outcome["verdict"] == "pass"
                          else "Withhold storytelling sign-off regardless of section scores."), ""]
+    lines[7:7] = priorities
     for row in ledger:
         src=plan["blocks"][row["ids"][0]]["tier"]
         card=row.get("card")
@@ -770,8 +816,14 @@ def close(deep, plan, check_only):
     sealed = dict(reports=approved_content, plan=sha256_file(deep/"plan.json"),
                   wave8=sha256_file(deep/"wave-8.json"))
     check_only = check_only or (deep/"final.json").exists()
+    priorities = []
+    if plan["schema"] >= 5:
+        data = read(deep/"priorities.json")
+        priorities = audit.editorial(data, cards, decisions, REC_ID_RE)
+        sealed["priorities"] = digest(data)
+        sealed["coherent"] = data["coherent"]
     if not check_only:
-        publish_summary(deep, plan, results, ledger, decisions, cards)
+        publish_summary(deep, plan, results, ledger, decisions, cards, priorities)
     outputs = ["SUMMARY.md", "PLACEMENT.md"]
     if "sections" in plan:
         outputs.append("CLARITY.md")
@@ -800,14 +852,14 @@ def close(deep, plan, check_only):
         else:
             stats["kept"] += 1
     return dict(workers=plan["workers"],jobs=len(results),cards=len(cards),placement_groups=len(ledger),
-                comprehension=sealed.get("comprehension"),
+                comprehension=sealed.get("comprehension"),coherent=sealed.get("coherent"),
                 clarity=ms_clarity.counts(plan,decisions) if "sections" in plan else None,
                 placement_summary=stats,exposure=collections.Counter(r["exposure"] for r in results.values()),
                 unresolved=[k for k,v in decisions.items() if v["verdict"]=="hold"],
                 dropped=[k for k,v in decisions.items() if v["verdict"]=="drop"])
 
 
-def receipts(deep, plan, path):
+def receipts(deep, plan, path, before=None):
     """Check proposed edits against cited destinations. This command never edits a manuscript."""
     close(deep,plan,True)
     rows=read(deep/"placements.json")
@@ -841,6 +893,7 @@ def receipts(deep, plan, path):
             additions.append(content[src["size"]:].decode("utf-8-sig"))
         elif not plan["archive_excluded"] and p.is_file():
             additions.append(read_text_utf8(p))
+    old = None
     for card, r in moved.items():
         rec=receipt[card]
         require(isinstance(rec,dict) and nonempty(rec.get("reason")), f"{card}: missing receipt reason")
@@ -851,10 +904,16 @@ def receipts(deep, plan, path):
         terms=rec.get("anchors")
         require(isinstance(terms,list) and terms and all(nonempty(t) for t in terms),
                 f"{card}: missing destination anchors")
-        files=[read_text_utf8(p) for p in paths[r["to"]] if p.is_file() and not p.is_symlink()]
+        if plan["schema"] >= 5:
+            if old is None:
+                old = ms_transfers.snapshot(before,plan)
+            files = ms_transfers.verify(plan,r,rec,old)
+        else:
+            files = additions if r["to"]=="archive" else [
+                read_text_utf8(p) for p in paths[r["to"]] if p.is_file() and not p.is_symlink()]
         if r["to"]=="archive":
-            files=[]
-            for text in additions:
+            appended,files=files,[]
+            for text in appended:
                 for chunk in re.split(r"(?m)(?=^## \[CUT-\d{2,4}\])",text):
                     if chunk.startswith(f"## [{card}]") and "### Verbatim Shelved Content" in chunk:
                         files.append(chunk.split("### Verbatim Shelved Content",1)[1])
@@ -872,7 +931,13 @@ def receipts(deep, plan, path):
             require(nonempty(rec.get("qualifier")) and rec["qualifier"] in read_text_utf8(paths["main"][0]),
                     f"{card}: missing main-text qualification")
         if plan["blocks"][r["ids"][0]]["tier"]=="archive":
-            require(any(f"Restored [{card}] to {r['to']}" in body for body in additions),
+            logs = additions
+            if plan["schema"] >= 5:
+                ids = {key.split(".")[0] for key in r["ids"]}
+                logs = [additions[i] for i,src in enumerate(f for f in plan["sources"] if f["role"]=="archive")
+                        if src["id"] in ids]
+            recorded = [f"Restored [{card}] to {r['to']}" in body for body in logs]
+            require(recorded and (all(recorded) if plan["schema"] >= 5 else any(recorded)),
                     f"{card}: missing archive restoration entry")
     return dict(checked=len(receipt),states=collections.Counter(x["state"] for x in receipt.values()))
 
@@ -884,7 +949,7 @@ def run(args):
         if cmd=="review-plan":
             plan=create(args,deep)
             result=dict(plan=str(deep/"plan.json"),workers=plan["workers"],parallel=plan["parallel"],
-                        assignments=allocate(plan["workers"]),skills=plan["skills"],blocks=len(plan["blocks"]),
+                        assignments=plan["allocation"],skills=plan["skills"],blocks=len(plan["blocks"]),
                         sections=plan["sections"], whole_readers=story.readers(plan),
                         opening_readers=contribution.openings(plan),
                         next_step="Prepare deep/story.json and deep/advance.json before dispatch. See contribution.md.")
@@ -896,12 +961,12 @@ def run(args):
             elif cmd=="review-status":
                 result=status(deep,plan)
             elif cmd=="review-receipts":
-                result=receipts(deep,plan,Path(args.receipts))
+                result=receipts(deep,plan,Path(args.receipts),args.before)
             else:
                 result=close(deep,plan,args.check)
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
-    except (ValueError, KeyError, TypeError, IndexError, RuntimeError, AttributeError) as exc:
+    except (ValueError, KeyError, TypeError, IndexError, RuntimeError, AttributeError, OSError) as exc:
         print(f"ERROR: {exc}",file=sys.stderr)
         return 1
 
@@ -931,4 +996,5 @@ def register(parser):
             p.add_argument("--check",action="store_true",help="Require existing approval before synthesis.")
         if cmd=="review-receipts":
             p.add_argument("--receipts",required=True)
+            p.add_argument("--before",help="Gate 1 snapshot of all affected sources and destinations")
         p.set_defaults(func=run)

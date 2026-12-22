@@ -4,7 +4,7 @@ description: >-
   Opt-in mechanical Markdown normalizer for scientific manuscripts. Converts a
   draft and companion files to the canonical manuscript-studio format
   (headings, bold pipe-delimited captions, explicit Extended Data/Supplementary
-  prefixes, <!-- END-ABSTRACT --> delimiter, and clean References structure)
+  prefixes, END-ABSTRACT delimiter, and clean References structure)
   under strict write-lock, pre-edit SHA-256 snapshot, and zero-number-mutation
   (audit-diff --strict-no-numeric-change) verification. Never rewrites prose,
   changes scientific claims, alters numbers, or runs during read-only reviews.

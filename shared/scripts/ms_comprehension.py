@@ -70,7 +70,7 @@ def validate_check(target, check, response, tests=TESTS):
 
 
 def issues(check):
-    return [p for p, item in check["assessment"].items() if item["grade"] != "clear"]
+    return [p for p, item in check.get("assessment", {}).items() if item["grade"] != "clear"]
 
 
 def independent(response):
@@ -122,6 +122,9 @@ def render(plan, key, received, decisions, outcome=None):
                   f"Exposure {response['exposure']} · complete {row['complete']}", "",
                   safe(row["account"]), "", "**First difficulty** — " + safe(row["breakdown"]), "",
                   "| Question | Reader's words | Assessment | Reason |", "|---|---|---|---|"]
+        if check.get("recused"):
+            lines += ["", "Adjudicator recused. " + safe(check["reason"]), ""]
+            continue
         for part in TESTS:
             item = check["assessment"][part]
             answer = row["parts"].get(part, "See the full account above.")

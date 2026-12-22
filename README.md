@@ -6,10 +6,12 @@
 
 **Modular scientific manuscript review, analysis, and synthesis plugin for Markdown manuscripts — compatible with Google Antigravity, Claude Code, and OpenAI Codex.**
 
-## Manuscript Studio 0.17.0
+## Manuscript Studio 0.18.0
 
 `/ms-studio` and `/ms-review` use the same deep review. Choose the **number of distinct review workers**. If you omit it, Studio asks before dispatching anyone. Independent adjudicators count toward that total. The host manages actual agents. The coordinator and any later writing or release work are accounted for separately. A run can be read-only or proceed to a gated revision.
 
+- **Which changes would make the paper stronger together?** The [editorial priorities](shared/references/deep_review.md#5-editorial-priorities) in `deep/SUMMARY.md` rank up to five verified changes, protect strong material, surface incompatible recommendations and identify analyses to skip.
+- Studio estimates workloads from manuscript size, review scope and evidence files, then distributes final checks using the actual claim and recommendation counts. An unresolved move holds dependent proposals. Unrelated verified changes can proceed.
 - **Can readers identify the advance?** Compare separate first impressions of the title, abstract, first figure with context and complete paper. Readers distinguish the contribution from its demonstrations and explain what they remember. A lucid article cannot rescue an opaque abstract. See the [contribution protocol](shared/references/contribution.md).
 - `deep/CONTRIBUTION.md` maps the hierarchy of contributions, compares three complete abstract alternatives with the original, and tests whether a worked illustration would explain the mechanism better.
 - **Can fresh readers explain the whole paper?** Every run includes the [whole-manuscript comprehension gate](shared/references/comprehension.md). Readers explain the problem, approach, discoveries and implications in their own words. A broken connection can fail the story even if every section passes. See `deep/COMPREHENSION.md` for the readings, diagnoses and retests.
@@ -18,7 +20,7 @@
 - `deep/claims.md` traces individual claims to sources, controls and checks. Elevated risks receive a second independent challenge when the budget allows. Unresolved claims hold affected edits. The host supplies real review workers. Python validates the records and cannot judge scientific truth.
 - Eight waves cover first impressions, scientific validity, independent reconstruction, adversarial testing, prior art, discovery, placement and final adjudication.
 - **Explicitly attempt to construct a shorter, stronger version of the paper.** Read the proposed story in `deep/SHORTER.md` and the independent comparison with the original in `deep/SUMMARY.md`. This is a review exercise, including when the paper is already under its word limit.
-- [Clarity in every section](shared/references/clarity.md) pairs exact excerpts with proposed wording and independent reader comparisons in `deep/CLARITY.md`. A longer explanation can win when it makes a scientific distinction easier to understand.
+- [Clarity in every section](shared/references/clarity.md) records independently assessed reasons to keep clear passages or compares exact excerpts with alternatives in `deep/CLARITY.md`. A longer explanation can win when it makes a scientific distinction easier to understand.
 - [Evidence placement](shared/references/placement.md) considers every direction among the main text, supplement and archive. Verify buried results before promoting them. Keep material negative evidence visible beside the claim it limits.
 - Each run has a source manifest, reviewer assignments, progress checkpoints, evidence ledger, independent verdicts and one consolidated report per active specialist. The frozen review is complete before revision begins.
 - The [execution guide](shared/references/deep_review.md) explains the host and CLI responsibilities, safe recovery and the limitations of checking machine-readable records.

@@ -1,10 +1,10 @@
 # Can a reader explain the whole paper?
 
-For schema 4 also follow [the contribution and opening tests](contribution.md). Record the unaided account before testing recall and identifying the advance. Every new Studio review tests the frozen main manuscript as a whole. Good prose in every section can still leave the reader unable to explain why the authors did the work, how the evidence answers the question or what follows. Judge understanding of the scientific argument. Never score word overlap, agreement with an author's preferred pitch or recall of incidental numbers.
+For schema 4 and later also follow [the contribution and opening tests](contribution.md). Record the unaided account before testing recall and identifying the advance. Every new Studio review tests the frozen main manuscript as a whole. Good prose in every section can still leave the reader unable to explain why the authors did the work, how the evidence answers the question or what follows. Judge understanding of the scientific argument. Never score word overlap, agreement with an author's preferred pitch or recall of incidental numbers.
 
 ## Before dispatch
 
-After `review-plan` the coordinator writes a private `deep/story.json`. Give the shortest defensible answer to each question and one or more main-text block IDs from the plan. Include the pivotal comparison and the limit on the inference. If the paper leaves an answer unresolved, say so and cite the passage where the explanation is missing. Do not invent a rationale. The key is a hypothesis the final reviewers can challenge. The first dispatch digest binds it to the plan. Keep it unchanged. For schema 4 also prepare the private `advance.json`.
+After `review-plan` the coordinator writes a private `deep/story.json`. Give the shortest defensible answer to each question and one or more main-text block IDs from the plan. Include the pivotal comparison and the limit on the inference. If the paper leaves an answer unresolved, say so and cite the passage where the explanation is missing. Do not invent a rationale. The key is a hypothesis the final reviewers can challenge. The first dispatch digest binds it to the plan. Keep it unchanged. For schema 4 and later also prepare the private `advance.json`.
 
 ~~~json
 {

@@ -69,7 +69,9 @@ class Workflow(unittest.TestCase):
                                   for p in story.PARTS})
         lines=[l for l in self.inputs[0].read_text(encoding="utf-8").splitlines() if l.strip()]
         save(self.d/"advance.json",dict(reference={p:"Private answer "+p for p in advance.QUESTIONS},
-             blocks=[block], title={"text":lines[0]},abstract={"text":lines[1]},figure={"text":lines[-1]}))
+             blocks=[block], title={"text":lines[0]},
+             abstract={"text":lines[1],"lines":[3,3],"confirmed":"Unheaded abstract."},
+             figure={"text":lines[-1],"lines":[5,5],"confirmed":"Inline fixture figure."}))
 
     def hierarchy(self):
         save(self.d/"hierarchy.json",dict(
@@ -96,7 +98,8 @@ class Workflow(unittest.TestCase):
             self.rows.append(dict(ids=[key],claim="Fixture "+key,to=dst,
                  options=dict(main="Inform the headline.",supplement="Retain detailed methods.",
                               archive="Retain supporting provenance."),
-                 protected=i==1, qualifier="The effect was uncertain.",status="verified",
+                 destination="F"+str(review.TIERS.index(dst)+1),heading="# Evidence",
+                 claim_anchor="The estimate increased.",protected=i==1, qualifier="The effect was uncertain.",status="verified",
                  evidence=["W7-0001"],card=f"CUT-{i:02}",target=dst+" §1",cost="10 words",
                  ripple="Checked figures, references, definitions and downstream prose.",
                  provenance="Checked the source estimate."))
@@ -171,6 +174,9 @@ class Workflow(unittest.TestCase):
 
     def publish(self,final=False,skip=()):
         folder=self.r if final else self.d/"drafts"
+        if final and self.p["schema"] >= 5:
+            save(self.d/"priorities.json",dict(top=[],preserve="Protect the controls.",avoid="No optional edits.",
+                 experiments="No further tests.",shorter="Keep the full control.",combined="Compatible.",coherent=True))
         if not final and "sections" in self.p:
             rows={}
             sources={f["id"]:Path(f["path"]).read_text(encoding="utf-8").splitlines()
@@ -278,7 +284,7 @@ class Workflow(unittest.TestCase):
                     dict(key,figure={"source":"F2"}),dict(key,figure={"source":"F4","caption":"invented"})):
             save(path,bad)
             self.call("review-status",fail=True)
-        save(path,dict(key,figure={"source":"F4","caption":key["figure"]["text"]}))
+        save(path,dict(key,figure={"source":"F4","caption":key["figure"]["text"],"lines":[5,5],"confirmed":"Caption"}))
         self.fill()
         save(path,key)
         self.assertIn("gate",self.call("review-advance",fail=True))
@@ -534,7 +540,7 @@ class Workflow(unittest.TestCase):
 
     def test_mandatory_whole_paper_before_dispatch(self):
         plan = self.plan(100, "--preset", "writing")
-        self.assertEqual(self.p["schema"], 4)
+        self.assertEqual(self.p["schema"], 5)
         self.assertEqual(plan["whole_readers"], ["W1-0001","W1-0002","W1-0003"])
         path = self.d/"story.json"
         key = review.read(path)
@@ -976,17 +982,16 @@ class Workflow(unittest.TestCase):
         missing(self.d/"drafts")
         save(self.d/"placements.json",self.rows)
         self.matrix()
-        self.call("review-advance")
-        self.fill()
-        self.call("review-advance")
-        self.publish(True)
-        missing(self.r)
-        self.assertIn("dependency",self.call("review-finish",fail=True))
+        self.assertIn("dependency",self.call("review-advance",fail=True))
+        self.assertFalse((self.d/"wave-7.json").exists())
 
     def edited(self):
         self.complete()
         self.proof=self.d/"receipts.json"
-        lines={t:[] for t in review.TIERS}
+        self.backup=self.home/"backup"
+        with redirect_stdout(StringIO()):
+            self.assertEqual(cli.main(["snapshot","--out",str(self.backup),"--files",*map(str,self.inputs),"--json"]),0)
+        lines={t:["# Evidence"] if t!="archive" else [] for t in review.TIERS}
         output={}
         for i,(src,dst) in enumerate(self.transfers,1):
             card=f"CUT-{i:02}"
@@ -996,9 +1001,10 @@ class Workflow(unittest.TestCase):
             if src=="archive":
                 lines["archive"].append(f"Restored [{card}] to {dst} after checking the data.")
             lines[dst].append(phrase)
-            output[card]=dict(state="applied",reason="Approved",anchors=[phrase])
+            output[card]=dict(state="applied",reason="Approved",anchors=[phrase],
+                              source_action="restored" if src=="archive" else "removed")
         output["CUT-01"]["qualifier"]="The effect was uncertain."
-        lines["main"].append(output["CUT-01"]["qualifier"])
+        lines["main"].append("The estimate increased. "+output["CUT-01"]["qualifier"])
         for t,p in zip(review.TIERS,self.inputs):
             existing=p.read_text() if t=="archive" else ""
             p.write_text(existing+"\n\n".join(lines[t])+"\n")
@@ -1006,7 +1012,7 @@ class Workflow(unittest.TestCase):
         self.edits=output
 
     def audit(self,fail=False):
-        return self.call("review-receipts","--receipts",self.proof,fail=fail)
+        return self.call("review-receipts","--receipts",self.proof,"--before",self.backup,fail=fail)
 
     def test_applied_six_moves(self):
         self.edited()
@@ -1219,7 +1225,7 @@ First column.
         info=self.call("review-plan","--workers",100,"--draft",self.inputs[0],
                        "--supp",self.inputs[1],"--venue","Test Journal")
         self.assertEqual(list(info["sections"]),
-                         ["F1.L4","F1.L5","F1.L8","F1.L9","F1.L20","F1.L22","F1.L23","F1.L25","F2.L1","F2.L4"])
+                         ["F1.L5","F1.L9","F1.L20","F1.L22","F1.L23","F1.L25","F2.L4"])
         self.assertEqual(info["sections"]["F1.L9"]["end"],19)
         self.assertEqual(info["sections"]["F1.L20"]["title"],"Repeated")
         self.assertEqual(info["sections"]["F2.L4"]["title"],"Note A")
@@ -1410,7 +1416,7 @@ First column.
         for count in (1, 17, 1001):
             claims = {"C"+str(i):dict(risk=audit.RISKS[i % 4]) for i in range(1, count+1)}
             groups = audit.assignments(self.p, {}, claims)
-            self.assertEqual(len(groups), 24)
+            self.assertEqual(len(groups), self.p["allocation"][-1])
             by_key = {target:tag for tag,keys in groups.items() for target in keys}
             self.assertEqual(len(by_key), sum(map(len,groups.values())))
             self.assertNotEqual(by_key["competition"], by_key["competition:challenge"])
@@ -1420,7 +1426,7 @@ First column.
                     self.assertNotIn("challenge:"+cid, by_key)
                 else:
                     self.assertNotEqual(worker, by_key["challenge:"+cid])
-            self.assertEqual(len({by_key["claim:"+cid] for cid in claims}), min(count,24))
+            self.assertEqual(len({by_key["claim:"+cid] for cid in claims}), min(count,len(groups)))
 
     def test_claim_and_candidate_contracts_and_missing_sources(self):
         self.plan()
@@ -1631,3 +1637,257 @@ First column.
         audit.validate_claims({"blocks":{"F1.3-3":{}}},matrix,{"W3-0001":{}},["CON-01","STR-01"],[])
         audit.validate_candidates({k:dict(candidate,opening=k) for k in audit.CANDIDATES},matrix["claims"])
         audit.check("competition",verdict)
+
+    def test_placement_hold_allows_partial_release_and_blocks_dependants(self):
+        self.plan(8)
+        self.before_wave(7)
+        self.fill()
+        self.publish()
+        def depend(folder):
+            path = folder / review.REPORTS["ms-prune"]
+            path.write_text(path.read_text(encoding="utf-8").replace("Depends On:** none","Depends On:** CUT-02",1), encoding="utf-8")
+        depend(self.d/"drafts")
+        self.matrix()
+        save(self.d/"placements.json",self.rows)
+        self.call("review-advance")
+        j=self.batch()[0]
+        record=self.worker(j)
+        record["checks"]["placement:F1.5-5"].update(verdict="hold",reason="Contradicts the headline")
+        save(self.d/"inbox"/(j["id"]+".json"),record)
+        result=self.call("review-advance")
+        self.assertEqual(set(result["withhold"]),{"CUT-01","CUT-02"})
+        self.publish(True,skip=result["withhold"])
+        self.assertEqual(self.call("review-finish")["cards"],4)
+        self.assertEqual(self.call("review-finish","--check")["cards"],4)
+        self.assertIn("Contradicts the headline",(self.d/"SUMMARY.md").read_text(encoding="utf-8"))
+        self.assertEqual(review.read(self.d/"inbox"/(j["id"]+".json"))["checks"]["CUT-02"]["verdict"],"pass")
+
+    def test_final_recusal_stays_visible_and_does_not_invent_a_reading(self):
+        self.plan(200,"--parallel",100)
+        self.before_wave(8)
+        jobs=self.batch()
+        recused=next(j for j in jobs if set(j["verify"]).isdisjoint(["claims",*self.p["skills"]])
+                     and any(x.startswith(("abstracts","comprehension:","opening:","advance:")) for x in j["verify"]))
+        for j in jobs:
+            record=self.worker(j)
+            if j==recused:
+                record.update(history="exposed",exposure="compromised",summary="I saw a previous verdict.")
+                with self.assertRaisesRegex(ValueError,"recusal"):
+                    review.adjudications(record,j["verify"],{},None)
+                record.update(checks={})
+            save(self.d/"inbox"/(j["id"]+".json"),record)
+        result=self.call("review-advance")
+        self.publish(True,skip=result["withhold"])
+        info=self.call("review-finish")
+        self.assertEqual(info["comprehension"]["verdict"],"inconclusive")
+        self.assertTrue(set(recused["verify"]) <= set(info["unresolved"]))
+        self.assertIn("I saw a previous verdict",(self.d/"SUMMARY.md").read_text(encoding="utf-8"))
+
+    def test_global_coverage_hold_never_seals_a_dead_end(self):
+        self.plan(8)
+        self.before_wave(8)
+        j=self.batch()[0]
+        record=self.worker(j)
+        record["checks"]["claims"].update(verdict="hold",reason="Missing analysis.")
+        save(self.d/"inbox"/(j["id"]+".json"),record)
+        self.assertTrue(self.call("review-status")["errors"])
+        self.assertIn("unsealed",self.call("review-advance",fail=True))
+        self.assertFalse((self.d/"wave-8.json").exists())
+        self.assertFalse((self.d/"final.json").exists())
+
+    def test_openings_use_whole_sections_even_when_excerpt_exists_elsewhere(self):
+        self.inputs[0].write_text("# A technical title\n\n## Abstract\n\nOne finding.\n\nAnother finding.\n\n## Results\n\nOne finding.")
+        self.call("review-plan","--workers",20,"--draft",self.inputs[0],"--venue","Example")
+        self.p=review.read(self.d/"plan.json")
+        self.reference()
+        key=review.read(self.d/"advance.json")
+        key.update(abstract={"text":"One finding.\n\nAnother finding."},figure={"absent":"Text only."})
+        advance.validate_reference(self.p,key,True)
+        for override in (dict(title={"text":"technical"}),dict(abstract={"text":"One finding."}),
+                         dict(figure={"text":"One finding."}),dict(figure=dict(key["abstract"],lines=[5,7],confirmed="X")),
+                         dict(abstract={"text":"finding.","confirmed":"unheaded","lines":[5,5]})):
+            with self.subTest(override=override),self.assertRaises(ValueError):
+                advance.validate_reference(self.p,dict(key,**override),True)
+        self.presentation()
+        proposals=review.read(self.d/"presentation.json")
+        proposals["illustration"]["decision"]="omit"
+        proposals["abstracts"]=dict(contribution="A",problem="B",discovery="C")
+        with self.assertRaisesRegex(ValueError,"placeholder"):
+            advance.validate_proposals(proposals,["C1"],key,5)
+
+    def test_skip_metadata_and_references_without_losing_following_evidence(self):
+        self.inputs[0].write_text("---\ntitle: metadata\n---\n\n# Paper\n\n## Methods\n### Units\n\nUnit details.\n\n"
+            "<!-- FIGURE-PLACEHOLDER: hidden -->\n\n## References\n\n1. A book\n\n2. An article\n\n"
+            "## Results\n\nReal evidence.\n\n$$\nY = 2\n$$")
+        info=self.call("review-plan","--workers",20,"--draft",self.inputs[0],"--venue","Example","--no-archive")
+        self.assertEqual(info["blocks"],3)
+        self.assertEqual([x["title"] for x in info["sections"].values()],["Units","Results"])
+        plan=review.read(self.d/"plan.json")
+        self.assertEqual(list(plan["blocks"]),["F1.10-10","F1.22-22","F1.24-26"])
+
+    def test_keep_needs_evidence_and_support_from_adjudicator(self):
+        self.plan(8)
+        self.before_wave(7)
+        self.fill()
+        self.publish()
+        self.matrix()
+        save(self.d/"placements.json",self.rows)
+        rows=review.read(self.d/"clarity.json")
+        row=rows["F1.L1"]
+        row.pop("rewrite")
+        row.pop("obstacle")
+        row["keep"]="States the unit, direction and magnitude together."
+        for bad in [dict(row,keep=""),dict(row,original="# Fixture"),dict(row,original="evidence"),
+                    dict(row,rewrite="Unrequested change")]:
+            with self.assertRaises(ValueError):
+                review.ms_clarity.validate(self.p,{**rows,"F1.L1":bad})
+        save(self.d/"clarity.json",rows)
+        self.call("review-advance")
+        job=self.batch()[0]
+        ans=self.worker(job)
+        path=self.d/"inbox"/(job["id"]+".json")
+        save(path,ans)
+        self.assertIn("keep requires",self.call("review-advance",fail=True))
+        ans["checks"]["clarity:F1.L1"]["choice"]="original"
+        save(path,ans)
+        self.call("review-advance")
+        self.publish(True)
+        self.assertEqual(self.call("review-finish")["clarity"],{"original":1,"rewrite":1})
+        self.assertIn(row["keep"],(self.d/"CLARITY.md").read_text(encoding="utf-8"))
+
+    def test_priorities_are_anchored_and_coherence_is_sealed(self):
+        self.verdicts({"CUT-01":"hold"})
+        self.publish(True,skip=["CUT-01"])
+        path=self.d/"priorities.json"
+        data=review.read(path)
+        path.unlink()
+        self.assertIn("priorities",self.call("review-finish",fail=True))
+        item=dict(id="CUT-02",why="Restore the qualifying evidence.")
+        for invalid in [dict(top=[dict(item,id="CUT-01")]),dict(top=[item,item]),dict(top=[item]*6),
+                        dict(avoid=""),dict(experiments=""),dict(shorter=""),dict(preserve=""),dict(coherent="true")]:
+            save(path,dict(data,**invalid))
+            self.call("review-finish",fail=True)
+        save(path,dict(data,top=[item],coherent=False,combined="The two openings conflict."))
+        self.assertFalse(self.call("review-finish")["coherent"])
+        self.assertIn(item["why"],(self.d/"SUMMARY.md").read_text(encoding="utf-8"))
+        self.assertIn("conflicts",self.call("archive-round","--label","converged",fail=True))
+        save(path,data)
+        self.call("review-finish","--check",fail=True)
+
+    def test_unchanged_source_weak_anchor_and_false_qualifier_rejected(self):
+        self.edited()
+        self.assertIn("snapshot",self.call("review-receipts","--receipts",self.proof,fail=True))
+        for override in [dict(anchors=["evidence"]),dict(qualifier="The"),dict(source_action="summarized")]:
+            save(self.proof,{**self.edits,"CUT-01":dict(self.edits["CUT-01"],**override)})
+            self.audit(fail=True)
+        save(self.proof,self.edits)
+        main,supp,_=self.inputs
+        text=main.read_text()
+        main.write_text(text.replace("increased. The effect","increased.\n\nThe effect"))
+        self.assertIn("qualifier",self.audit(fail=True))
+        main.write_text(text+"\nmain evidence for supplement, 1 observations.\n")
+        self.assertIn("still present",self.audit(fail=True))
+        main.write_text(text)
+        supp.write_text(supp.read_text().replace("# Evidence","# Evidence\n\n# Another section"))
+        self.assertIn("approved section",self.audit(fail=True))
+
+    def test_preexisting_destination_and_snapshot_drift(self):
+        self.edited()
+        supp=self.inputs[1]
+        supp.write_text("# Evidence\n\nsupplement evidence for main, 3 observations.\n")
+        self.edits["CUT-01"]["anchors"]=["supplement evidence for main, 3 observations."]
+        save(self.proof,self.edits)
+        self.assertIn("new complete",self.audit(fail=True))
+        entry=review.read(self.backup/"manifest.json")["files"][0]
+        (self.backup/entry["backup_rel"]).write_text("wrong draft")
+        self.assertIn("Snapshot disagrees",self.audit(fail=True))
+
+    def test_size_aware_assignments_and_unprimed_comparison_capacity(self):
+        for n in [20,100,200,300,500]:
+            blocks={str(i):dict(tier="main") for i in range(600)}
+            counts=review.allocate(n,600,80,0,10)
+            jobs=review.jobs(n,blocks,review.PRESETS["all"],counts)
+            story.assign(jobs,n)
+            advance.assign(jobs)
+            plan=dict(schema=5,jobs=jobs,blocks=blocks,skills=sorted(review.PRESETS["all"]),
+                      sections={str(i):{} for i in range(80)})
+            checks=review.checks_for(plan,{str(i):{} for i in range(80)},
+                                     {str(i):dict(risk="standard") for i in range(80)})
+            self.assertEqual(len(jobs),n)
+            for keys in checks.values():
+                groups={k.split(":")[0] for k in keys} & {"shorter","competition","abstracts","clarity"}
+                self.assertLessEqual(len(groups),1)
+            if n==100:
+                self.assertGreater(counts[-1],review.allocate(n,6,2,0,10)[-1])
+                self.assertLess(max(map(len,checks.values())),40)
+            self.assertEqual(len({t for keys in checks.values() for t in keys}),sum(map(len,checks.values())))
+        self.assertGreater(review.allocate(100,10,5,50,10)[2],review.allocate(100,10,5,0,10)[2])
+
+    def test_schema_four_sealed_run_keeps_its_original_protocol(self):
+        self.plan(20)
+        self.p["schema"]=4
+        self.p.pop("allocation")
+        key = review.read(self.d/"advance.json")
+        for stage in ("abstract", "figure"):
+            key[stage] = {"text":key[stage]["text"]}
+        save(self.d/"advance.json",key)
+        save(self.d/"plan.json",self.p)
+        (self.d/"plan.sha256").write_text(review.sha256_file(self.d/"plan.json"))
+        self.before_wave(9)
+        self.publish(True)
+        self.call("review-finish")
+        self.call("review-finish","--check")
+        self.assertFalse((self.d/"priorities.json").exists())
+
+    def test_caption_and_legend_survive_filter_and_abstract_delimiter_is_respected(self):
+        main = self.inputs[0]
+        main.write_text("# A test\n\n## Abstract\n\nA finding.\n\n<!-- END-ABSTRACT -->\n\n"
+                        "Unheaded introduction.\n\n<!-- FIGURE-PLACEHOLDER: Fig. 1 -->\n"
+                        "**Fig. 1 | Demonstration.**\n- **Panel a:** Build only.\n"
+                        "- **Draft legend:** A measured contrast.\n<!-- /FIGURE-PLACEHOLDER -->\n",
+                        encoding="utf-8")
+        self.call("review-plan","--workers",20,"--draft",main,"--venue","Example","--no-archive")
+        self.p=review.read(self.d/"plan.json")
+        self.reference()
+        key=review.read(self.d/"advance.json")
+        key.update(abstract={"text":"A finding."},figure={"unavailable":"Only a draft legend."})
+        advance.validate_reference(self.p,key,True)
+        self.assertEqual(list(self.p["blocks"]),["F1.5-5","F1.9-9","F1.12-12","F1.14-14"])
+
+    def test_receipt_against_new_supplement_with_binary_asset_in_snapshot(self):
+        main=self.inputs[0]
+        fig=self.home/"first.png"
+        fig.write_bytes(b"\xff\xfe")
+        dest=self.home/"SUPPLEMENTARY.md"
+        dest.unlink()
+        self.call("review-plan","--workers",20,"--draft",main,"--venue","Example",
+                  "--evidence",fig,"--no-archive")
+        plan=review.read(self.d/"plan.json")
+        folder=self.home/"backup"
+        with redirect_stdout(StringIO()):
+            self.assertEqual(cli.main(["snapshot","--out",str(folder),"--files",
+                str(main),str(dest),str(fig),"--json"]),0)
+        proof=review.ms_transfers
+        old=proof.snapshot(folder,plan)
+        self.assertNotIn(fig,old)
+        row=dict(card="CUT-01",to="supplement",destination="new-supplement",heading="## Evidence",
+                 protected=False,ids=["F1.3-3"])
+        rec=dict(source_action="summarized",summary="Limited evidence.",anchors=["One observation."])
+        main.write_text("# Report\n\nLimited evidence.")
+        dest.write_text("## Evidence\n\nOne observation.")
+        self.assertIn("One observation.",proof.verify(plan,row,rec,old)[0])
+        with self.assertRaisesRegex(ValueError,"file ID"):
+            proof.verify(plan,dict(row,destination="F2"),rec,old)
+        dest.write_text("## Evidence\n\n<!-- One observation. -->")
+        with self.assertRaisesRegex(ValueError,"approved section"):
+            proof.verify(plan,row,rec,old)
+        dest.write_text("## Evidence\n\nOne observation.")
+        main.write_text("main evidence for\n   supplement, 1 observations.\n\nLimited evidence.")
+        with self.assertRaisesRegex(ValueError,"source still present"):
+            proof.verify(plan,row,rec,old)
+
+    def test_small_final_team_explicitly_flags_overlap(self):
+        self.plan(8)
+        self.before_wave(8)
+        self.assertTrue(self.batch()[0]["overlap_risk"])
+        self.assertTrue(self.call("review-status")["verification_load"])

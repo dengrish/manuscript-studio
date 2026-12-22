@@ -6,7 +6,7 @@ All paths below are relative to `deep/`. The coordinator keeps source keys and a
 
 ## Before dispatch
 
-Alongside `story.json`, prepare `advance.json`. Record the most defensible account, including uncertainty, before collecting answers. Reference main-text blocks. Identify the original title and abstract with exact text, without adding cues. For Figure 1 use a frozen `--evidence` file ID with an optional verbatim caption, or `{"text":"…"}` for a complete in-text diagram or table. A caption, description or placeholder alone cannot substitute for a visual. Supply only the actual figure with its caption, never raw build notes, paths or access to the entire evidence file. The examples below are fictional.
+Alongside `story.json`, prepare `advance.json`. Record the most defensible account, including uncertainty, before collecting answers. Reference main-text blocks. Identify the original title and abstract with exact text, without adding cues. For Figure 1 use a frozen `--evidence` file ID with an optional verbatim caption, or `{"text":"…"}` for a complete in-text diagram or table. A caption, description or placeholder alone cannot substitute for a visual. Supply only the actual figure with its caption, never raw build notes, paths or access to the entire evidence file. For schema 5 copy the complete title line including its Markdown and the entire abstract body, preserving paragraph breaks. For nonstandard layouts or inline visuals give a one-based inclusive `lines` pair and a `confirmed` explanation of how you verified that this is the complete unit. Use separate, non-overlapping ranges. A rendered figure must be a frozen visual file. Confirm its identity and page manually. Supply a caption from the main file with its own range when needed. The examples below are fictional.
 
 ~~~json
 {
@@ -18,9 +18,9 @@ Alongside `story.json`, prepare `advance.json`. Record the most defensible accou
     "loss":"A faster procedure could be adopted without testing the exception."
   },
   "blocks":["F1.3-3","F1.5-5"],
-  "title":{"text":"Testing shortcuts for intermittent faults"},
+  "title":{"text":"# Testing shortcuts for intermittent faults"},
   "abstract":{"text":"On the same machines, a faster test missed intermittent faults."},
-  "figure":{"source":"F3","caption":"Figure 1. Paired checks on the same machine."}
+  "figure":{"source":"F3","caption":"Figure 1. Paired checks on the same machine.","lines":[18,18],"confirmed":"Complete legend under the first plotted figure."}
 }
 ~~~
 

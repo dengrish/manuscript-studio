@@ -38,7 +38,7 @@ Record the best placement first. Then compare earlier rationales under the [hist
 
 ## Review ledger
 
-For a coordinated review write one JSON array to `deep/placements.json`. Every block in `plan.json` must appear once. Group related blocks from the same tier under a single scientific decision. Bundle incidental text, author information and reference material by purpose. Explicitly identify every claim within a mixed paragraph in the claim matrix. If only a part moves, describe the retained portion in the action and use the entire source block as the verbatim archive record. An absent tier is a possible destination, never a fictional source. Report empty or unavailable sources. Every proposal has an independent check, including keeps.
+For a coordinated review write one JSON array to `deep/placements.json`. Every block in `plan.json` must appear once. Group related blocks from the same tier under a single scientific decision. Bundle incidental text and author information by purpose. Audit reference lists, document metadata and figure-production instructions separately for integrity. Preserve the scientific content of legends, formulas and tables. Explicitly identify every claim within a mixed paragraph in the claim matrix. If only a part moves, describe the retained portion in the action and use the entire source block as the verbatim archive record. An absent tier is a possible destination, never a fictional source. Report empty or unavailable sources. Every proposal has an independent check, including keeps.
 
 ~~~json
 [
@@ -53,7 +53,10 @@ For a coordinated review write one JSON array to `deep/placements.json`. Every b
     "to":"supplement",
     "status":"verified",
     "protected":true,
-    "qualifier":"Keep the restriction and the null overall result in the main text.",
+    "claim_anchor":"The correction worked in the prespecified subgroup.",
+    "qualifier":"The overall comparison was inconclusive.",
+    "destination":"F2",
+    "heading":"## Supplementary Note 2",
     "evidence":["W2-0001","W7-0001"],
     "card":"CUT-01",
     "target":"Supplementary Note 2, next to the endpoint definition",
@@ -63,6 +66,8 @@ For a coordinated review write one JSON array to `deep/placements.json`. Every b
   }
 ]
 ~~~
+
+For every schema 5 move freeze the target file `destination` as a plan ID. If the tier has no file, use `new-supplement` or `new-archive` for the default file planned in the snapshot. For a live destination give its exact unique `heading` or `@opening` for material before the first heading. For a protected move agree on exact, distinct main-text quotes for `claim_anchor` and `qualifier`. Both must remain in one paragraph. Preserve older archive entries in place. If final wording or placement changes beyond the reviewed evidence, defer and seek fresh verification.
 
 Use `verified`, `limited`, `stale`, `untested` or `not-applicable` for status. Only a verified move may elevate evidence. For keeps omit card, target, ripple, cost and provenance. Record the three options, status, protected flag and evidence IDs even for keeps. For a transfer the matching CUT card category must be the exact direction above. Include the reason for the move, destination, estimated gross and net word changes and all four ripple checks. Link any related RES, SCR, STR or FIG cards without proposing duplicate edits. Keep zero counts for unused directions. No quota for moving items.
 
@@ -74,10 +79,12 @@ Update all anchored displays, labels, supporting methods, source data, shared re
 
 ~~~json
 {
-  "CUT-01":{"state":"applied","reason":"Approved with a narrower conclusion.","anchors":["Sensitivity by subgroup","0.037"],"qualifier":"The overall comparison was inconclusive."},
+  "CUT-01":{"state":"applied","reason":"Approved with a narrower conclusion.","source_action":"summarized","summary":"The correction worked in the prespecified subgroup. The overall comparison was inconclusive.","anchors":["The sensitivity analysis gave an estimated difference of 0.037."],"qualifier":"The overall comparison was inconclusive."},
   "CUT-02":{"state":"deferred","reason":"Current cohort definition has changed."},
   "CUT-03":{"state":"rejected","reason":"The author retained the full derivation."}
 }
 ~~~
 
-After the edit, run `python3 "<plugin_dir>/shared/scripts/report_tools.py" review-receipts --reports-dir "<run_dir>" --receipts "<run_dir>/deep/receipts.json"`. Provide meaningful exact anchors from the destination for every applied move. The check looks for those anchors, protected qualifications, restoration entries and verbatim archival content. Independently inspect that the intended source was removed or appropriately shortened, the destination supports the claim, provenance is accurate, and the displayed numbers have the same meaning. A matching string alone cannot establish scientific fidelity. Repeat the check after any correction.
+After the edit, run `python3 "<plugin_dir>/shared/scripts/report_tools.py" review-receipts --reports-dir "<run_dir>" --before "<backup_dir>" --receipts "<run_dir>/deep/receipts.json"`. The snapshot must cover affected paths, including planned new files. The helper verifies original hashes, checks removal of original blocks and requires a newly present full line in the approved live destination section. Give exact `anchors`, including this line. Mark `source_action` as `removed` or `summarized` with a new `summary` quote where material remains. For archive recoveries use `restored` and append the restoration record at source. An unchanged destination that already covers a finding is a reason to decline a proposed transfer. Never add filler to make a receipt pass.
+
+For protected moves repeat the reviewed `qualifier` in the receipt. The diff auditor independently checks the changed passages, the meaning of the qualification, partial removals, cross-references, provenance and numerical fidelity. A text match cannot establish scientific equivalence. Recheck after corrections.

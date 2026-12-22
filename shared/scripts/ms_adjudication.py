@@ -100,6 +100,43 @@ def assignments(plan, cards, claims):
     return work
 
 
+def balanced_checks(plan, cards, claims, readers, openings):
+    """Schedule blind tasks first. Rebalance using the actual claim and recommendation counts."""
+    ids = [job["id"] for job in plan["jobs"] if job["wave"] == 8]
+    work = {tag: [] for tag in ids}
+    cost = collections.Counter()
+
+    def assign(key, effort=1, exclude=(), prefer=()):
+        pool = [tag for tag in ids if tag not in exclude]
+        tag = min(pool, key=lambda x: (x not in prefer, cost[x]))
+        work[tag].append(key)
+        cost[tag] += effort
+        return tag
+
+    # Keep whole-paper comparisons separate from each other before assigning repeats.
+    abstract = assign("abstracts", 5)
+    competition = assign("competition", 6)
+    assign("shorter", 4)
+    if len(ids) > 1:
+        assign("abstracts:challenge", 5, [abstract])
+        assign("competition:challenge", 6, [competition])
+    free = [tag for tag in ids if not work[tag]]
+    for section in plan["sections"]:
+        assign("clarity:" + section, 2, prefer=free)
+    for cid in sorted(claims):
+        tag = assign("claim:" + cid, 3)
+        if claims[cid]["risk"] != "standard" and len(ids)>1:
+            assign("challenge:" + cid, 3, [tag])
+    for key in ["claims", "hierarchy", "illustration", *plan["skills"]]:
+        assign(key, 3)
+    for key in [*sorted(cards), *("comprehension:"+t for t in readers),
+                *("advance:"+t for t in readers), *("opening:"+t for t in openings)]:
+        assign(key, 2)
+    for key in plan["blocks"]:
+        assign("placement:" + key)
+    return work
+
+
 def check(key, row):
     if key.startswith(("claim:", "challenge:")):
         fields(row, ("source", "test", "result"), key)
@@ -120,9 +157,15 @@ def check(key, row):
         require(row["choice"] in row["faithful"], f"{key}: unsupported or misleading winner.")
 
 
-def reconcile(claims, decisions, cards, dependency_pattern):
+def reconcile(claims, decisions, cards, dependency_pattern, ledger=()):
     """A challenge cannot be outvoted. Hold affected edits, preserving the raw receipts."""
     blocked = collections.defaultdict(list)
+    for move in ledger:
+        if move.get("card"):
+            for block in move["ids"]:
+                key = "placement:" + block
+                if decisions[key]["verdict"] != "pass":
+                    blocked[move["card"]].append(key)
     for cid, row in claims.items():
         for key in ("claim:" + cid, "challenge:" + cid):
             if key in decisions and decisions[key]["verdict"] != "pass":
@@ -130,7 +173,8 @@ def reconcile(claims, decisions, cards, dependency_pattern):
                     blocked[card].append(key)
     for card, keys in blocked.items():
         if decisions[card]["verdict"] == "pass":
-            decisions[card] = dict(verdict="hold", reason="Unresolved evidence: " + ", ".join(keys))
+            label = "Disputed placement" if any(k.startswith("placement:") for k in keys) else "Unresolved evidence"
+            decisions[card] = dict(verdict="hold", reason=label+": "+", ".join(keys))
 
     # A withheld prerequisite also withholds downstream edits, regardless of iteration order.
     users = collections.defaultdict(set)
@@ -159,6 +203,37 @@ def safe(s):
     return html.escape(" ".join(s.split()), quote=False).replace("[", "&#91;").replace("|", "&#124;")
 
 
+def editorial(data, cards, decisions, dependencies):
+    """Check the joint editorial judgment against the independently supported subset."""
+    labels = {"preserve":"Keep intact", "avoid":"Otherwise valid changes to decline",
+              "experiments":"Analyses to skip", "shorter":"Does shortening strengthen the paper?",
+              "combined":"Can the proposed edits work together?"}
+    exact(data, (*labels, "top", "coherent"), "priorities.json")
+    fields(data, labels, "Editorial assessment")
+    require(type(data["coherent"]) is bool, "Assess whether the complete set works together.")
+    top = data["top"]
+    require(isinstance(top, list) and len(top) <= 5, "Rank at most five high-value changes.")
+    seen = set()
+    lines = ["## Editorial priorities", ""]
+    for i, item in enumerate(top, 1):
+        fields(item, ("id","why"), "Ranked change")
+        key = item["id"]
+        require(key in cards and key not in seen and decisions[key]["verdict"]=="pass",
+                f"{key}: rank each verified recommendation at most once.")
+        seen.add(key)
+        deps = dependencies.findall(cards[key]["fields"]["Depends On"])
+        lines.append(f"{i}. **{key}** — {safe(item['why'])}" +
+                     (" (requires "+", ".join(deps)+")" if deps else ""))
+    if not top:
+        lines.append("No priority changes recommended.")
+    lines.append("")
+    if not data["coherent"]:
+        lines += ["**Reconcile the conflicts before applying changes together.**", ""]
+    for field, title in labels.items():
+        lines.extend([f"**{title}** — " + safe(data[field]), ""])
+    return lines
+
+
 def render_claims(matrix, decisions, received):
     lines = ["# Scientific claim checks", "",
              "A pass affirms the recorded assessment, which can include a correction or a null result.",
@@ -176,7 +251,7 @@ def render_claims(matrix, decisions, received):
             if k in decisions:
                 d = decisions[k]
                 lines += [f"**{k} · {d['verdict']}** " + " · ".join(
-                    safe(d[x]) for x in ("source", "test", "result", "reason")), ""]
+                    safe(d[x]) for x in ("source", "test", "result", "reason") if x in d), ""]
             elif row["risk"] != "standard":
                 lines += ["Only one final reader was available. No second independent challenge.", ""]
     for key, why in matrix.get("editorial", {}).items():

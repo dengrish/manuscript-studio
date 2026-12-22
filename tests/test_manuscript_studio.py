@@ -116,8 +116,12 @@ class TestPluginPackaging(unittest.TestCase):
         if (PLUGIN_ROOT / ".codex-marketplace-install.json").is_file():
             self.assertRegex(PLUGIN_ROOT.name, r"^\d+\.\d+\.\d+$")
             self.assertEqual(pj["name"], PLUGIN_ROOT.parent.name)
-        else:
-            self.assertEqual(pj["name"], PLUGIN_ROOT.name)
+        # A custom checkout directory is valid. The marketplace and manifests define the ID.
+        marketplace = json.loads((PLUGIN_ROOT/".agents/plugins/marketplace.json").read_text(encoding="utf-8"))
+        self.assertEqual(pj["name"], "manuscript-studio")
+        self.assertEqual(pj["name"], marketplace["plugins"][0]["name"])
+        for folder in (".codex-plugin", ".claude-plugin"):
+            self.assertEqual(pj["name"], json.loads((PLUGIN_ROOT/folder/"plugin.json").read_text(encoding="utf-8"))["name"])
         self.assertRegex(pj["name"], r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
         self.assertTrue((PLUGIN_ROOT / pj["logo"]).is_file(), "Logo path missing")
         self.assertLessEqual(len(pj.get("suggestedPrompts", [])), 3)
@@ -6612,7 +6616,8 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
         self.assertIn("verbatim additive entries/tables only", wc)
         self.assertIn("count_reduced_dropped_tokens", wc)
         self.assertIn("count_reduced_dropped_tokens", synth)
-        self.assertIn("Blind Cold-Reader Gate", synth)
+        self.assertNotIn("Blind Cold-Reader Auditor", synth)
+        self.assertIn("Whole-manuscript retest after prose changes", synth)
         self.assertIn("inline excerpt", synth)
         self.assertIn("pre-edit snapshotted", synth)
         self.assertIn("approved lossless moves", synth)
@@ -8080,7 +8085,7 @@ class TestExternalReviewIngest(unittest.TestCase):
             rel: json.loads((PLUGIN_ROOT / rel).read_text(encoding="utf-8"))["version"]
             for rel in ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json")
         }
-        self.assertEqual(set(versions.values()), {"0.17.0"}, f"Manifest version mismatch: {versions}")
+        self.assertEqual(set(versions.values()), {"0.18.0"}, f"Manifest version mismatch: {versions}")
 
     def test_whole_manuscript_gate_contract_and_documented_examples(self) -> None:
         import ms_comprehension as story
@@ -8110,9 +8115,12 @@ class TestExternalReviewIngest(unittest.TestCase):
             json.loads, re.findall(r"~~~json\n(.*?)\n~~~",protocol,re.S))
         with tempfile.TemporaryDirectory() as td:
             manuscript=Path(td)/"test.md"
-            manuscript.write_text("\n".join((key["title"]["text"],key["abstract"]["text"],
-                                              key["figure"]["caption"])),encoding="utf-8")
-            plan={"sources":[dict(id="F1",path=str(manuscript),role="main"),dict(id="F3",role="evidence")],
+            from ms_clarity import sections
+            manuscript.write_text("\n".join([key["title"]["text"], "## Abstract",key["abstract"]["text"],
+                                              "## Results", "First test.", "", "Second test."]
+                                             + [""]*10+[key["figure"]["caption"]]),encoding="utf-8")
+            sources=[dict(id="F1",path=str(manuscript),role="main"),dict(id="F3",path="plot.svg",role="evidence")]
+            plan={"schema":5,"sources":sources,"sections":sections(sources),
                   "blocks":{f"F1.{n}-{n}":{"tier":"main"} for n in (3,5,7)}}
             stage.validate_reference(plan,key,True)
             stage.validate_reader(dict(id="X",opening_read={"stage":"abstract"}),

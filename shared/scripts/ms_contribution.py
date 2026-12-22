@@ -1,10 +1,12 @@
-"""Independent first impressions, contribution hierarchy and competing abstracts (schema 4)."""
+"""Independent first impressions, contribution hierarchy and competing abstracts (schema 4+)."""
 from __future__ import annotations
 
 from pathlib import Path
+import re
+import ms_clarity
 import ms_comprehension as story
 from ms_adjudication import exact, fields, refs, require, safe, text
-from ms_core import read_text_utf8
+from ms_core import read_text_utf8, scan_markdown
 
 QUESTIONS = {
     "advance": "What is the single most important intellectual contribution?",
@@ -47,6 +49,49 @@ def openings(plan):
     return {j["id"]: j["opening_read"]["stage"] for j in plan["jobs"] if "opening_read" in j}
 
 
+def opening_sources(plan, key, main):
+    """Use entire detected units. Nonstandard layouts need explicit line ranges and a reason."""
+    lines = main.splitlines()
+    scanned = scan_markdown(main)[0]
+    visible = {x.lineno for x in ms_clarity.relevant(scanned) if ms_clarity.readable(x)}
+    expected = {}
+    if visible:
+        first = min(visible)
+        title = lines[first-1].strip()
+        if re.match(r"^#\s+", title) or (first < len(lines) and re.fullmatch("=+", lines[first].strip())):
+            expected["title"] = (first, first)
+    for unit in plan["sections"].values():
+        if unit["tier"] != "main":
+            continue
+        if unit["title"].casefold().rstrip(":") in ("abstract", "summary"):
+            start, end = min(unit["content"]), max(unit["content"])
+            boundary = next((i for i in range(start, end)
+                             if re.fullmatch(r"\s*<!--\s*END-ABSTRACT\s*-->\s*", lines[i-1], re.I)), end+1)
+            expected.setdefault("abstract", (start, max(n for n in unit["content"] if n < boundary)))
+        elif re.match(r"^(?:Fig(?:ure)?\.?)\s*1\b", unit["title"], re.I):
+            expected.setdefault("figure", (unit["start"], max(unit["content"])))
+    occupied = set()
+    for stage in OPENINGS:
+        item = key[stage]
+        excerpt = item.get("text", item.get("caption"))
+        if excerpt is None:
+            continue
+        span = expected.get(stage)
+        if stage == "figure" and "text" in item:
+            require("lines" in item, "Explicitly verify an inline diagram or table.")
+        if "lines" in item:
+            require(text(item.get("confirmed")), f"{stage}: explain and confirm the source range.")
+            span = item["lines"]
+        require(isinstance(span, (list, tuple)) and len(span) == 2 and
+                all(type(n) == int and n in visible for n in span) and span[0] <= span[1],
+                f"{stage}: supply the verified complete opening range and reason.")
+        ids = set(range(span[0], span[1]+1))
+        require(not ids & occupied, "Opening sources overlap.")
+        occupied.update(ids)
+        require(excerpt.strip() == "\n".join(lines[span[0]-1:span[1]]).strip(),
+                f"{stage}: give the complete opening source, not a fragment.")
+
+
 def validate_reference(plan, key, live):
     exact(key, (*OPENINGS, "reference", "blocks"), "advance.json")
     fields(key["reference"], QUESTIONS, "private contribution reference")
@@ -55,11 +100,20 @@ def validate_reference(plan, key, live):
     main = read_text_utf8(Path(plan["sources"][0]["path"])) if live else None
     for stage in OPENINGS:
         item = key.get(stage)
+        if plan.get("schema", 1) >= 5 and isinstance(item, dict) and ("confirmed" in item or "lines" in item):
+            require("lines" in item and text(item.get("confirmed")) and ("text" in item or "caption" in item),
+                    f"{stage}: confirm the source and give both line numbers.")
+            item = {k:v for k,v in item.items() if k not in ("lines","confirmed")}
         require(isinstance(item, dict) and (len(item) == 1 or (
             stage == "figure" and set(item) == {"source","caption"})), f"Identify the {stage} source.")
         if "unavailable" in item or (stage == "figure" and "absent" in item):
             fields(item, tuple(item), stage)
         elif stage == "figure" and "source" in item:
+            if plan.get("schema",1) >= 5:
+                source = next((f for f in plan["sources"] if f["id"] == item["source"]), None)
+                require(source and Path(source["path"]).suffix.lower() in
+                        {".pdf",".png",".jpg",".jpeg",".tif",".tiff",".svg",".webp",".gif",".eps",".html"},
+                        "Use the frozen rendered figure or explicitly confirm an inline visual.")
             refs([item["source"]], {s["id"] for s in plan["sources"] if s["role"] == "evidence"},
                  "rendered first figure")
             if "caption" in item:
@@ -68,6 +122,8 @@ def validate_reference(plan, key, live):
         else:
             fields(item, ("text",), stage)
             require(main is None or item["text"] in main, f"{stage}: supply a verbatim main excerpt.")
+    if live and plan.get("schema", 1) >= 5:
+        opening_sources(plan, key, main)
 
 
 def available(key, stage):
@@ -112,13 +168,15 @@ def originals(key):
     return ("original",) if "text" in key["abstract"] else ()
 
 
-def validate_proposals(data, claims, key):
+def validate_proposals(data, claims, key, schema=4):
     exact(data.get("abstracts"), VERSIONS, "three complete abstracts")
     fields(data, ("budget",), "venue and abstract budget")
     seen = set()
     for name in (*originals(key), *VERSIONS):
         body = key["abstract"]["text"] if name == "original" else data["abstracts"][name]
         require(text(body), f"{name}: write the full abstract.")
+        if schema >= 5 and name != "original":
+            require(len(re.findall(r"\w+",body)) > 1, f"{name}: placeholder abstract.")
         normalized = " ".join(body.casefold().split())
         require(normalized not in seen, "Give distinct complete abstract alternatives.")
         seen.add(normalized)
@@ -189,7 +247,7 @@ def assess(tags, prefix, received, decisions, minimum):
         if rec["exposure"] != "blind" or rec["history"] not in ("unseen","after-lock") or not read["complete"]:
             excluded.append(tag)
             continue
-        gaps = [p for p, item in check["assessment"].items() if item["grade"] != "clear"]
+        gaps = [p for p, item in check.get("assessment", {}).items() if item["grade"] != "clear"]
         if gaps:
             failed[tag] = gaps
     verdict = "inconclusive" if held or excluded or len(tags) < minimum else "pass"
@@ -219,7 +277,7 @@ def brief(hierarchy, decisions, outcome):
     else:
         lead = "**Central contribution unresolved** — " + safe(decisions["hierarchy"]["reason"])
     return [lead, "", " · ".join(f"{k.title()} **{v}**" for k,v in stages.items()), "",
-            safe(decisions["hierarchy"]["comparison"]), "",
+            safe(decisions["hierarchy"].get("comparison",decisions["hierarchy"]["reason"])), "",
             "[First impressions, contribution hierarchy, abstract alternatives and figure](CONTRIBUTION.md)", ""]
 
 
@@ -231,7 +289,7 @@ def render(plan, key, hierarchy, proposals, received, decisions, outcome):
         lines.append(f"| {name.title()} | {result['verdict']} | {', '.join(result['excluded']) or '—'} |")
     lines += ["", "A missing reading cannot certify comprehension. These tests assess communication "
               "and immediate recall. Scientific priority needs independent verification.", "",
-              "**What changes with more context** — " + safe(decisions["hierarchy"]["comparison"]), "",
+              "**What changes with more context** — " + safe(decisions["hierarchy"].get("comparison",decisions["hierarchy"]["reason"])), "",
               "## Evidence and hierarchy", ""]
     lines += ["### Initial hypothesis", ""]
     for part in QUESTIONS:
@@ -249,7 +307,7 @@ def render(plan, key, hierarchy, proposals, received, decisions, outcome):
     def assessment(name, values):
         check = decisions[name]
         lines.extend([f"**{name} · {check['verdict']}** — {safe(check['reason'])}", ""])
-        for k in values:
+        for k in (() if check.get("recused") else values):
             lines.extend([f"**{k.title()}** — {safe(check[k])}", ""])
 
     assessment("hierarchy", ("evidence","priority","placement"))
@@ -275,7 +333,7 @@ def render(plan, key, hierarchy, proposals, received, decisions, outcome):
             answers = row["contribution"]
             for part in RECALL:
                 lines += [f"*{RECALL[part]}* {safe(answers['recall'][part])}", ""]
-        for part, item in check["assessment"].items():
+        for part, item in check.get("assessment", {}).items():
             answer = answers.get(part, "See unaided recall above.")
             lines += [f"**{part.title()} · {item['grade']}** — {safe(answer)} · {safe(item['reason'])}", ""]
         assessment(name, ("breakdown","repair","retest") if check["verdict"]=="hold" else ())
@@ -298,7 +356,7 @@ def render(plan, key, hierarchy, proposals, received, decisions, outcome):
         choice = check.get("choice") or "withheld"
         preferences.add(choice)
         lines += [f"### {name} · {choice}", ""]
-        for version in check["order"]:
+        for version in check.get("order", []):
             answer = check["readings"][version]
             lines += [f"**{version.title()} · faithful {answer['faithful']}** — "
                       + " · ".join(safe(answer[k]) for k in ("takeaway","clarity","fidelity")), ""]
