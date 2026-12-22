@@ -54,18 +54,18 @@ The coordinator consolidates one report per specialist in coordinated reviews. S
 | `08_consistency_audit.md` | `/ms-consistency` | Evidence | `CON-NN` | Cross-doc numbers, claims, citations, placeholders, caps & reporting checks |
 | `09_peer_review.md` | `/ms-peer-review` | Evidence | `REV-NN` | Simulated multi-referee + editor panel (or external rebuttal plan) |
 | `10_tool_audit.md` | `/ms-tool` | Evidence | `TOOL-NN` | Released computational tool bugs, packaging, reproducibility & manuscript alignment |
-| `11_open_review.md` | `/ms-open` | Evidence | `OPEN-NN` | Unconstrained first-principles senior-colleague review (0–7 big-picture leaps) |
+| `11_open_review.md` | `/ms-open` | Evidence | `OPEN-NN` | Independent reconstruction of the discovery and alternatives |
 | `12_external_reviews.md` | `/ms-ingest` | External | `EXT-NN` | External `.md` review intake, live grounding, cross-review dedup & causality routing |
 
-**Coordinated reviews.** [The eight-wave protocol](deep_review.md) governs every ms-studio and ms-review run. In older specialist rubrics, Wave 1 means independent evidence and Wave 2 means informed design. They are lens families. The numbered execution waves, scopes, dependency gates and real reviewer count come from the frozen review plan. The coordinator assigns the work and writes one report per selected lens. In this context the individual worker follows the scientific rubric and returns a receipt. The final wave supplies the mandatory fresh self-review. Do not spawn nested teams, write competing reports or accept a card without an independent check. Standalone specialists retain their own self-review requirements. The [placement protocol](placement.md) applies even under the word cap.
+**Coordinated reviews.** [The eight-wave protocol](deep_review.md) governs every ms-studio and ms-review run. Apply the [shared specialist procedure](specialists.md) to all twelve rubrics. The coordinator assigns tasks, controls exposure and writes one report per selected lens. Workers return a single receipt and never launch nested teams or write reports. The last wave supplies the independent Self-Review. Apply the [placement protocol](placement.md) even under the word cap.
 
-**Records.** Keep worker responses, drafts, snapshots of decisions, verification, claim matrix and the placement ledger under `<run_dir>/deep/`, outside the top-level specialist inventory. Keep blind readers away from prior reviews. Informed reviewers can use the current independent evidence, prior IMPLEMENTATION_LOG.md and EXPERIMENT_LOG.md and root DEFERRED_BACKLOG.md. Confirm every claimed change at the primary source. The standard writer reads only final independently verified proposals. Keep the deep records after archiving canonical reports.
+**Records.** Keep responses, drafts, snapshots, claims, verification, alternatives and placements under `<run_dir>/deep/`. Do not expose prior opinions, dispositions, `IMPLEMENTATION_LOG.md`, `EXPERIMENT_LOG.md` or `DEFERRED_BACKLOG.md` until fresh assessments are recorded. Then reconcile evidence and record differences. An explicit veto blocks implementation. It cannot retroactively invalidate a finding. Preserve the deep records after archiving.
 
 Files written by `/ms-synthesize` (with `backups/` also written by `/ms-format` as `pre_format_*` and standalone `/ms-figures render` as `pre_render_*`):
 - `SYNTHESIS_PLAN.md` — Conflict Resolution Table + causality-ordered execution plan (presented at Gate 1).
 - `EXPERIMENT_LOG.md` — Exact outcomes, metrics, caveats, and adversarial audit verdicts from Stage 1 compute (presented at Gate 2).
 - `IMPLEMENTATION_LOG.md` — Final mapping of every `Rec-ID` to `IMPLEMENTED`, `REJECTED`, `DEFERRED`, or `BLOCKED` plus diff & audit summary.
-- `DEFERRED_BACKLOG.md` — Optional persistent carry-forward list at root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` (persists across timestamped runs; use `report_tools.py archive-round --keep-file DEFERRED_BACKLOG.md` in legacy flat layouts). Pass it (plus the latest prior completed run's archived `IMPLEMENTATION_LOG.md`, if any) to repeat reviews while preserving current-run Wave-1 blind independence; organize into four lightweight buckets (recognizing equivalent headings):
+- `DEFERRED_BACKLOG.md` — Optional history at `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md`. Consult after independent assessment. Distinguish binding author instructions from previous reviewer preferences. Maintain four buckets when applicable.
   - `INTENTIONALLY_DEFERRED_R1` — external, gated, or wet-lab scope deferred to revision;
   - `PRE_FREEZE_RENDER_LOCK` — figure placeholders & `EXTERNAL_SYNC_REQUIRED` workbooks awaiting `/ms-figures render`;
   - `AUTHOR_SIGNOFF_ONLY` — `[AUTHOR TO INSERT: ...]` slots & licensing confirmations;
@@ -136,7 +136,7 @@ Field rules:
 - **Large-Report & Multi-Script Pacing:** To avoid tool-transport timeouts or stream EOFs on large codebases (`>15` scripts) or long reports, shard read-only code audits by domain, isolate heavy synthesis compute to one experiment per subagent, and write long Markdown files in `<=8–10 KB` chunks (e.g., Antigravity `write_file` with `Append: true`, or incremental appends/edits per host runtime).
 
 ### D. Mandatory Independent Self-Review Audit Log
-Every specialist skill MUST run an independent self-review BEFORE finalizing its report:
+For coordinated reviews the final wave performs these checks within the workforce budget. Standalone specialists follow the steps below. Never substitute a simulated reviewer or let an author of a proposal certify it.
 1. Draft the candidate recommendations.
 2. Invoke a **fresh read-only subagent** (`invoke_subagent`) with the draft report, manuscript/code paths, and the skill's adversarial verification checklist:
    - Use **`TypeName: self`** with an explicit **"Strictly read-only: do not modify any files"** prompt whenever external web/DOI/URL checks (e.g., `/ms-novelty`, or `/ms-tool` external archive/weight links—since `research` runs offline) or visual PNG inspection via multimodal `read_file` (`/ms-figures`, `/ms-synthesize --render-figures`) is required.

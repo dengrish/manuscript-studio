@@ -1,8 +1,8 @@
 {
   "name": "manuscript-studio",
   "displayName": "Manuscript Studio",
-  "version": "0.14.2",
-  "description": "Eight-wave scientific manuscript review with a user-selected worker count, independent verification, evidence placement across the main text, supplement and archive, and a single controlled revision.",
+  "version": "0.15.0",
+  "description": "Eight-wave manuscript review with claim-level verification, four competing narratives, evidence placement across the article, supplement and archive, and a controlled revision.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Run /ms-studio on my manuscript. Ask me how many workers to use before starting.",

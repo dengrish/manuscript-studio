@@ -11,53 +11,61 @@ import re
 import sys
 import tempfile
 
+import ms_adjudication as audit
 import ms_clarity
 from ms_core import read_text_utf8, sha256_file
 from ms_reports import (_default_global_config_path, _effective_config, parse_report,
-                        SKILL_PREFIX_MAP, SKIP_NAMES)
+                        SKILL_PREFIX_MAP, SKIP_NAMES, REC_ID_RE)
 
-# (name, relative budget, specialist lenses, questions). The last wave is always fresh.
+# Each question travels with its specialist. Presets limit reports, never scientific safeguards.
 WAVES = (
-    ("First impressions", 8, ("open", "peer-review"),
-     ("What would you say the paper discovered?", "Can you reconstruct the decision and comparator?",
-      "Which conclusion might a non-specialist overread?", "What would change your editorial decision?")),
-    ("Scientific audit", 14, ("scrutinize", "peer-review", "consistency"),
-     ("Identify the estimand and identify selection or confounding.",
-      "Check denominators, missing outcomes, controls and biological units.",
-      "Challenge uncertainty, multiplicity and sampling assumptions.",
-      "Test whether the strongest interpretation survives the negative cases.")),
-    ("Independent reconstruction", 16, ("scrutinize", "consistency", "tool"),
-     ("Recompute from the earliest authorised inputs without seeing the claimed answer.",
-      "Trace preprocessing, joins, exclusions and orientation to source records.",
-      "Implement an independent reference calculation or exact small case.",
-      "Reconcile every conversion, rounding choice and displayed value.")),
-    ("Adversarial testing", 12, ("scrutinize", "tool", "consistency"),
-     ("Try to falsify the central guarantee at its boundary.",
-      "Seek a counterexample under ties, missing inputs or degenerate cases.",
-      "Check what the released implementation actually computes.",
-      "Probe reproducibility from the user-facing package alone.")),
-    ("Prior work and attribution", 10, ("novelty", "peer-review", "ingest"),
-     ("Seek the closest equivalent claim and compare assumptions.",
-      "Check the primary source behind each priority or benchmark assertion.",
-      "Find a plausible competing explanation or earlier method.",
-      "Separate what is derived, applied, reproduced or conjectured.")),
-    ("Discovery and recovery", 10, ("expand", "rescue", "open"),
-     ("Which feasible test would change a decision or refute the claim?",
-      "Check unused evidence and why it was excluded.",
-      "Find a simpler baseline that could erase the headline gain.",
-      "Prioritise one high-value analysis and state a stopping rule.")),
-    ("Placement and presentation", 18, ("prune", "structure", "figures"),
-     ("Explicitly attempt to construct a shorter, stronger version of the paper. Write the argument in prose.",
-      "Find decisive evidence buried in the supplement or archive.",
-      "Protect controls and ensure readers can reconstruct each primary claim.",
-      "Audit panels, reading order, source data and accessibility.",
-      "Price each proposed promotion by the material it displaces.",
-      "Challenge every retained secondary result and examine all three destinations.")),
-    ("Independent adjudication", 12, (),
-     ("Challenge evidence and proposed changes against the frozen sources.",
-      "Look for suppressed caveats, false alarms, duplication and missing dependencies.",
-      "Check the strongest alternative placement for every disputed item.",
-      "Resolve disagreement by independent evidence and preserve residual uncertainty.")),
+    ("First impressions", 8, (
+        ("open", "Reconstruct the discovery and the strongest contribution from a cold reading."),
+        ("peer-review", "Explain the decision and the comparator without consulting the authors."),
+        ("open", "Which conclusion might a non-specialist overread?"),
+        ("peer-review", "What evidence would change the editorial decision?"))),
+    ("Scientific audit", 14, (
+        ("scrutinize", "Define the estimand and identify selection or confounding."),
+        ("consistency", "Trace denominators, missing outcomes, controls and experimental units."),
+        ("scrutinize", "Challenge uncertainty, multiplicity and sampling assumptions."),
+        ("peer-review", "Build the strongest independent case for rejection."),
+        ("peer-review", "Build the strongest independent case for acceptance."))),
+    ("Independent reconstruction", 16, (
+        ("scrutinize", "Recompute from the earliest authorised inputs without the claimed answer."),
+        ("consistency", "Trace preprocessing, joins, exclusions and orientation to source records."),
+        ("scrutinize", "Implement an independent reference calculation or exact small case."),
+        ("consistency", "Reconcile every conversion, rounding choice and displayed value."),
+        ("tool", "Reproduce a key result using the documented software interface."))),
+    ("Adversarial testing", 12, (
+        ("scrutinize", "Try to falsify the central guarantee at its boundary."),
+        ("scrutinize", "Seek a counterexample under ties, missing inputs or degenerate cases."),
+        ("consistency", "Trace a consequential exception across evidence, displays and prose."),
+        ("tool", "Probe reproducibility from the user-facing package alone."))),
+    ("Prior work and attribution", 10, (
+        ("novelty", "Seek the closest equivalent claim and compare assumptions."),
+        ("novelty", "Check the primary source behind each priority or benchmark assertion."),
+        ("peer-review", "Find a plausible competing explanation or earlier method."),
+        ("novelty", "Separate what is derived, applied, reproduced or conjectured."),
+        ("ingest", "Isolate external suggestions and test each against the current evidence."))),
+    ("Discovery and recovery", 10, (
+        ("expand", "Which feasible test would change a decision or refute the claim?"),
+        ("rescue", "Judge unused evidence on merit before learning why it was excluded."),
+        ("open", "Find a simpler baseline that could erase the headline gain."),
+        ("expand", "Rank analyses by decision value, cost and a credible stopping rule."))),
+    ("Placement and presentation", 18, (
+        ("prune", "Construct the shortest scientifically complete argument in connected prose."),
+        ("structure", "Build the impact version around the most consequential supported discovery."),
+        ("structure", "Build the clarity version from the reader's prerequisites and questions."),
+        ("figures", "Audit panels, reading order, source data and accessibility."),
+        ("structure", "Reconstruct the original argument without defending its current sequence."),
+        ("prune", "Find decisive evidence buried in the supplement or archive."),
+        ("prune", "Protect controls and challenge every proposed transfer or keep."),
+        ("figures", "Independently decode rendered displays and try a simpler encoding."))),
+    ("Independent adjudication", 12, (
+        ("", "Challenge evidence and proposed changes against the frozen sources."),
+        ("", "Look for suppressed caveats, false alarms, duplication and missing dependencies."),
+        ("", "Check the strongest alternative placement for every disputed item."),
+        ("", "Resolve disagreements by independent evidence and preserve residual uncertainty."))),
 )
 REPORTS = dict(zip(SKILL_PREFIX_MAP, (
     "01_lit_novelty.md", "02_structure_cohesion.md", "03_prune_cut.md",
@@ -158,21 +166,36 @@ def blocks(files):
 def jobs(n, items, skills):
     out = []
     for wave, count in enumerate(allocate(n), 1):
-        name, _, lenses, questions = WAVES[wave-1]
-        roles = ["ms-"+s for s in lenses if "ms-"+s in skills]
+        name, _, questions = WAVES[wave-1]
+        tasks = [dict(skill="ms-"+role if role else "", question=q)
+                 for role, q in questions
+                 if role not in ("ingest", "tool") or "ms-"+role in skills]
         keys = [key for key, item in items.items() if wave != 1 or item["tier"] == "main"]
-        for i in range(count):
+        # Bundle all required questions on small teams. Put external material in a
+        # separate assignment where possible and never send it to a priority search.
+        bundles = [[] for _ in range(count)]
+        internal = [task for task in tasks if task["skill"] != "ms-ingest"]
+        external = len(tasks) != len(internal)
+        seats = max(1, count - int(external))
+        for i in range(max(len(internal), seats)):
+            bundles[i % seats].append(internal[i % len(internal)])
+        if external:
+            bundles[-1].append(tasks[-1])
+        for i, bundle in enumerate(bundles):
             if n >= 8:
                 seat = len(out) + 1
             elif wave == 8:
                 seat = n
             else:
                 seat = ((wave-1) % (n-1)) + 1 if n > 1 else 0
+            focus = keys[i::count] or [keys[i % len(keys)]]
+            if wave == 1:  # coherent excerpts, never an interleaved set of paragraphs
+                start = i * len(keys) // count
+                focus = keys[start:max(start+1,(i+1)*len(keys)//count)]
             out.append(dict(id=f"W{wave}-{i+1:04d}", wave=wave, name=name,
-                            worker=seat, skills=roles[i::count] or
-                            ([roles[i % len(roles)]] if roles else []),
-                            lens=questions[i % len(questions)], shard=[i+1, count],
-                            focus=keys[i::count] or [keys[i % len(keys)]]))
+                            worker=seat, skills=list(dict.fromkeys(t["skill"] for t in bundle if t["skill"])),
+                            tasks=bundle, lens=" ".join(t["question"] for t in bundle),
+                            shard=[i+1,count], focus=focus, history_after_lock=wave >= 6))
     return out
 
 
@@ -219,7 +242,11 @@ def create(a, deep):
     writers = [job for job in assignments if job["wave"] == 7]
     for i, job in enumerate(writers):
         job["clarity"] = list(sections)[i::len(writers)]
-    plan = dict(schema=1, run=deep.parent.name, created=now(), venue=a.venue, workers=a.workers,
+    for job in assignments:
+        job["inputs"] = [f["id"] for f in files if
+                         (f["role"] == "evidence" and job["wave"] in (2,3,4,6,7,8))
+                         or (f["role"] == "external" and "ms-ingest" in job["skills"])]
+    plan = dict(schema=2, run=deep.parent.name, created=now(), venue=a.venue, workers=a.workers,
                 parallel=min(a.parallel, a.workers), archive_excluded=a.no_archive, shorter_version=True,
                 skills=sorted(skills), sources=files, blocks=items,
                 sections=sections, jobs=assignments)
@@ -239,7 +266,7 @@ def load_plan(deep, live=True):
     path = deep/"plan.json"
     require(sha256_file(path) == read_text_utf8(deep/"plan.sha256").strip(), "Plan changed.")
     plan = read(path)
-    require(plan["run"] == deep.parent.name and plan["schema"] == 1, "Wrong run or schema.")
+    require(plan["run"] == deep.parent.name and plan["schema"] in (1, 2), "Wrong run or schema.")
     if live:
         for f in plan["sources"]:
             src = Path(f["path"])
@@ -265,6 +292,16 @@ def check_result(job, data, agents, gate):
             f"{tag}: missing summary or source check")
     require(data.get("exposure") in ("blind", "informed", "compromised"),
             f"{tag}: exposure must be recorded")
+    if "history_after_lock" in job:
+        history = data.get("history")
+        require(history in ("unseen", "after-lock", "exposed"), f"{tag}: record history access")
+        require(history != "after-lock" or job["history_after_lock"],
+                f"{tag}: defer prior decisions to reconciliation")
+        require(history != "exposed" or data["exposure"] == "compromised",
+                f"{tag}: flag prior exposure as compromised")
+        if job["wave"] in (1,3):
+            require(data["exposure"] in ("blind", "compromised"),
+                    f"{tag}: report loss of blinding")
     checks = data.get("findings")
     require(isinstance(checks, list), f"{tag}: findings must be an array, possibly empty")
     for f in checks:
@@ -375,7 +412,9 @@ def shorter_version_digest(deep):
     return sha256_file(path)
 
 
-def checks_for(plan, cards):
+def checks_for(plan, cards, claims=None):
+    if plan["schema"] == 2:
+        return audit.assignments(plan, cards, claims)
     # Assign every specialist (including zero-card reports), recommendation and placement.
     targets = ["claims"] + sorted(cards) + list(plan["skills"]) + ["placement:"+k for k in plan["blocks"]]
     targets.extend("clarity:" + k for k in plan.get("sections", {}))
@@ -392,6 +431,7 @@ def adjudications(receipt, targets):
     for key, check in checks.items():
         require(isinstance(check,dict) and check.get("verdict") in ("pass","drop","hold")
                 and nonempty(check.get("reason")), f"{tag}: invalid check for {key}")
+        audit.check(key, check)
         if key.startswith("clarity:"):
             ms_clarity.check_comparison(key, check)
         if key == "shorter" and check["verdict"]=="pass":
@@ -400,9 +440,23 @@ def adjudications(receipt, targets):
     return checks
 
 
+def check_dependencies(cards, complete=True):
+    """Catch cycles before locking drafts. Missing prerequisites still block publication."""
+    active = {k for k, card in cards.items()
+              if card["fields"]["Status"].strip("` ").lower() != "rejected"}
+    graph = {}
+    for key in sorted(active):
+        refs = set(REC_ID_RE.findall(cards[key]["fields"]["Depends On"]))
+        require(not complete or refs <= active, f"{key}: unresolved dependency {sorted(refs-active)}")
+        graph[key] = sorted(refs)
+    cycle = audit.dependency_cycle(graph)
+    require(not cycle, "Circular dependency: " + " -> ".join(cycle))
+
+
 def gates(deep, plan, advance=False):
     received, agents, prior, cards, decisions = {}, {}, {}, {}, {}
     wave = 1
+    claims = None
     allowed = {j["id"]+".json" for j in plan["jobs"]}
     unknown = {f.name for f in (deep/"inbox").glob("*.json")} - allowed
     require(not unknown, f"Unexpected responses: {sorted(unknown)}")
@@ -425,10 +479,19 @@ def gates(deep, plan, advance=False):
             ledger = read(deep/"placements.json")
             moves = validate_placements(plan, ledger, received)
             cards = reports(deep/"drafts", plan, moves)
-            claims = deep/"claims.md"
-            require(claims.is_file() and not claims.is_symlink() and nonempty(read_text_utf8(claims)),
-                    "Write the scientific claim matrix before closing Wave 7.")
-            prior["claims"] = sha256_file(claims)
+            if plan["schema"] == 2:
+                check_dependencies(cards, complete=False)
+                require((deep/"claims.json").is_file(), "Write the scientific claim matrix in claims.json.")
+                matrix = read(deep/"claims.json")
+                claims = audit.validate_claims(plan, matrix, received, cards, ledger)
+                candidates = read(deep/"architectures.json")
+                audit.validate_candidates(candidates, claims)
+                prior.update(claims=digest(matrix), architectures=digest(candidates))
+            else:
+                path = deep/"claims.md"
+                require(path.is_file() and not path.is_symlink() and nonempty(read_text_utf8(path)),
+                        "Write the scientific claim matrix before closing Wave 7.")
+                prior["claims"] = sha256_file(path)
             if plan.get("shorter_version"):
                 prior["shorter"] = shorter_version_digest(deep)
             if "sections" in plan:
@@ -441,8 +504,10 @@ def gates(deep, plan, advance=False):
             prior["placements"] = digest(ledger)
             prior["drafts"] = {s:sha256_file(deep/"drafts"/REPORTS[s]) for s in plan["skills"]}
         if wave == 8:
-            for tag, targets in checks_for(plan, cards).items():
+            for tag, targets in checks_for(plan, cards, claims).items():
                 decisions.update(adjudications(received[tag], targets))
+            if claims is not None:
+                audit.reconcile(claims, decisions, cards, REC_ID_RE)
         prior[str(wave)] = digest([received[j["id"]] for j in group])
         if completed:
             require(read(seal)["digests"] == prior, f"Wave {wave} changed after sign-off.")
@@ -456,9 +521,10 @@ def gates(deep, plan, advance=False):
 
 
 def status(deep, plan):
-    wave, received, cards, _ = gates(deep, plan)
+    wave, received, cards, decisions = gates(deep, plan)
     group = [j for j in plan["jobs"] if j["wave"] == wave]
-    assigned = checks_for(plan, cards) if wave == 8 else {}
+    claims = read(deep/"claims.json")["claims"] if wave == 8 and plan["schema"] == 2 else None
+    assigned = checks_for(plan, cards, claims) if wave == 8 else {}
     pending = []
     errors = []
     agents = {}
@@ -477,14 +543,23 @@ def status(deep, plan):
                 continue
             except ValueError as exc:
                 errors.append(str(exc))
-        pending.append(dict(job, gate=gate_id(deep,wave), verify=assigned.get(tag, [])))
+        item = dict(job, gate=gate_id(deep,wave), verify=assigned.get(tag, []))
+        if wave == 8 and plan["schema"] == 2:
+            # Give the coordinator an explicit dispatch order, without revealing expected answers.
+            item["read_first"] = [k for k in item["verify"]
+                                  if k.startswith(("clarity:", "competition")) or k == "shorter"]
+            lenses = {prefix:skill for skill,prefix in SKILL_PREFIX_MAP.items()}
+            item["skills"] = sorted({k if k in REPORTS else lenses.get(k.split("-")[0], "")
+                                     for k in item["verify"]} - {""})
+        pending.append(item)
     state = "reviewing" if wave <= 8 else "ready for final reports"
     if (deep/"final.json").exists():
         state = "closed"
     return dict(run=plan["run"], state=state, wave=wave if group else None, workers=plan["workers"],
                 distinct_recorded=len(set(agents)-{0}), parallel=plan["parallel"],
                 jobs=len(plan["jobs"]), sealed=len(received), pending_this_wave=len(pending),
-                errors=errors, next_batch=pending[:plan["parallel"]])
+                errors=errors, withhold=[k for k in cards if k in decisions and decisions[k]["verdict"] != "pass"],
+                next_batch=pending[:plan["parallel"]])
 
 
 def checked_reports(deep, plan):
@@ -506,11 +581,7 @@ def checked_reports(deep, plan):
         if row.get("card") in final:
             require(all(decisions["placement:"+key]["verdict"]=="pass" for key in row["ids"]),
                     f"Disputed placement: {row['card']}")
-    active = {k for k, card in final.items()
-              if card["fields"]["Status"].strip("` ").lower() != "rejected"}
-    for key in active:
-        refs = set(re.findall(r"\b[A-Z]+-\d{2,4}\b",final[key]["fields"]["Depends On"]))
-        require(key not in refs and refs <= active, f"{key}: unresolved or circular dependency")
+    check_dependencies(final)
     require(decisions["claims"]["verdict"]=="pass", "Unresolved check on the scientific claim matrix.")
     for skill in plan["skills"]:
         require(decisions[skill]["verdict"]=="pass", f"Unresolved specialist check: {skill}.")
@@ -526,6 +597,13 @@ def publish_summary(deep, plan, results, ledger, decisions, cards):
              "|---|---|---|---|---|"]
     def safe(text):
         return " ".join(text.split()).replace("|","&#124;")
+    if plan["schema"] == 2:
+        publish_once(deep/"claims.md", audit.render_claims(read(deep/"claims.json"), decisions, results))
+        publish_once(deep/"COMPETITION.md", audit.render_competition(read(deep/"architectures.json"), decisions))
+        choices = [d.get("choice", d["verdict"]) if d["verdict"]=="pass" else d["verdict"]
+                   for k,d in decisions.items() if k.startswith("competition")]
+        lines[7:7] = ["## Manuscript alternatives", "", "[Four-way comparison](COMPETITION.md) · "
+                      + " / ".join(choices), ""]
     if "shorter" in decisions:
         check = decisions["shorter"]
         choice = check["choice"] if check["verdict"]=="pass" else check["verdict"]
@@ -623,6 +701,8 @@ def close(deep, plan, check_only):
     outputs = ["SUMMARY.md", "PLACEMENT.md"]
     if "sections" in plan:
         outputs.append("CLARITY.md")
+    if plan["schema"] == 2:
+        outputs.extend(["claims.md", "COMPETITION.md"])
     for name in outputs:
         target = deep/name
         require(target.is_file() and not target.is_symlink(), f"Missing review output: {name}")

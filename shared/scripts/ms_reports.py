@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from ms_adjudication import dependency_cycle
 from ms_core import (
     PLACEHOLDER_CLOSE_RE,
     PLACEHOLDER_OPEN_RE,
@@ -45,6 +46,8 @@ SKILL_PREFIX_MAP = {
     "ms-open": "OPEN",
     "ms-ingest": "EXT",
 }
+
+REC_ID_RE = re.compile(rf"\b(?:{'|'.join(sorted(SKILL_PREFIX_MAP.values()))})-\d{{2,4}}\b")
 
 REQUIRED_FM_KEYS = [
     "skill",
@@ -534,6 +537,7 @@ def cmd_inventory(args: argparse.Namespace) -> int:
             "conflicts": [],
             "dependencies": [],
             "dangling_dependencies": [],
+            "dependency_cycle": [],
             "polish_only_eligible": True,
         }
         emit(data, args.json, [f"No reports directory found at {rdir} (0 reports -> polish-only eligible)."])
@@ -666,7 +670,6 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                         "summary": f"{a['id']} ({a['category']}) vs {b['id']} ({b['category']}) on '{tkey}'",
                     })
 
-    rec_id_re = re.compile(rf"\b(?:{'|'.join(sorted(SKILL_PREFIX_MAP.values()))})-\d{{2,4}}\b")
     id_set = {x["id"] for x in all_active_cards}
     dependencies: list[dict[str, Any]] = []
     dangling_dependencies: list[dict[str, Any]] = []
@@ -674,8 +677,8 @@ def cmd_inventory(args: argparse.Namespace) -> int:
     for item in all_active_cards:
         dep = item["depends_on"]
         if dep and dep.lower() != "none":
-            for dep_id in rec_id_re.findall(dep):
-                if dep_id == item["id"] or (item["id"], dep_id) in seen_deps:
+            for dep_id in REC_ID_RE.findall(dep):
+                if (item["id"], dep_id) in seen_deps:
                     continue
                 seen_deps.add((item["id"], dep_id))
                 if dep_id in id_set:
@@ -684,7 +687,7 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                     dangling_dependencies.append({"from": item["id"], "missing_id": dep_id})
         dc = item["declared_conflicts"]
         if dc and dc.lower() != "none":
-            for ref_id in rec_id_re.findall(dc):
+            for ref_id in REC_ID_RE.findall(dc):
                 if ref_id in id_set and ref_id != item["id"]:
                     pair = tuple(sorted((item["id"], ref_id)))
                     if pair not in seen_pairs:
@@ -696,6 +699,10 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                             "summary": f"{item['id']} declares conflict with {ref_id}",
                         })
 
+    graph = {key: [] for key in sorted(id_set)}
+    for edge in dependencies:
+        graph[edge["from"]].append(edge["depends_on"])
+    cycle = dependency_cycle(graph)
     run_meta = _load_run_meta(rdir)
 
     discovered_run_dirs: list[str] = []
@@ -727,6 +734,7 @@ def cmd_inventory(args: argparse.Namespace) -> int:
         "conflicts": conflicts,
         "dependencies": dependencies,
         "dangling_dependencies": dangling_dependencies,
+        "dependency_cycle": cycle,
         "reports": reports_summary,
     }
 
@@ -769,6 +777,8 @@ def cmd_inventory(args: argparse.Namespace) -> int:
     if dependencies:
         lines.append(f"Dependencies ({len(dependencies)}):")
         lines.extend(f"  -> {d['from']} depends on {d['depends_on']}" for d in dependencies)
+    if cycle:
+        lines.append("Circular dependency: " + " -> ".join(cycle))
     if dangling_dependencies:
         lines.append(f"Dangling Depends-On references ({len(dangling_dependencies)}):")
         lines.extend(f"  ? {d['from']} depends on missing/rejected {d['missing_id']}" for d in dangling_dependencies)
@@ -821,6 +831,8 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                     f"> **Archived/empty run subfolder(s) found:** {', '.join(f'`{d}`' for d in discovered_run_dirs)} "
                     "(0 active reports -> eligible for polish-only mode)."
                 )
+        if cycle:
+            md_lines.extend(["", "**Circular dependency** " + " -> ".join(cycle)])
         if totals["rejected"]:
             md_lines.append("")
             md_lines.append(f"**Rejected cards (excluded from active table):** {totals['rejected']}")
@@ -838,7 +850,7 @@ def cmd_inventory(args: argparse.Namespace) -> int:
         print("\n".join(md_lines))
     else:
         emit(data, args.json, lines)
-    return 1 if (args.strict and (invalid_reports or pending_review)) else 0
+    return 1 if (args.strict and (invalid_reports or pending_review or cycle)) else 0
 
 
 # ---------------------------------------------------------------------------

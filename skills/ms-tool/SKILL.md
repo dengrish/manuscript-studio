@@ -19,6 +19,8 @@ Audit the **computational tool, package, CLI, pipeline, or pretrained model repo
 
 *(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md`; see `report_contract.md` §0 for cross-agent tool mappings.)*
 
+Read [the shared review and standalone procedure](../../shared/references/specialists.md) first. Use only the assigned rubric during coordinated work.
+
 Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2, §5) and [venue_guides.md](../../shared/references/venue_guides.md) before starting.
 
 ## Guardrails
@@ -30,8 +32,8 @@ Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2
 ## Procedure
 
 ### Step 1 — Discover Manuscript Claims & Tool Repository Scope
-1. Locate `draft.md` (or `*.template.md`), `SUPPLEMENTARY*.md`, `METHODS`, `Code Availability`, root `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` (read-only if present, so settled/R1-deferred items aren't redundantly re-flagged), and the accompanying tool repository/directory (`src/`, `pyproject.toml`/`setup.py`/`DESCRIPTION`, `environment.yml`/`requirements.txt`/`Dockerfile`, CLI entrypoints, `README.md`, `tests/`, example data/tutorials, model weight download scripts).
-2. Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --agent "<antigravity|claude|codex>" --model "<active_model_id>" --label ms-tool` per `report_contract.md` §1) and generate exact manuscript SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <manuscript_files...>`. Also record the tool repository path (`tool_repo: "<path>"`), current `git rev-parse HEAD` SHA (`tool_git_head: "<sha>"`), and boolean dirty state (`tool_git_dirty: true|false`, derived from whether `git status --porcelain` is non-empty—never paste raw multi-line `git status` output into YAML frontmatter) so `/ms-synthesize` can detect tool-repo drift between audit and synthesis.
+1. Locate `draft.md` (or `*.template.md`), `SUPPLEMENTARY*.md`, `METHODS`, `Code Availability`, and the accompanying tool repository/directory (`src/`, `pyproject.toml`/`setup.py`/`DESCRIPTION`, `environment.yml`/`requirements.txt`/`Dockerfile`, CLI entrypoints, `README.md`, `tests/`, example data/tutorials, model weight download scripts).
+2. Record `tool_repo`, `tool_git_head` (the commit if available) and boolean `tool_git_dirty` without embedding raw status output. From a clean authorised scratch directory follow the public instructions alone to reproduce one meaningful manuscript result. Record dependencies, versions, input provenance, commands, expected and actual output, and a failure case. Check missing or malformed inputs. If setup, installation, network access or execution is unavailable or unauthorised, mark the exact step untested.
 3. Extract every manuscript claim about the tool:
    - Algorithm steps, model architecture, statistical formulas, and filtering thresholds;
    - Claimed default hyperparameters, CLI flags/subcommands, supported input/output formats;
@@ -79,13 +81,8 @@ Inspect the actual tool code, configs, docs, and tests across all six axes:
    - `release_hygiene`
    - `adjacent_insight` *(optional, 0–3 cap per `report_contract.md` §2C)* — High-leverage cross-cutting opportunity surfaced from inspecting the software repo (e.g., an under-emphasized scaling strength, existing repo benchmark/plot suited for `Fig. 1`, or positioning shift).
 
-### Step 4 — Mandatory Independent Self-Review Pass
-Invoke a **fresh subagent instructed strictly read-only** (`invoke_subagent`, TypeName `self` with an explicit "Strictly read-only: do not modify any files" prompt whenever external model-weight/Zenodo download URLs were checked, else `research`, Role `Software Bug & Alignment Verifier`) with the draft report, manuscript paths, and tool repo paths to audit every `[TOOL-*]` card:
+### Independent Self-Review checks
+
 1. **Line-by-Line Code Verification:** Re-read every cited tool file and line range to confirm every reported `tool_bug`, `default_param_drift`, and `manuscript_tool_mismatch` is genuinely real (check upstream callers, config files, and wrapper functions—drop all false positives!).
 2. **Impact Classification Check:** Confirm every bug tagged as affecting manuscript numbers genuinely alters reported results (vs. affecting only external CLI users).
 3. **Practicality Check:** Drop pedantic style nitpicks (e.g., linting preferences) that do not affect correctness, reproducibility, usability, or reviewer trust.
-
-Apply verifier edits, append `## Self-Review Audit Log`, write `<run_dir>/10_tool_audit.md`, and validate:
-```bash
-python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<run_dir>/10_tool_audit.md"
-```

@@ -18,6 +18,8 @@ Design figure architecture, propose and review structured text figure descriptio
 
 *(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md`; see `report_contract.md` §0 for cross-agent tool mappings.)*
 
+Read [the shared review and standalone procedure](../../shared/references/specialists.md) first. Use only the assigned rubric during coordinated work.
+
 Read [report_contract.md](../../shared/references/report_contract.md) (§§0–3, §5), [manuscript_format.md](../../shared/references/manuscript_format.md), [section_guidelines.md](../../shared/references/section_guidelines.md) §6, and [venue_guides.md](../../shared/references/venue_guides.md) before starting.
 
 ## Operating Modes
@@ -34,8 +36,8 @@ Read [report_contract.md](../../shared/references/report_contract.md) (§§0–3
 ## Mode 1: Default `spec-and-review` Procedure (Read-Only)
 
 ### Step 1 — Inventory Manuscript Figures, Placeholders, Scripts & Data
-1. Read `draft.md`, `SUPPLEMENTARY*.md`, `FIGURE_SPEC.md` (if present), resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --agent "<antigravity|claude|codex>" --model "<active_model_id>" --label ms-figures` per `report_contract.md` §1), and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`.
-2. **Optional Wave-1 Context (Standalone-Safe):** Per `report_contract.md` §1, read active Wave-1 reports in `<run_dir>/` (`04` fragile stats, `08` caps/panels, `09` figure critiques, `10` visuals, `11` reframings, `12` `12_external_reviews.md` when present) plus latest `IMPLEMENTATION_LOG.md`, `EXPERIMENT_LOG.md`, and root `manuscript_reports/DEFERRED_BACKLOG.md` (`PRE_FREEZE_RENDER_LOCK`); verify captions/PNGs directly and cite active IDs in `Depends On` / `Potential Conflicts`.
+1. Locate the authorised manuscript, supplement, displays, source tables and figure specifications.
+2. Record a first reading of each rendered display at publication size without its caption. State the conclusion, likely misreading and hardest comparison. Then compare with the legend and source data. Try an alternative encoding or layout and explain what it gains or loses.
 3. Inventory every display item:
    - Existing rendered figures (`figures/*.png`, `*.pdf`, `*.svg`, inline `![Fig. N](...)`);
    - Existing `<!-- FIGURE-PLACEHOLDER: Fig. N -->` blocks;
@@ -43,7 +45,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) (§§0–3
    - Figure titles, legends, and every in-text panel callout (`Fig. 1a`, `Extended Data Fig. 2b`, etc.).
 
 ### Step 2 — Visual & Engineering Audit of Existing Figures (When Rendered Assets Exist)
-For every existing rendered PNG/image on disk, **open and visually inspect it with `read_file`** (never guess from code alone) alongside its plotting script and Source Data:
+Open every supplied image, SVG and rendered PDF page with a suitable viewer, including supplementary panels. Check the actual rendering against plotting code and data. For inaccessible or absent displays mark visual checks unverified. Keep caption-only or specification reviews separate.
 1. **Zero Silent Clipping:** Check axes/code for points or error bars clipped at `xlim`/`ylim`; if truncating extreme outliers intentionally, require open arrowheads (never flat caps) + exact values annotated.
 2. **Honest Encodings & Symmetric Styling:** Zero-baseline bars, consistent axis limits/metrics across comparable panels, identical highlighting/bolding rules across compared rows/bars, explicit uncertainty (`SD`, `SE`, `IQR`, `95% CI`) and `n`, raw points shown where feasible, no decorative 3D or misleading dual axes.
 3. **Accessibility & Print Legibility:** Colorblind-safe palettes (Okabe–Ito / Viridis / ColorBrewer) paired with redundant shape/linestyle/direct-label cues; target `>=5.5–6.0 pt` labels at final column width (hard floor `5.0 pt`), zero overlapping text, every symbol (`*`, `†`) defined.
@@ -58,16 +60,11 @@ For every existing rendered PNG/image on disk, **open and visually inspect it wi
 2. Emit structured Recommendation Cards (`[FIG-01]`, `[FIG-02]`, ...) using categories: `figure_placeholder_add`, `figure_placeholder_revise`, `figure_visual_fix`, `figure_remove_or_demote`, `legend_parity_fix`, `source_data_fix` (plus optional `adjacent_insight`, 0–3 cap per `report_contract.md` §2C, for high-leverage visual/scientific cross-cutting blind spots).
 3. Every `figure_placeholder_add` or `figure_placeholder_revise` card MUST include a complete, copy-ready placeholder block in **Action** (either fenced in ```` ```markdown ```` or embedded directly) following [report_contract.md](../../shared/references/report_contract.md) §3 (`<!-- FIGURE-PLACEHOLDER: Fig. N | status: pending-render -->` ... `<!-- /FIGURE-PLACEHOLDER -->`), naming exact data files, plotting scripts (if existing), panel-by-panel encodings, statistical annotations, and a concise `- **Draft legend:** **a**, ...` line within the venue's `--max-legend-words` cap (without repeating `**Fig. N | Title.**` inside the legend line). For `figure_visual_fix` cards on *already-rendered* PNGs, specify the exact plotting-code/layout fix (and updated legend if needed) rather than replacing the live figure with a `pending-render` placeholder.
 
-### Step 4 — Mandatory Independent Self-Review Pass
-Invoke a **fresh subagent instructed strictly read-only** (`invoke_subagent`, TypeName `self` when PNG visual verification via `read_file` is needed—explicitly instructing it not to modify any files—else `research`, Role `Figure Visual & Data Parity Verifier`) to verify every `[FIG-*]` card:
-1. **Visual Grounding Check:** For critiques of existing PNGs, open each PNG via `read_file` and verify the reported visual defect is genuinely visible (eliminate hallucinated critiques).
+### Independent Self-Review checks
+
+1. **Visual grounding:** Reopen the relevant rendered displays at reading size and verify each alleged defect. Check that the proposed alternative retains uncertainty and scales.
 2. **Data & Script Traceability Check:** Verify every data path, column/metric, and `n` named in proposed placeholders exists in the workspace or is explicitly marked as depending on an `[EXP-*]` / `[SCR-*]` card.
 3. **Legend Cap & Encoding Check:** Verify draft legends obey venue word caps and avoid 1-use acronyms.
-
-Apply verifier edits, append `## Self-Review Audit Log`, write `<run_dir>/07_figure_studio.md`, and validate:
-```bash
-python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<run_dir>/07_figure_studio.md"
-```
 
 ---
 

@@ -149,13 +149,16 @@ class TestPluginPackaging(unittest.TestCase):
 
             if sname in SPECIALIST_SKILLS:
                 self.assertIn("Self-Review", text, f"{sname}: missing mandatory self-review step")
-                self.assertIn("report_tools.py", text, f"{sname}: missing report_tools.py validate command")
+                self.assertIn("../../shared/references/specialists.md", text)
+                self.assertNotIn("invoke_subagent", text)
 
     def test_contract_regression_guards(self) -> None:
-        # C2: ms-novelty self-review must use TypeName `self` (read-only prompt), NOT offline `research`
-        nov = (PLUGIN_ROOT / "skills" / "ms-novelty" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("TypeName `self`", nov)
-        self.assertNotIn("TypeName `research`", nov)
+        shared = (PLUGIN_ROOT/"shared"/"references"/"specialists.md").read_text(encoding="utf-8")
+        self.assertIn("validate", shared)
+        self.assertIn("report_tools.py", shared)
+        nov = (PLUGIN_ROOT/"skills"/"ms-novelty"/"SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("4-Level Citation Verification", nov)
+        self.assertNotIn("2024–2026", nov)
         # M9/M10: ms-synthesize links cleanly to ../ms-figures/SKILL.md and avoids legacy analysis-gate / Pass-2 phrasing
         syn = (PLUGIN_ROOT / "skills" / "ms-synthesize" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("[ms-figures](../ms-figures/SKILL.md)", syn)
@@ -180,20 +183,12 @@ class TestPluginPackaging(unittest.TestCase):
         self.assertNotIn("--figures", syn)
         self.assertIn("--supp-notes", syn)
         self.assertIn("--supp-tables", syn)
-        # v0.5.0 2-wave /ms-review orchestrator & Wave-2 context-awareness guards
         rev_orch = (PLUGIN_ROOT / "skills" / "ms-review" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("Wave 1", rev_orch)
-        self.assertIn("Wave 2", rev_orch)
-        self.assertIn("TypeName: self", rev_orch)
-        self.assertIn("inventory", rev_orch)
-        self.assertIn("--strict", rev_orch)
-        for sname in ("ms-novelty", "ms-scrutinize", "ms-rescue", "ms-consistency", "ms-peer-review", "ms-tool"):
-            self.assertIn(sname, rev_orch)
-        for sname in ("ms-structure", "ms-prune", "ms-expand", "ms-figures"):
-            self.assertIn(sname, rev_orch)
-            w2_txt = (PLUGIN_ROOT / "skills" / sname / "SKILL.md").read_text(encoding="utf-8")
-            self.assertIn("Optional Wave-1 Context", w2_txt)
-            self.assertIn("Depends On", w2_txt)
+        for token in ("inventory", "--strict", "adjudication.md", *SPECIALIST_SKILLS):
+            self.assertIn(token, rev_orch)
+        for sname in SPECIALIST_SKILLS:
+            txt = (PLUGIN_ROOT / "skills" / sname / "SKILL.md").read_text(encoding="utf-8")
+            self.assertNotRegex(txt, r"Wave-[12]|SETTLED_DECISIONS|DEFERRED_BACKLOG")
         # v0.5.1 regression guards (9-point checklist, depth-limit fallback, External Rebuttal Mode)
         self.assertIn("9-point", syn)
         self.assertNotIn("8-point", syn)
@@ -238,12 +233,10 @@ class TestPluginPackaging(unittest.TestCase):
         self.assertIn("review-finish", rev_orch)
         self.assertIn("after Wave 8".lower(), rev_orch.lower())
         self.assertIn("No manuscript, code, figures, archive or plugin edits", rev_orch)
-        self.assertIn("--skip-polish", syn)
-        self.assertIn("--label wave1", syn)
-        for sname in ("ms-structure", "ms-prune", "ms-expand", "ms-figures"):
-            w2_txt = (PLUGIN_ROOT / "skills" / sname / "SKILL.md").read_text(encoding="utf-8")
-            self.assertIn("IMPLEMENTATION_LOG.md", w2_txt, f"{sname}: missing staged Wave-1 IMPLEMENTATION_LOG.md awareness")
-            self.assertIn("EXPERIMENT_LOG.md", w2_txt, f"{sname}: missing staged Wave-1 EXPERIMENT_LOG.md awareness")
+        migration = (PLUGIN_ROOT/"shared"/"references"/"migration.md").read_text(encoding="utf-8")
+        for flag in ("--skip-polish", "--label wave1"):
+            self.assertNotIn(flag, syn)
+            self.assertIn(flag, migration)
         # v0.8.0 single-command /ms-studio end-to-end orchestrator guards
         studio = (PLUGIN_ROOT / "skills" / "ms-studio" / "SKILL.md").read_text(encoding="utf-8")
         for token in (
@@ -260,7 +253,7 @@ class TestPluginPackaging(unittest.TestCase):
             "[ms-evolve](../ms-evolve/SKILL.md)",
         ):
             self.assertIn(token, studio, f"ms-studio missing {token}")
-        self.assertIn("--only", rev_orch)
+        self.assertIn("--only", migration)
         self.assertIn("--reports-dir", syn)
         # v0.9.5 enriched /ms-structure & section_guidelines.md rubrics (keeping §6 Figure Legends intact for /ms-figures)
         sg = (PLUGIN_ROOT / "shared" / "references" / "section_guidelines.md").read_text(encoding="utf-8")
@@ -3312,11 +3305,11 @@ class TestV091AuditHardening(unittest.TestCase):
             self.assertGreater(read_idx, 0, f"{sname}: missing Read [...] instruction")
             self.assertLess(rp_idx, read_idx, f"{sname}: realpath bootstrap must appear BEFORE first Read [...]")
 
-        # C1: Every specialist skill writes to <run_dir>/ and mentions init-run; never hardcodes flat manuscript_reports/0X_
+        # Specialists use the common standalone bootstrap and never hardcode flat output paths.
         for sname in SPECIALIST_SKILLS:
             text = (PLUGIN_ROOT / "skills" / sname / "SKILL.md").read_text(encoding="utf-8")
             self.assertIn("<run_dir>/", text, f"{sname}: missing <run_dir>/ output path")
-            self.assertIn("init-run", text, f"{sname}: missing standalone init-run guidance")
+            self.assertIn("specialists.md", text, f"{sname}: missing shared standalone guidance")
             self.assertNotRegex(
                 text,
                 r"manuscript_reports/\d\d_",
@@ -3335,7 +3328,7 @@ class TestV091AuditHardening(unittest.TestCase):
         self.assertIn("manuscript_reports/*/history/", rev)
 
         res = (PLUGIN_ROOT / "skills" / "ms-rescue" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("manuscript_reports/*/history/", res)
+        self.assertIn("shared report contract", res)
 
         evo = (PLUGIN_ROOT / "skills" / "ms-evolve" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("<run_dir>/history/skill_feedback_", evo)
@@ -3788,24 +3781,10 @@ Prior [2] --> Next [1].
             self.assertIn("Prior [1] --> Next [2].", ren_txt)
 
     def test_v092_m3_m5_m11_skill_and_reference_guards(self) -> None:
-        # M5: all 11 specialists + polish-only ms-synthesize include --agent and --model on init-run
-        for sname in SPECIALIST_SKILLS + ["ms-synthesize"]:
-            txt = (PLUGIN_ROOT / "skills" / sname / "SKILL.md").read_text(encoding="utf-8")
-            self.assertIn("init-run --reports-root", txt, f"{sname}: missing init-run --reports-root")
-            self.assertRegex(txt, r"init-run[^\n]+--agent[^\n]+--model", f"{sname}: init-run must pass --agent and --model")
-
-        # M3: root manuscript_reports/DEFERRED_BACKLOG.md across skills & report_contract.md
-        for rel in (
-            "shared/references/report_contract.md",
-            "skills/ms-studio/SKILL.md",
-            "skills/ms-review/SKILL.md",
-            "skills/ms-synthesize/SKILL.md",
-            "skills/ms-rescue/SKILL.md",
-            "skills/ms-structure/SKILL.md",
-            "skills/ms-prune/SKILL.md",
-            "skills/ms-expand/SKILL.md",
-            "skills/ms-figures/SKILL.md",
-        ):
+        for rel in ("shared/references/specialists.md", "skills/ms-synthesize/SKILL.md"):
+            txt = (PLUGIN_ROOT / rel).read_text(encoding="utf-8")
+            self.assertRegex(txt, r"init-run[^\n]+--agent[^\n]+--model")
+        for rel in ("shared/references/report_contract.md","skills/ms-review/SKILL.md","skills/ms-synthesize/SKILL.md"):
             self.assertIn("manuscript_reports/DEFERRED_BACKLOG.md", (PLUGIN_ROOT / rel).read_text(encoding="utf-8"), rel)
 
         # m11: search_web in report_contract.md §0, cross-agent companion paths in writing_contract.md, Phase 4 all-rejected note in ms-studio
@@ -3817,7 +3796,8 @@ Prior [2] --> Next [1].
         self.assertIn("~/.claude/skills/", wc)
         self.assertIn("~/.codex/skills/", wc)
         studio = (PLUGIN_ROOT / "skills" / "ms-studio" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("rejects/defers **all** Wave-2 cards", studio)
+        self.assertNotIn("Wave-2", studio)
+        self.assertIn("COMPETITION.md", studio)
 
     def test_v092_m4_installer_atomic_force_and_status(self) -> None:
         installer = PLUGIN_ROOT / "shared" / "scripts" / "install.py"
@@ -6468,7 +6448,7 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
             # 3. CI Python 3.9 + convergence/flag skill guards
             ci_txt = (PLUGIN_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
             self.assertIn('"3.9"', ci_txt)
-            self.assertIn("0–7", (PLUGIN_ROOT / "skills" / "ms-open" / "SKILL.md").read_text(encoding="utf-8"))
+            self.assertIn("Zero recommendations", (PLUGIN_ROOT / "skills" / "ms-open" / "SKILL.md").read_text(encoding="utf-8"))
             self.assertIn("0-Active-Card Convergence Exit", (PLUGIN_ROOT / "skills" / "ms-studio" / "SKILL.md").read_text(encoding="utf-8"))
             syn_txt = (PLUGIN_ROOT / "skills" / "ms-synthesize" / "SKILL.md").read_text(encoding="utf-8")
             for tok in ("--strict-crossrefs", "--no-supp-citations", "--active-only", "--allow-spelling"):
@@ -6624,28 +6604,23 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
         struct = (PLUGIN_ROOT / "skills" / "ms-structure" / "SKILL.md").read_text(encoding="utf-8")
         synth = (PLUGIN_ROOT / "skills" / "ms-synthesize" / "SKILL.md").read_text(encoding="utf-8")
         figs = (PLUGIN_ROOT / "skills" / "ms-figures" / "SKILL.md").read_text(encoding="utf-8")
-        for txt in (wc, prune, struct, synth):
-            self.assertIn("nums/sent >= 2.5", txt)
-            self.assertIn(">= 5", txt)
+        self.assertIn("nums/sent >= 2.5", wc)
+        self.assertIn("No automatic transfer", wc)
         self.assertIn("--strict-no-numeric-change", wc)
         self.assertIn("No Telegraphic Compression", wc)
-        self.assertIn("at most 1 headline metric", wc)
+        self.assertNotIn("at most 1 headline metric", wc)
         self.assertIn("verbatim additive entries/tables only", wc)
         self.assertIn("count_reduced_dropped_tokens", wc)
         self.assertIn("count_reduced_dropped_tokens", synth)
         self.assertIn("Blind Cold-Reader Gate", synth)
         self.assertIn("inline excerpt", synth)
-        self.assertIn("already tracked in the pre-edit snapshot", synth)
-        self.assertIn("full Main Body", synth)
-        self.assertIn("tangential side-studies", synth)
+        self.assertIn("pre-edit snapshotted", synth)
+        self.assertIn("approved lossless moves", synth)
         self.assertIn("build-spec bullets", synth)
-        self.assertIn("Readability Override", struct)
-        self.assertIn("whole secondary analyses", struct)
-        self.assertIn("Readability Override", prune)
-        self.assertIn("disposition tier", prune)
         self.assertIn("One visual question per Main panel", figs)
-        self.assertIn("SETTLED_DECISIONS", struct)
-        self.assertIn("SETTLED_DECISIONS", prune)
+        self.assertIn("disposition tier", prune)
+        self.assertIn("adjudication.md", struct)
+        self.assertIn("adjudication.md", prune)
         self.assertIn("`LOW_POWER_OR_UNRELIABLE`, `OFF_STORY`, and `DENSITY_OVERLOAD`", prune)
         self.assertIn("[writing_contract.md](../../shared/references/writing_contract.md)", prune)
         self.assertIn("[writing_contract.md](../../shared/references/writing_contract.md)", struct)
@@ -7521,11 +7496,11 @@ class TestThirdOrderHardening(unittest.TestCase):
             self.assertTrue(res_both["passed"])
             self.assertIn("11.2%", res_both["numeric_diff"]["moved_to_shelved_tokens"])
 
-    def test_r3_med1_synthesize_skip_polish_defers_word_caps_contract(self) -> None:
+    def test_synthesis_keeps_caps_and_review_gates(self) -> None:
         syn = (PLUGIN_ROOT / "skills" / "ms-synthesize" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("--max-*-words", syn)
-        self.assertIn("deferring cap enforcement until Wave 2 pruning/polish", syn)
-        self.assertIn("omit `--max-*-words` caps under `--skip-polish`", syn)
+        for flag in ("--max-main-words","--max-abstract-words","--strict-crossrefs","review-finish"):
+            self.assertIn(flag, syn)
+        self.assertNotIn("--skip-polish", syn)
 
     def test_r3_med2_unhashable_yaml_and_run_meta_fields_do_not_crash(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -8095,10 +8070,6 @@ class TestExternalReviewIngest(unittest.TestCase):
             ("skills/ms-synthesize/SKILL.md", "--external"),
             ("skills/ms-synthesize/SKILL.md", "NEEDS_4_LEVEL_VERIFICATION"),
             ("skills/ms-synthesize/SKILL.md", "one writer at a time"),
-            ("skills/ms-structure/SKILL.md", "12_external_reviews.md"),
-            ("skills/ms-prune/SKILL.md", "12_external_reviews.md"),
-            ("skills/ms-expand/SKILL.md", "12_external_reviews.md"),
-            ("skills/ms-figures/SKILL.md", "12_external_reviews.md"),
             ("skills/ms-ingest/SKILL.md", "Chunk long reports"),
             ("shared/references/report_contract.md", "12_external_reviews.md"),
             ("README.md", "/ms-ingest"),
@@ -8109,7 +8080,7 @@ class TestExternalReviewIngest(unittest.TestCase):
             rel: json.loads((PLUGIN_ROOT / rel).read_text(encoding="utf-8"))["version"]
             for rel in ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json")
         }
-        self.assertEqual(set(versions.values()), {"0.14.2"}, f"Manifest version mismatch: {versions}")
+        self.assertEqual(set(versions.values()), {"0.15.0"}, f"Manifest version mismatch: {versions}")
 
     def test_v0130_renumber_companion_ref_sync_and_supp_dash_diff_warning(self) -> None:
         with tempfile.TemporaryDirectory() as td:

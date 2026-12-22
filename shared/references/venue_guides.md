@@ -1,6 +1,6 @@
 # Target Venue Profiles, Comp-Bio Archetypes & Altitude Guide
 
-Select BOTH the **active target venue** AND the **paper archetype** (plus one locked UK or US spelling variety, defaulting to the manuscript's dominant variety) at the start of any review or synthesis. **Hard locks in a local `verify_*.py` or explicit user instructions ALWAYS override defaults.** When no venue is specified, default to **General High-Impact Computational Biology (*Nature* Sister / *Nature Methods* style)** and treat unspecified caps as advisory (`0` = off).
+Select the target audience, venue, article type and spelling from the brief and manuscript. Without a venue, use the relevant field and audience with numerical caps off. Verify current requirements for the actual article type before enforcing them. The table and related-venue mappings provide provisional editorial examples only. Flag conflicts with author requirements or local checks instead of silently adopting a proxy.
 
 ---
 

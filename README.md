@@ -6,10 +6,13 @@
 
 **Modular scientific manuscript review, analysis, and synthesis plugin for Markdown manuscripts — compatible with Google Antigravity, Claude Code, and OpenAI Codex.**
 
-## Manuscript Studio 0.14
+## Manuscript Studio 0.15.0
 
 `/ms-studio` and `/ms-review` use the same deep review. Choose the **number of distinct review workers**. If you omit it, Studio asks before dispatching anyone. Independent adjudicators count toward that total. The host manages actual agents. The coordinator and any later writing or release work are accounted for separately. A run can be read-only or proceed to a gated revision.
 
+- Start with the current evidence and the author’s binding constraints. Record a fresh judgment before comparing previous editorial decisions. [Specialist procedure](shared/references/specialists.md) · [Earlier reviews](shared/references/migration.md)
+- [Four competing manuscripts](shared/references/adjudication.md) compare the original, minimal, impact and clarity versions. See `deep/COMPETITION.md` for independent readings, scientific trade-offs and hybrid proposals. Alternatives are arguments and worked passages, not four full manuscript rewrites.
+- `deep/claims.md` traces individual claims to sources, controls and checks. Elevated risks receive a second independent challenge when the budget allows. Unresolved claims hold affected edits. The host supplies real review workers. Python validates the records and cannot judge scientific truth.
 - Eight waves cover first impressions, scientific validity, independent reconstruction, adversarial testing, prior art, discovery, placement and final adjudication.
 - **Explicitly attempt to construct a shorter, stronger version of the paper.** Read the proposed story in `deep/SHORTER.md` and the independent comparison with the original in `deep/SUMMARY.md`. This is a review exercise, including when the paper is already under its word limit.
 - [Clarity in every section](shared/references/clarity.md) pairs exact excerpts with proposed wording and independent reader comparisons in `deep/CLARITY.md`. A longer explanation can win when it makes a scientific distinction easier to understand.
@@ -29,7 +32,7 @@
 | **`/ms-consistency`** | Evidence | `08_consistency_audit.md` | Cross-document audit of numbers, units, claim calibration, cross-refs, sequential order, placeholders, Banana-Rule terms, citations, `{{placeholder}}` tokens, spelling, venue caps, and reporting checklists. |
 | **`/ms-peer-review`** | Evidence | `09_peer_review.md` | Simulates a Handling Editor + 3 distinct referees (Domain, Statistical Skeptic, Broad Audience) for desk-reject risks, major blockers, R1 reserve matches, and external rebuttal plans. |
 | **`/ms-tool`** | Evidence | `10_tool_audit.md` | Audits the accompanying tool/package/CLI/model repo for bugs, default-parameter drift, Methods/Code Availability parity, hardcoded paths, installability, tutorials, and tests. |
-| **`/ms-open`** | Evidence | `11_open_review.md` | Unconstrained first-principles "senior colleague over coffee" read surfacing `0–7` high-leverage ideas checklists miss (hidden headlines, elephants in the room, reframings; `0` when converged). |
+| **`/ms-open`** | Evidence | `11_open_review.md` | Unconstrained first-principles "senior colleague over coffee" read surfacing high-leverage ideas checklists miss (hidden headlines, elephants in the room, reframings; `0` when converged). |
 | **`/ms-ingest`** | Evidence (opt-in `--external`) | `12_external_reviews.md` | Ingests arbitrary external `.md` review files or multi-file review directories, grounds claims against live files/code, deduplicates cross-review overlaps, filters stale/already-addressed points, and routes verified `[EXT-NN]` cards by causality stage. |
 | **`/ms-structure`** | Design | `02_structure_cohesion.md` | Audits titles, headings, figure titles, Abstract, Intro, Results, Discussion, Legends, Methods, and Supplements; proposes targeted moves or bold re-architectures. |
 | **`/ms-prune`** | Design | `03_prune_cut.md` | Tests the value and cost of keeping, elevating or moving each finding across all three tiers. Protects counterevidence and checks dependencies. |
@@ -43,7 +46,7 @@
 | **`/ms-studio`** | Default orchestrator | Runs one eight-wave review with `--workers N` and optional `--parallel P`. Asks for the worker total if missing. Stops after review when locked or given `--review-only`. Otherwise uses one gated synthesis. |
 | **`/ms-review`** | Read-only orchestrator | Freezes the selected files, coordinates the same eight waves, checks each report and records recommendations, unresolved disputes, placements and prior work. Supports resumable runs, specialist presets and `--external` material. |
 | **`/ms-format`** | Mechanical normalizer | Normalizes headings, `<!-- END-ABSTRACT -->`, bold pipe-delimited captions, explicit display prefixes, and `References` to [manuscript_format.md](shared/references/manuscript_format.md). Zero prose/citation/number changes; enforces write locks, `snapshot`, `audit-diff --strict-no-numeric-change` (auto-rollback), diff audit, and `--dry-run`. |
-| **`/ms-synthesize`** | Single executing writer | Synthesizes active `<run_dir>` reports in causality order: `SYNTHESIS_PLAN.md` (Gate 1) → `snapshot` → Stage 1 compute/tool fixes + diagnostics (`EXPERIMENT_LOG.md`, Gate 2) → cuts (`SHELVED_RESULTS.md`) → structural/literature/peer-review/placeholder edits → `scidedense` + `/sciwrite` + `/humanizer` polish (skipped with `--skip-polish`) → `renumber`, `audit-diff`, diff review, `IMPLEMENTATION_LOG.md`, and `archive-round`. Also supports zero-report polish-only mode (see below). |
+| **`/ms-synthesize`** | Single executing writer | Synthesizes active `<run_dir>` reports in causality order: `SYNTHESIS_PLAN.md` (Gate 1) → `snapshot` → Stage 1 compute/tool fixes + diagnostics (`EXPERIMENT_LOG.md`, Gate 2) → cuts (`SHELVED_RESULTS.md`) → structural/literature/peer-review/placeholder edits → `scidedense` + `/sciwrite` + `/humanizer` polish → `renumber`, `audit-diff`, diff review, `IMPLEMENTATION_LOG.md`, and `archive-round`. Also supports zero-report polish-only mode (see below). |
 | **`/ms-evolve`** | Optional plugin updater | Strictly read-only on manuscript files; sole skill allowed to edit `manuscript-studio`. Triages `<run_dir>/skill_feedback/*.md` (and legacy flat `manuscript_reports/skill_feedback/*.md`) or user feedback, applying approved patches under `unittest` + diff-audit gates. |
 
 ---
@@ -59,9 +62,9 @@
 
 Name the exact manuscript and version, target venue, permitted sources and any excluded inputs. On a first run, start with review only. For a large project the work can resume from its named run folder. A 200-worker review schedules 200 distinct reviewers over eight waves. Smaller budgets than eight reuse earlier workers and reserve a fresh independent verifier. With one worker the coordinator handles the first seven waves. If the host cannot dispatch the requested workforce, the review reports the gap.
 
-Read the decision brief, `deep/SUMMARY.md`, the transfer matrix in `deep/PLACEMENT.md`, `deep/claims.md` and `deep/placements.json`. Inspect the verified specialist cards before approving revisions. Studio keeps previous results when supported, brings overlooked evidence back into the article when warranted and archives displaced findings verbatim. Check the receipt for each move. Read-only runs stop before formatting or editing.
+Read the decision brief, `deep/SUMMARY.md`, the transfer matrix in `deep/PLACEMENT.md`, `deep/claims.md`, `deep/COMPETITION.md` and `deep/placements.json`. Inspect the verified specialist cards before approving revisions. Studio keeps previous results when supported, brings overlooked evidence back into the article when warranted and archives displaced findings verbatim. Check the receipt for each move. Read-only runs stop before formatting or editing.
 
-The former staged and single-wave shortcuts are retired. Full review always precedes any edit. You may still run individual specialist skills, render figures explicitly, or use standalone utilities on earlier reports.
+Studio completes review before the author decides on revisions. You may still run individual specialist skills, render figures explicitly, or use standalone utilities on earlier reports.
 
 ## Shared Deterministic CLI (`shared/scripts/report_tools.py`)
 

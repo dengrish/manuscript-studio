@@ -16,6 +16,8 @@ Audit every number, claim, unit, cross-reference, citation, acronym, figure plac
 
 *(Resolve `<plugin_dir>` via `realpath` two levels above this `SKILL.md`; see `report_contract.md` §0 for cross-agent tool mappings.)*
 
+Read [the shared review and standalone procedure](../../shared/references/specialists.md) first. Use only the assigned rubric during coordinated work.
+
 Read [report_contract.md](../../shared/references/report_contract.md) (§§0–3, §5), [manuscript_format.md](../../shared/references/manuscript_format.md), [writing_contract.md](../../shared/references/writing_contract.md) §5, and [venue_guides.md](../../shared/references/venue_guides.md) before starting.
 
 ## Guardrails
@@ -27,7 +29,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) (§§0–3
 ## Procedure
 
 ### Step 1 — Deterministic Preflight Check
-1. Discover `draft.md` (or `*.template.md`), `SUPPLEMENTARY*.md`, `REFERENCES*.md`, `numbers.json`, `FIGURE_SPEC.md`, `COVER_LETTER*.md`, `REPORTING_SUMMARY*.md`, `Source_Data_*`, and any local `verify_*.py`. Resolve `<run_dir>` (provided by `/ms-studio`/`/ms-review`, or standalone via `python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "<manuscript_dir>/manuscript_reports" --agent "<antigravity|claude|codex>" --model "<active_model_id>" --label ms-consistency` per `report_contract.md` §1) and generate exact SHA-256 frontmatter hashes via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <files...>`. If a sibling `*.template.md` exists alongside a build-rendered `.md`, audit the `*.template.md` source (noting any companion rendered `.md`).
+1. Locate authorised source templates, renders, related documents, figures, scripts, reference lists, number registries and outputs. Trace consequential claims both ways, from primary rows or proof to every prose and display occurrence and back. Compare population, estimand, comparator, units, rounding, direction, precision, missingness and scope. Flag missing links separately from contradictions.
 2. Run `report_tools.py preflight` with active venue hard caps (`--max-main-words`, `--max-abstract-words`, `--max-legend-words`, `--max-ed-legend-words`, `--spelling`, `--allow-spelling`):
 ```bash
 python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
@@ -46,7 +48,7 @@ Audit all 7 dimensions across Abstract ↔ Main Text ↔ Tables ↔ Figures/Plac
 4. **Terminology & Acronym Consistency ("Banana Rule"):** Verify group names, model names, variable names, and abbreviations match Methods identically across all sections; verify non-universal acronyms are defined at first use in both Abstract and Main Text; flag leaked raw codebase/pipeline IDs (`Track-B`, `exp042`, column names).
 5. **Cross-Reference, Citation & Placeholder Completeness:**
    - Semantically verify every advisory `[WARN]` cross-reference or placeholder-panel mismatch emitted by `preflight` (pass `--strict-crossrefs` only if you want those reported as hard blockers)—plus any advisory `[WARN]` missing local figure asset—to separate real broken `Fig.` / `Extended Data Fig.` / `Table` / `Supplementary Note` anchors from benign prose idioms, surface out-of-order sequential numbering (`sequential_order_issues`), orphaned references, and flag format-conformance notices (including Pandoc `:::figure` divs) recommending `/ms-format`;
-   - List all pending `<!-- FIGURE-PLACEHOLDER: Fig. N -->` blocks from `PLACEHOLDER_STATUS` and unfilled `[AUTHOR TO INSERT: ...]` markers cleanly in the dashboard as pre-submission reminders—**not** as `HIGH` drafting defects (and skip redundant cards if already tracked under `PRE_FREEZE_RENDER_LOCK` / `AUTHOR_SIGNOFF_ONLY` in root `manuscript_reports/DEFERRED_BACKLOG.md`);
+   - Report `PLACEHOLDER_STATUS` and outstanding `[AUTHOR TO INSERT: ...]` markers as submission tasks. Check the current files regardless of prior disposition.
    - Run a **Telephone-Game Citation Check** flagging key empirical statistics cited only via secondary reviews rather than primary papers, and verify 1:1 citation-to-cohort/method accuracy.
 6. **Template & Companion Sync:** On `*.template.md` drafts, confirm all `{{placeholder}}` tokens are intact; check whether changed titles/claims drifted out of sync with `COVER_LETTER*.md`, `REPORTING_SUMMARY*.md`, or `FIGURE_SPEC.md`.
 7. **Venue Caps & Reporting Completeness:** Check active word/title/abstract/legend caps, UK/US spelling consistency, and required governance/reporting sections (Data Availability, Code Availability, software versions/seeds, AI disclosure, Competing Interests, Ethics/Reporting Summary).
@@ -55,12 +57,7 @@ Audit all 7 dimensions across Abstract ↔ Main Text ↔ Tables ↔ Figures/Plac
 1. Include a **Consistency Summary Dashboard** (`HARD_INVARIANTS` pass/fail, `PLACEHOLDER_STATUS`, `STYLE_DIAGNOSTICS` telemetry, and an **Internal Contradiction Table** if any `IC-*` conflicts exist).
 2. Emit Recommendation Cards (`[CON-01]`, `[CON-02]`, ...) using categories: `numeric_contradiction`, `claim_calibration`, `provenance_binding`, `terminology_acronym`, `crossref_or_citation`, `template_or_companion_sync`, `venue_cap_or_spelling`, `reporting_checklist`, `pending_figure_placeholder` (plus optional `adjacent_insight`, 0–3 cap per `report_contract.md` §2C).
 
-### Step 4 — Mandatory Independent Self-Review Pass
-Invoke a **fresh read-only subagent** (`invoke_subagent`, TypeName `research`, Role `Consistency Fact-Checker`) to audit every `[CON-*]` card:
+### Independent Self-Review checks
+
 1. **Quote Verification:** Re-read the exact lines cited in both sides of every `numeric_contradiction`, `claim_calibration`, and `terminology_acronym` card to confirm the conflict is real and not a misread subset or valid rounding.
 2. **Severity Calibration:** Confirm no soft style heuristic was inflated to `HIGH` priority.
-
-Apply verifier edits, append `## Self-Review Audit Log`, write `<run_dir>/08_consistency_audit.md`, and validate:
-```bash
-python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<run_dir>/08_consistency_audit.md"
-```

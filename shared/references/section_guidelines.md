@@ -4,10 +4,12 @@ Authoritative structural and presentation rubrics for `/ms-structure`, `/ms-figu
 
 ---
 
+Use the reader's understanding, accuracy and the article's purpose to evaluate these examples. Paragraph counts, sentence patterns and narrative templates are advisory. A different structure can work better, especially in mathematical, theoretical or non-biological papers. Use verified venue requirements and explicit author constraints.
+
 ## 0. Vertical Story Spine & 60-Second Skim Test
 
 Before auditing individual sections, verify that the manuscript tells **one coherent story** across all five structural layers:
-- **5-Layer Spine Lock:** **Title ↔ Abstract ↔ Introduction closing paragraph ↔ Results headings + Figure titles ↔ Discussion opening paragraph** must foreground the *exact same* 2–3 headline findings in the same priority hierarchy. Flag any drift where the Introduction sets up Claim A, Results lead with Claim B, and Discussion pivots to Claim C.
+- **5-Layer Spine Lock:** Compare title, abstract, introduction, headings and discussion. Trace the promise to its evidence and conclusion. Flag a different population, outcome, scope or unsupported shift in emphasis. Each section can emphasise a different part of a coherent argument.
 - **60-Second Skim Test:** Reading *only* the Title, Abstract, Results subheadings, and Figure titles must let a busy Handling Editor reconstruct the complete arc (problem → approach → quantified discoveries → grounded significance) without logical leaps or missing links.
 
 ---
@@ -35,7 +37,7 @@ Before auditing individual sections, verify that the manuscript tells **one cohe
 
 ## 3. Introduction (Swales CARS Funnel)
 
-Structure in **3–4 crisp paragraphs** (typically 400–700 words; unheaded immediately after the Summary in flagship *Nature*):
+Give the reader the background, gap and approach in as much space as needed.
 1. **Establish the territory:** State why the biological or methodological problem matters broadly, citing primary landmark papers (not secondary reviews where primary sources exist).
 2. **Narrow to the niche & tension:** Summarize what prior work achieved and pinpoint the exact conceptual, empirical, or technical gap—without turning the Introduction into a meandering literature dump.
 3. **Occupy the niche ("Here we..."):** Preview the study design, core dataset/model, headline result, and main takeaway cleanly. Do not withhold the punchline like a mystery novel.
@@ -52,16 +54,16 @@ Match the sequence of Results subsections to the active paper archetype (`venue_
 
 ### Paragraph, Subsection & Bridge Architecture
 - **Question → Approach (brief) → Quantified Finding → Control / Takeaway:** Open each subsection with the specific hypothesis or question; give just enough methodological intuition so a reader understands what was tested (push algorithmic minutiae to Methods); report the primary quantified contrast with comparator and uncertainty; close with the key control, caveat, or takeaway.
-- **One Claim per Paragraph (`Context → Content → Conclusion`) & Gopen–Swan Flow:** Dedicate each paragraph to one clear claim (opening with familiar context in the **topic position**, presenting the core evidence in the middle, and placing the new finding or implication in the **stress position** at the end).
+- **Paragraphs:** Give each paragraph a clear purpose. Test whether a reader can connect context, evidence and conclusion. Combine related claims or separate competing ones when comprehension improves.
 - **Explicit Inter-Section Bridges:** Connect consecutive Results subsections so each new subsection grows logically out of the question, mechanism, or boundary left open by the preceding one—avoiding a disconnected checklist of experiments.
-- **Main Text vs. Supplement Triage (`scidedense`):** Follow [writing_contract.md](writing_contract.md) §3 (`scidedense` Rules 1–2) for what to keep in Main Results vs. offload losslessly with a quantified takeaway and exact Supplement/Display pointer. Keep **1–2 headline takeaways per 0–3 panel subsection**; for `>=4`-panel figures, anchor one primary quantified contrast per panel and route secondary checks to Supplement.
+- **Main text and supplement:** Use the [writing contract](writing_contract.md) to compare a worked explanation, a table and a lossless move. Ground every major inference in its display or evidence and point to necessary details. The number of panels alone does not determine the placement.
 - **Cross-Section Movement:** Reorder Results subsections whenever a different logical arc eliminates forward references or clarifies causality. Verify that every metric, cohort, and acronym is introduced before its first use.
 
 ---
 
 ## 5. Discussion
 
-Structure as an **inverted funnel** (typically 2–5 paragraphs, 500–1,000 words depending on venue):
+Consider moving from the main finding to broader implications.
 1. **Lead with the headline advance** in paragraph 1—do *not* repeat the Results section number-for-number. Synthesize *what the findings mean together*.
 2. **Situate in prior literature:** Explain specifically how your results extend, reconcile, or challenge prior studies (referencing the exact prior-art distinctions from `/ms-novelty`).
 3. **Mechanistic, translational, or methodological implications:** State concrete consequences or hypotheses generated, clearly distinguishing observed results from informed speculation.
