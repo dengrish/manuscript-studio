@@ -1216,6 +1216,19 @@ def cmd_archive_round(args: argparse.Namespace) -> int:
     if (rdir/"deep"/"plan.json").is_file() and not (rdir/"deep"/"final.json").is_file():
         print("ERROR: Finish the review before archiving its reports.", file=sys.stderr)
         return 1
+    if (rdir/"deep"/"plan.json").is_file() and (args.label or "").strip().casefold() == "converged":
+        # Import here because the review scheduler itself uses the report parser.
+        from ms_review import close, load_plan, location
+        try:
+            deep = location(str(rdir))
+            plan = load_plan(deep, live=False)
+            if plan["schema"] >= 3:
+                verified = close(deep, load_plan(deep), check_only=True)
+                if verified["comprehension"]["verdict"] != "pass":
+                    raise ValueError("Whole-manuscript comprehension did not pass. Use --label reviewed.")
+        except (ValueError, KeyError, TypeError, IndexError, RuntimeError, AttributeError) as exc:
+            print(f"ERROR: Cannot record convergence. {exc}", file=sys.stderr)
+            return 1
     only_raw = getattr(args, "only", None) or []
     keep_raw = args.keep_file or []
     if only_raw and keep_raw:

@@ -8080,7 +8080,23 @@ class TestExternalReviewIngest(unittest.TestCase):
             rel: json.loads((PLUGIN_ROOT / rel).read_text(encoding="utf-8"))["version"]
             for rel in ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json")
         }
-        self.assertEqual(set(versions.values()), {"0.15.0"}, f"Manifest version mismatch: {versions}")
+        self.assertEqual(set(versions.values()), {"0.16.0"}, f"Manifest version mismatch: {versions}")
+
+    def test_whole_manuscript_gate_contract_and_documented_examples(self) -> None:
+        import ms_comprehension as story
+        for path in ("README.md", "skills/ms-studio/SKILL.md", "skills/ms-review/SKILL.md",
+                     "skills/ms-synthesize/SKILL.md", "shared/references/deep_review.md"):
+            body = (PLUGIN_ROOT/path).read_text(encoding="utf-8")
+            self.assertIn("comprehension.md", body, path)
+            self.assertIn("COMPREHENSION.md", body, path)
+        protocol = (PLUGIN_ROOT/"shared/references/comprehension.md").read_text(encoding="utf-8")
+        key, reading, check = map(json.loads, re.findall(r"~~~json\n(.*?)\n~~~", protocol, re.S))
+        story.validate_key({"blocks": {f"F1.{n}-{n}":{"tier":"main"} for n in (3,5,7,9)}}, key)
+        receipt = {"exposure":"blind","history":"unseen","readback":reading}
+        story.validate_reader({"id":"W1-0001","worker":1}, receipt)
+        story.validate_check("comprehension:W1-0001", check, receipt)
+        self.assertEqual(story.issues(check), ["implications"])
+        self.assertEqual(len(story.TESTS), 5)
 
     def test_v0130_renumber_companion_ref_sync_and_supp_dash_diff_warning(self) -> None:
         with tempfile.TemporaryDirectory() as td:

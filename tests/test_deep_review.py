@@ -18,6 +18,7 @@ import report_tools as cli
 import ms_review as review
 import ms_reports
 import ms_adjudication as audit
+import ms_comprehension as story
 
 
 def save(path, data):
@@ -61,10 +62,16 @@ class Workflow(unittest.TestCase):
         self.assertEqual(code,0,err.getvalue()+out.getvalue())
         return json.loads(out.getvalue())
 
+    def reference(self):
+        block = next(iter(review.read(self.d/"plan.json")["blocks"]))
+        save(self.d/"story.json", {p:dict(answer="Private reference for "+p, blocks=[block])
+                                  for p in story.PARTS})
+
     def plan(self,n=12,*extras):
         info=self.call("review-plan","--workers",n,"--draft",self.inputs[0],"--supp",self.inputs[1],
                        "--venue","Test Journal",*extras)
         self.p=review.read(self.d/"plan.json")
+        self.reference()
         self.rows=[]
         for i,(src,dst) in enumerate(self.transfers,1):
             key=list(self.p["blocks"])[i-1]
@@ -82,11 +89,20 @@ class Workflow(unittest.TestCase):
         receipt=dict(id=j["id"],agent="stub-"+str(j["worker"]) if j["worker"] else "coordinator",
                      gate=j["gate"],summary="Test response",evidence="Illustrative data",
                      exposure="informed" if j["wave"]>5 else "blind",findings=[])
-        if self.p["schema"] == 2:
+        if self.p["schema"] >= 2:
             receipt.update(history="unseen")
+        if "whole_read" in j:
+            if not j["worker"]:
+                receipt.update(exposure="compromised")
+            receipt["readback"]=dict(account="A connected account for "+j["id"], complete=True,
+                                     parts={p:"My account of "+p for p in story.PARTS},
+                                     unclear=[], breakdown="No difficulty.")
         if j["wave"]==8:
             receipt.update(checks={key:dict(verdict="pass",reason="Checked fixture.") for key in j["verify"]})
             for target in j["verify"]:
+                if target.startswith("comprehension:"):
+                    receipt["checks"][target]["assessment"]={
+                        p:dict(grade="clear",reason="Verified "+p) for p in story.TESTS}
                 if target.startswith(("claim:", "challenge:")):
                     receipt["checks"][target].update(source="Fixture rows", test="Recount", result="Agrees")
                 if target.startswith("competition"):
@@ -187,6 +203,185 @@ class Workflow(unittest.TestCase):
         self.publish(True)
         return self.call("review-finish")
 
+    def test_mandatory_whole_paper_before_dispatch(self):
+        plan = self.plan(100, "--preset", "writing")
+        self.assertEqual(self.p["schema"], 3)
+        self.assertEqual(plan["whole_readers"], ["W1-0001","W1-0002","W1-0003"])
+        path = self.d/"story.json"
+        key = review.read(path)
+        path.unlink()
+        self.assertIn("story.json", self.call("review-status", fail=True))
+        for bad in [{}, dict(key, problem=dict(answer="X",blocks=["F2.3-3"])),
+                    dict(key, implications=dict(answer=" ",blocks=["F1.3-3"]))]:
+            save(path, bad)
+            self.call("review-status", fail=True)
+        save(path,key)
+        first = self.batch()
+        self.assertNotIn("Private reference", json.dumps(first))
+        for job in first[:3]:
+            self.assertEqual(job["whole_read"]["source"], "F1")
+            self.assertIn("entire main", job["whole_read"]["prompt"])
+        self.assertNotIn("whole_read", first[3])
+        self.fill()
+        key["approach"]["answer"]="Changed after dispatch"
+        save(path,key)
+        self.assertIn("gate",self.call("review-advance",fail=True))
+
+    def test_whole_paper_works_for_every_budget(self):
+        for n in (1,2,3,5,8,9,12,20,50,100,300):
+            jobs=review.jobs(n,{"K":{"tier":"main"}},set(review.REPORTS))
+            story.assign(jobs,n)
+            readers=[j for j in jobs if "whole_read" in j]
+            self.assertEqual(len(readers), len(set(j["worker"] for j in readers)))
+            self.assertTrue(all(j["wave"] in (1,2) and jobs.index(j) == next(
+                i for i,v in enumerate(jobs) if v["worker"]==j["worker"]) for j in readers))
+            self.assertEqual(len(readers), min(3,max(2 if n>=3 else 1,review.allocate(n)[0]-1)))
+            if review.allocate(n)[0] > 1:
+                self.assertTrue(any("whole_read" not in j and j["wave"]==1 for j in jobs))
+        result = self.complete(3)
+        self.assertEqual(result["comprehension"]["verdict"], "pass")
+        self.assertEqual(result["comprehension"]["independent_complete"], 2)
+        self.assertEqual(self.call("review-status")["comprehension"],result["comprehension"])
+
+    def test_missing_and_dishonest_readings(self):
+        self.plan(8)
+        job = self.batch()[0]
+        record = self.worker(job)
+        path = self.d/"inbox"/(job["id"]+".json")
+        for bad in (None, {}, dict(record["readback"],complete=1),
+                    dict(record["readback"], parts={"problem":"One part"}),
+                    dict(record["readback"], unclear=["missing"]), dict(record["readback"],account="")):
+            save(path,dict(record,readback=bad))
+            self.assertTrue(self.call("review-status")["errors"])
+            self.call("review-advance",fail=True)
+        save(path,record)
+        second = self.call("review-advance")["next_batch"][0]
+        self.assertIn("whole_read", second)
+        self.assertNotIn("Private reference", json.dumps(second))
+        save(self.d/"inbox"/(second["id"]+".json"),dict(self.worker(second), exposure="informed"))
+        self.call("review-advance",fail=True)
+
+    def test_disconnected_paper_fails_despite_perfect_sections_and_no_cards(self):
+        self.plan(8)
+        for row in self.rows:
+            row.update(protected=False,to=self.p["blocks"][row["ids"][0]]["tier"])
+            row.pop("card")
+        self.before_wave(8)
+        job=self.batch()[0]
+        response=self.worker(job)
+        check=response["checks"]["comprehension:W1-0001"]
+        check["assessment"]["connection"]=dict(grade="misread",reason="The two findings use different populations.")
+        path=self.d/"inbox"/(job["id"]+".json")
+        save(path,response)
+        self.call("review-advance",fail=True)
+        check["verdict"]="hold"
+        save(path,response)
+        self.assertIn("breakdown",self.call("review-advance",fail=True))
+        check.update(breakdown="The bridge before Fig. 2",repair="Explain the population change.",
+                     retest="Ask why both studies were needed.")
+        for verdict in ("drop","pass","hold"):
+            check.update(verdict=verdict)
+            save(path,response)
+            self.call("review-advance",fail=verdict!="hold")
+        self.publish(True)
+        info=self.call("review-finish")
+        self.assertEqual(info["cards"],0)
+        self.assertEqual(info["comprehension"]["verdict"],"fail")
+        self.assertEqual(info["comprehension"]["failed"],{"W1-0001":["connection"]})
+        self.assertEqual(info,self.call("review-finish","--check"))
+        md=(self.d/"COMPREHENSION.md").read_text(encoding="utf-8")
+        self.assertIn("Ask why both studies",md)
+        self.assertIn("W2-0001",md)
+        summary=(self.d/"SUMMARY.md").read_text(encoding="utf-8")
+        self.assertLess(summary.index("**FAIL**"),summary.index("Section clarity"))
+        self.assertEqual({p:p.read_bytes() for p in self.inputs},self.before)
+
+        self.assertIn("did not pass",self.call("archive-round","--label","converged","--json",fail=True))
+        self.assertTrue(self.call("archive-round","--label","reviewed","--json")["moved_files"])
+
+    def test_convergence_requires_current_sealed_pass(self):
+        self.complete(20)
+        go=lambda blocked: self.call("archive-round","--label","Converged","--json",fail=blocked)
+        self.inputs[0].write_text("Revised manuscript.")
+        self.assertIn("Frozen input changed", go(True))
+        self.inputs[0].write_bytes(self.before[self.inputs[0]])
+        report=self.d/"COMPREHENSION.md"
+        original=report.read_bytes()
+        report.write_text("New verdict.")
+        self.assertIn("changed", go(True))
+        report.write_bytes(original)
+        self.assertTrue(go(False)["moved_files"])
+
+    def test_partial_or_compromised_reads_preclude_success(self):
+        self.plan(100)
+        one,two=self.batch()[:2]
+        answer=self.worker(one)
+        answer["readback"]["complete"]=False
+        save(self.d/"inbox"/(one["id"]+".json"),answer)
+        answer=self.worker(two)
+        answer.update(exposure="compromised",history="exposed")
+        save(self.d/"inbox"/(two["id"]+".json"),answer)
+        self.before_wave(9)
+        self.publish(True)
+        gate=self.call("review-finish")["comprehension"]
+        self.assertEqual(gate["excluded"],[one["id"],two["id"]])
+        self.assertEqual(gate["independent_complete"],1)
+        self.assertEqual(gate["verdict"],"inconclusive")
+
+    def test_reader_difficulty_and_unresolved_key_cannot_be_voted_away(self):
+        response = dict(readback=dict(unclear=["problem"]))
+        check = dict(verdict="pass",assessment={p:dict(grade="clear",reason="Evidence") for p in story.TESTS})
+        with self.assertRaisesRegex(ValueError,"cannot erase"):
+            story.validate_check("test",check,response)
+        response["readback"]["unclear"]=[]
+        check["assessment"].pop("problem")
+        with self.assertRaisesRegex(ValueError,"exactly"):
+            story.validate_check("test",check,response)
+        self.verdicts({})
+        _, records, _, answers = review.gates(self.d,self.p)
+        target=answers["comprehension:W1-0001"]
+        target.update(verdict="hold",reason="Unsubstantiated key",breakdown="No comparator",
+                      repair="Verify baseline",retest="Recheck the comparison")
+        story.validate_check("test",target,records["W1-0001"])
+        self.assertEqual(story.result(self.p,records,answers)["verdict"],"inconclusive")
+        for p in story.TESTS:
+            target["assessment"][p]["grade"]="overclaim"
+            self.assertEqual(story.result(self.p,records,answers)["verdict"],"fail")
+            target["assessment"][p]["grade"]="clear"
+
+    def test_story_seal_and_report_integrity(self):
+        result=self.complete(20)
+        self.assertEqual(result["comprehension"]["verdict"],"pass")
+        for file in ("COMPREHENSION.md","story.json","inbox/W1-0001.json"):
+            path=self.d/file
+            original=path.read_bytes()
+            if file.endswith("json"):
+                obj=review.read(path)
+                if file=="story.json":
+                    obj["problem"]["answer"]="Another answer"
+                else:
+                    obj["readback"]["account"]="Rewritten"
+                save(path,obj)
+            else:
+                path.write_bytes(b"Changed")
+            self.call("review-finish","--check",fail=True)
+            path.write_bytes(original)
+        self.assertEqual(result,self.call("review-finish","--check"))
+
+    def test_schema_two_has_no_retroactive_gate(self):
+        self.plan()
+        self.p["schema"]=2
+        for job in self.p["jobs"]:
+            job.pop("whole_read",None)
+        save(self.d/"plan.json",self.p)
+        (self.d/"plan.sha256").write_text(review.sha256_file(self.d/"plan.json"))
+        (self.d/"story.json").unlink()
+        self.before_wave(9)
+        self.publish(True)
+        self.assertIsNone(self.call("review-finish")["comprehension"])
+        self.call("review-finish","--check")
+        self.assertFalse((self.d/"COMPREHENSION.md").exists())
+
     def test_six_directions_end_to_end(self):
         result=self.complete()
         self.assertEqual(result["cards"],6)
@@ -202,6 +397,8 @@ class Workflow(unittest.TestCase):
     def test_small_seats(self):
         result=self.complete(1,"--preset","writing")
         self.assertEqual((result["workers"],result["jobs"]),(1,8))
+        self.assertEqual(result["comprehension"]["verdict"],"inconclusive")
+        self.assertEqual(result["comprehension"]["independent_complete"],0)
         self.assertEqual(self.call("review-status")["distinct_recorded"],1)
 
     def test_full_review_with_300_workers(self):
@@ -366,6 +563,7 @@ class Workflow(unittest.TestCase):
         self.call("review-plan","--workers",15,"--draft",self.inputs[0],"--supp",self.inputs[1],
                   "--venue","Test Journal","--no-archive")
         self.p=review.read(self.d/"plan.json")
+        self.reference()
         self.assertEqual(len(self.p["sources"]),2)
         self.assertTrue(self.p["archive_excluded"])
         self.assertTrue(self.batch())
@@ -391,7 +589,7 @@ class Workflow(unittest.TestCase):
         self.plan(8)
         self.before_wave(8)
         j=self.batch()[0]
-        self.assertEqual(len(j["verify"]),len(self.p["skills"])+6+6+2+len(self.p["sections"])+6+1)
+        self.assertEqual(len(j["verify"]),len(self.p["skills"])+6+6+2+len(self.p["sections"])+6+1+2)
         for bad in [{},{"other":{}},None]:
             save(self.d/"inbox"/(j["id"]+".json"),dict(self.worker(j),checks=bad))
             self.call("review-advance",fail=True)
@@ -546,6 +744,7 @@ class Workflow(unittest.TestCase):
                   "--supp",self.inputs[1],"--supp",paths[0],"--archive",paths[1],
                   "--archive",paths[2],"--evidence",paths[3])
         self.p=review.read(self.d/"plan.json")
+        self.reference()
         # Only the two chosen archives have been included.
         self.assertEqual(len(review.manuscript_hashes(self.p)),5)
         self.assertEqual(list(self.p["blocks"])[-2:],["F4.1-1","F5.1-1"])
@@ -561,6 +760,7 @@ class Workflow(unittest.TestCase):
                               cwd=self.home,check=True,capture_output=True,encoding="utf-8")
         allocation=json.loads(result.stdout)
         self.assertEqual(sum(allocation["assignments"]),200)
+        self.reference()
         self.assertEqual(len(self.batch()),5)
         self.assertTrue(all(j["wave"]==1 for j in self.batch()))
         self.assertTrue(all(key.startswith("F1.") for j in self.batch() for key in j["focus"]))
@@ -643,6 +843,7 @@ class Workflow(unittest.TestCase):
         self.p["schema"]=1
         for job in self.p["jobs"]:
             job.pop("history_after_lock",None)
+            job.pop("whole_read",None)
         del self.p["sections"]
         save(self.d/"plan.json",self.p)
         (self.d/"plan.sha256").write_text(review.sha256_file(self.d/"plan.json"))
@@ -788,6 +989,7 @@ First column.
         self.p["schema"]=1
         for job in self.p["jobs"]:
             job.pop("history_after_lock",None)
+            job.pop("whole_read",None)
         del self.p["sections"]
         for job in self.p["jobs"]:
             job.pop("clarity",None)
@@ -950,30 +1152,32 @@ First column.
         self.plan(8)
         self.before_wave(8)
         j = self.batch()[0]
+        received=review.gates(self.d,self.p)[1]
         for field in ("source","test","result"):
             response = self.worker(j)
             del response["checks"]["claim:C1"][field]
             with self.assertRaisesRegex(ValueError,field):
-                review.adjudications(response,j["verify"])
+                review.adjudications(response,j["verify"],received)
 
     def test_readability_cannot_override_a_lost_negative_control(self):
         self.plan(8)
         self.before_wave(8)
         j = self.batch()[0]
         answer = self.worker(j)
+        received=review.gates(self.d,self.p)[1]
         comp = answer["checks"]["competition"]
         comp.update(choice="minimal", reason="Shorter but hides the failed control.")
         with self.assertRaisesRegex(ValueError,"misleading"):
-            review.adjudications(answer,j["verify"])
+            review.adjudications(answer,j["verify"],received)
         comp.update(choice="hybrid",parts={"minimal":"Intro","clarity":"Results"})
         with self.assertRaisesRegex(ValueError,"faithful"):
-            review.adjudications(answer,j["verify"])
+            review.adjudications(answer,j["verify"],received)
         comp.update(parts={"impact":"Intro","clarity":"Results"})
-        review.adjudications(answer,j["verify"])
+        review.adjudications(answer,j["verify"],received)
         for field in ("density","accessibility","accuracy","novelty","memorability","venue","logic","evidence"):
             value=comp["comparison"].pop(field)
             with self.assertRaisesRegex(ValueError,field):
-                review.adjudications(answer,j["verify"])
+                review.adjudications(answer,j["verify"],received)
             comp["comparison"][field]=value
 
     def test_dissent_and_single_reader_limits_visible_and_outputs_sealed(self):
@@ -1034,7 +1238,7 @@ First column.
         self.plan(12)
         self.p["schema"]=1
         for job in self.p["jobs"]:
-            for key in ("tasks","inputs","history_after_lock"):
+            for key in ("tasks","inputs","history_after_lock","whole_read"):
                 job.pop(key,None)
         save(self.d/"plan.json",self.p)
         (self.d/"plan.sha256").write_text(review.sha256_file(self.d/"plan.json"))

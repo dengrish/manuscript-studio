@@ -6,10 +6,11 @@
 
 **Modular scientific manuscript review, analysis, and synthesis plugin for Markdown manuscripts — compatible with Google Antigravity, Claude Code, and OpenAI Codex.**
 
-## Manuscript Studio 0.15.0
+## Manuscript Studio 0.16.0
 
 `/ms-studio` and `/ms-review` use the same deep review. Choose the **number of distinct review workers**. If you omit it, Studio asks before dispatching anyone. Independent adjudicators count toward that total. The host manages actual agents. The coordinator and any later writing or release work are accounted for separately. A run can be read-only or proceed to a gated revision.
 
+- **Can fresh readers explain the whole paper?** Every run includes the [whole-manuscript comprehension gate](shared/references/comprehension.md). Readers explain the problem, approach, discoveries and implications in their own words. A broken connection can fail the story even if every section passes. See `deep/COMPREHENSION.md` for the readings, diagnoses and retests.
 - Start with the current evidence and the author’s binding constraints. Record a fresh judgment before comparing previous editorial decisions. [Specialist procedure](shared/references/specialists.md) · [Earlier reviews](shared/references/migration.md)
 - [Four competing manuscripts](shared/references/adjudication.md) compare the original, minimal, impact and clarity versions. See `deep/COMPETITION.md` for independent readings, scientific trade-offs and hybrid proposals. Alternatives are arguments and worked passages, not four full manuscript rewrites.
 - `deep/claims.md` traces individual claims to sources, controls and checks. Elevated risks receive a second independent challenge when the budget allows. Unresolved claims hold affected edits. The host supplies real review workers. Python validates the records and cannot judge scientific truth.
@@ -60,7 +61,7 @@
 /ms-prune
 ~~~
 
-Name the exact manuscript and version, target venue, permitted sources and any excluded inputs. On a first run, start with review only. For a large project the work can resume from its named run folder. A 200-worker review schedules 200 distinct reviewers over eight waves. Smaller budgets than eight reuse earlier workers and reserve a fresh independent verifier. With one worker the coordinator handles the first seven waves. If the host cannot dispatch the requested workforce, the review reports the gap.
+Name the exact manuscript and version, target venue, permitted sources and any excluded inputs. On a first run, start with review only. For a large project the work can resume from its named run folder. A 200-worker review schedules 200 distinct reviewers over eight waves. Smaller budgets than eight reuse earlier workers and reserve a fresh independent verifier. With one worker the coordinator handles the first seven waves. A storytelling pass requires two independent complete readings and a separate verifier. One- and two-worker reviews still run with limited evidence and cannot earn a pass. If the host cannot dispatch the requested workforce, the review reports the gap.
 
 Read the decision brief, `deep/SUMMARY.md`, the transfer matrix in `deep/PLACEMENT.md`, `deep/claims.md`, `deep/COMPETITION.md` and `deep/placements.json`. Inspect the verified specialist cards before approving revisions. Studio keeps previous results when supported, brings overlooked evidence back into the article when warranted and archives displaced findings verbatim. Check the receipt for each move. Read-only runs stop before formatting or editing.
 

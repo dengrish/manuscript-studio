@@ -1,6 +1,6 @@
 # Scientific verification and manuscript alternatives
 
-For schema 2 runs use the files below, all under `deep/`. The coordinator prepares them after independent evidence collection and before sealing Wave 7. These are review records. Never edit the manuscript to produce them. Older runs follow [migration](migration.md).
+For schema 2 and later runs use the files below, all under `deep/`. The coordinator prepares them after independent evidence collection and before sealing Wave 7. These are review records. Never edit the manuscript to produce them. Older runs follow [migration](migration.md).
 
 ## Claim register
 

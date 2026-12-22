@@ -1,4 +1,4 @@
-"""Scientific and editorial checks for schema 2. Validation checks records, not truth."""
+"""Scientific and editorial checks for schema 2 and later. Validation checks records, not truth."""
 from __future__ import annotations
 
 import collections

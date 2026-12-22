@@ -1,0 +1,69 @@
+# Can a reader explain the whole paper?
+
+Every new Studio review tests the frozen main manuscript as a whole. Good prose in every section can still leave the reader unable to explain why the authors did the work, how the evidence answers the question or what follows. Judge understanding of the scientific argument. Never score word overlap, agreement with an author's preferred pitch or recall of incidental numbers.
+
+## Before dispatch
+
+After `review-plan` the coordinator writes a private `deep/story.json`. Give the shortest defensible answer to each question and one or more main-text block IDs from the plan. Include the pivotal comparison and the limit on the inference. If the paper leaves an answer unresolved, say so and cite the passage where the explanation is missing. Do not invent a rationale. The key is a hypothesis the final reviewers can challenge. The first dispatch digest binds it to the plan. Keep it unchanged.
+
+~~~json
+{
+  "problem":{"answer":"Can a shorter test identify the same faults?","blocks":["F1.3-3"]},
+  "approach":{"answer":"Both tests ran on the same machines.","blocks":["F1.5-5"]},
+  "discoveries":{"answer":"The short test missed intermittent faults.","blocks":["F1.7-7"]},
+  "implications":{"answer":"A short test alone cannot rule out these faults in the tested machines.","blocks":["F1.9-9"]}
+}
+~~~
+
+## What each fresh reader receives
+
+For each `whole_read` in the coordinator's batch, send **only** the neutral `prompt`, target readership, necessary safety restrictions, return format and the entire reader-facing main manuscript in order. Include main displays with captions and Methods. Strip internal notes, build instructions and reviewer comments. Supply no paths, supplement, prior turns, expectations, key, sibling work, rubric or focused questions. Keep this brief isolated even when the host reuses a context later. Capture the connected explanation first, then the four answers. Preserve the reader's actual words and uncertainties. Only then release that worker's separate tasks, focus and allowed inputs. Record that later work as sharing context. Never count it as a second independent excerpt test.
+
+Wave 1 provides up to three whole-paper readers and preserves a separate excerpt reader when it has multiple seats. If it provides only one whole-paper reader, the unused first Wave 2 worker reads before the scientific audit when at least three workers were authorised. With two workers there is one independent reader. With one the coordinator records a diagnostic reading as `compromised`. Neither budget can earn a pass. Never add workers without permission. The final adjudicators are always separate.
+
+Add this `readback` object to each designated [worker receipt](deep_review.md). Use `exposure: blind` and `history: unseen` only for an unprimed reader. Flag early access as `compromised`. If the reader could not see the complete paper, set `complete` to false and explain why. Preserve an honest “I can't tell” in the relevant answer. List every material uncertainty in `unclear` using the four keys or `connection`. Use an empty list and an explicit “none” for no difficulty.
+
+~~~json
+{
+  "account":"The authors compared fault tests on the same machines. I remember a missed fault but cannot tell when to use the short test.",
+  "parts":{"problem":"Can testing be faster?","approach":"They compared both tests on each machine.","discoveries":"The short test missed intermittent faults.","implications":"I cannot tell what to do differently."},
+  "breakdown":"The conclusion switches to testing speed without returning to missed faults.",
+  "unclear":["implications"],
+  "complete":true
+}
+~~~
+
+## Adjudication and repair
+
+During Wave 7, trace each breakdown back to its first cause. Propose a specific repair in a normal specialist card where warranted. Compare the four alternatives on how well they restore that link. Preserve contrary evidence and qualifications. An explanation may need adding, moving or simplifying.
+
+For each Wave 8 `comprehension:<reader ID>` target, finish the other blind comparisons first. Independently check the frozen argument against its evidence, then inspect the key and the verbatim account. Assess each answer **and the connection between them**. Could a reader accurately repeat four facts yet mistake the comparison, confuse association with causation, merge different cohorts or misunderstand why one result follows from another? Give credit for any faithful paraphrase, a valid alternative interpretation or an accurate account of a null result. Never favour a confident overclaim. If the reference itself is questionable, hold the check and explain the uncertainty.
+
+Use `clear`, `partial`, `missed`, `misread` or `overclaim` for each grade with specific reasons. Reserve adverse grades for substantive failures of comprehension. Never erase a reader's stated uncertainty. A material gap requires `hold`, the first breakdown, a concrete repair and a neutral retest. Use `pass` only when all five assessments are clear and defensible. No drops.
+
+~~~json
+{
+  "verdict":"hold",
+  "reason":"The comparison survives but the practical limitation is lost.",
+  "assessment":{
+    "problem":{"grade":"clear","reason":"The reader identified the proposed shortcut."},
+    "approach":{"grade":"clear","reason":"The paired design was recovered."},
+    "discoveries":{"grade":"clear","reason":"The missed fault type was named."},
+    "implications":{"grade":"missed","reason":"The reader could not explain the consequence for ruling out faults."},
+    "connection":{"grade":"clear","reason":"The account links the paired comparison to the missed faults."}
+  },
+  "breakdown":"F1.9-9 changes subject before explaining the limitation.",
+  "repair":"Connect missed faults to what a negative result can exclude.",
+  "retest":"What would you conclude after the shorter test?"
+}
+~~~
+
+## Decision and retest
+
+- **Fail** if any complete blind reader misses a material element or the link between them. Good section scores and majority agreement cannot overturn that result.
+- **Inconclusive** if there is no such failure but fewer than two independent complete readers, any compromised or incomplete reading, or an unresolved assessment.
+- **Pass** only with at least two fresh independent readings, full coverage and every target clear and verified.
+
+Missing or malformed records stop the review. A failed or inconclusive verdict still publishes `deep/COMPREHENSION.md`, the verified recommendations and a diagnosis. Show the verdict first. Withhold storytelling sign-off and convergence even with zero cards. For this outcome, use `--label reviewed` if archiving is authorised. The `converged` label requires a verified pass on the current text. Only approved verified actions may change the manuscript. A proposed repair, a preferred outline or an old pass cannot clear a revised paper.
+
+After authorised prose changes, repeat the same test against the revised whole paper. Freeze an updated reference before new readings, keep the readers fresh and record the version, accounts, independent assessments, outstanding gaps and verdict in the synthesis record. Preserve the original review. If the authorised budget or host cannot support the retest, report the gap. A full new review uses a new run directory. Software checks records and provenance. The host must enforce isolation and reviewers must judge meaning.

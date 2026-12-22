@@ -1,7 +1,7 @@
 {
   "name": "manuscript-studio",
   "displayName": "Manuscript Studio",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "Eight-wave manuscript review with claim-level verification, four competing narratives, evidence placement across the article, supplement and archive, and a controlled revision.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
