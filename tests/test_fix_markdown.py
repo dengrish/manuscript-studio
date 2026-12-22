@@ -85,7 +85,7 @@ class MarkdownBoundaries(unittest.TestCase):
         self.assertIn("d.md:2: Unclosed HTML literal <pre>", errors[0])
 
     def test_renumber_and_preflight_share_boundaries(self):
-        from test_manuscript_studio import run_cli
+        from test_manuscript_studio import preview_fixture, run_cli
 
         with tempfile.TemporaryDirectory() as td:
             draft = Path(td) / "draft.md"
@@ -97,7 +97,7 @@ class MarkdownBoundaries(unittest.TestCase):
                     initial = "# Study\n\nSee [2] then [1].\n\n" + code + "## References\n\n[1] A\n[2] B\n\n"
                     initial += title + "\nSee [1].\n"
                     draft.write_text(initial, encoding="utf-8")
-                    cp = run_cli("renumber", "--draft", str(draft), "--citations")
+                    cp = preview_fixture("renumber", "--draft", str(draft), "--citations")
                     self.assertEqual(cp.returncode, 0, cp.stderr)
                     final = draft.read_text(encoding="utf-8")
                     self.assertIn(code, final)

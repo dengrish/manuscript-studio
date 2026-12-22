@@ -1,6 +1,7 @@
 """Schema 5+ transfer proofs. Verify scoped changes against the approved snapshot."""
 from collections import Counter
 from html import unescape
+from html.parser import HTMLParser
 from pathlib import Path
 import re
 
@@ -14,11 +15,71 @@ def _words(value):
     return " ".join(value.split())
 
 
+class _Hidden(HTMLParser):
+    """Ranges unsuitable as positive evidence. This does not evaluate arbitrary CSS."""
+    def __init__(self, value):
+        super().__init__(convert_charrefs=False)
+        self.starts = [0] + [m.end() for m in re.finditer("\n", value)]
+        self.tag = None
+        self.spans = []
+
+    def absolute_offset(self):
+        line, column = self.getpos()
+        return self.starts[line-1] + column
+
+    def handle_starttag(self, tag, attrs):
+        if self.tag:
+            self.depth += int(self.tag == tag)
+            return
+        if tag in ("area", "base", "br", "col", "embed", "hr", "img", "input",
+                   "link", "meta", "param", "source", "track", "wbr"):
+            return
+        props = {k:(v or "").casefold() for k,v in attrs}
+        style = re.sub(r"/\*.*?\*/", "", props.get("style", ""), flags=re.S)
+        if (tag in ("del", "s", "strike", "script", "style", "template", "noscript", "title")
+                or "hidden" in props or props.get("aria-hidden") == "true"
+                or re.search(r"display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|line-through", style)
+                or re.search(r"(?:^|;)\s*opacity\s*:\s*[+-]?(?:0+(?:\.0*)?|\.0+)(?:e[+-]?\d+)?%?"
+                             r"\s*(?:!\s*important\s*)?(?:;|$)", style)):
+            self.tag, self.depth, self.start = tag, 1, self.absolute_offset()
+
+    def handle_endtag(self, tag):
+        if tag == self.tag:
+            self.depth -= 1
+            if not self.depth:
+                self.spans.append((self.start, self.absolute_offset()))
+                self.tag = None
+
+
+_STRIKE = re.compile(r"(?<![\\~])(~{1,2})(?![~\s])(?:(?!\n\s*\n).)+?(?<![\s~\\])\1(?!~)", re.S)
+
+
+def evidence_text(value):
+    """Mask deletion and hidden spans without moving subsequent physical anchors."""
+    def blank(s):
+        return re.sub(r"[^\r\n]", " ", s)
+
+    if "<" in value and re.search(r"hidden|style|<(?:del|s|strike|script|template|noscript|title)\b", value, re.I):
+        parser = _Hidden(value)
+        # A fenced code example must not hide a later section.
+        parser.feed("".join(blank(line.raw) if line.in_fence or line.in_frontmatter else line.raw
+                            for line in scan_markdown(value)[0]))
+        parser.close()
+        if parser.tag:
+            parser.spans.append((parser.start, len(value)))
+        parts, cursor = [], 0
+        for start, end in parser.spans:
+            parts.extend((value[cursor:start], blank(value[start:end])))
+            cursor = end
+        value = "".join(parts) + value[cursor:]
+    return _STRIKE.sub(lambda match: blank(match[0]), value) if "~" in value else value
+
+
 def _rendered(value):
     """Fold soft wraps and paired emphasis without erasing identifier underscores."""
     value = _words(value)
     for _ in range(3):
-        value = re.sub(r"(?<![\w\\])([*]{1,3}|_{1,3}|\x60+|~~)(?=\S)(.+?)(?<=\S)\1(?!\w)", r"\2", value)
+        value = re.sub(r"(?<![\w\\])([*]{1,3}|_{1,3}|\x60+)(?=\S)(.+?)(?<=\S)\1(?!\w)", r"\2", value)
     # The scanner replaces each protected tag with a space, including
     # closing </em> immediately before sentence punctuation.
     return re.sub(r" +([.,:!?;])(?= |$)", r"\1", _words(unescape(value)))
@@ -68,7 +129,8 @@ def visible_paragraphs(main, *, lines=None, scanned=None):
     from ms_clarity import visible_text
     from ms_manuscript import _gfm_tables
 
-    doc = scanned if scanned is not None else scan_markdown(main)[0]
+    shown = evidence_text(main)
+    doc = scanned if scanned is not None and shown == main else scan_markdown(shown)[0]
     definitions = collect_link_ref_labels(doc)
     tables, _ = _gfm_tables(doc)
     active = {l.lineno for l in relevant(doc) if not l.is_opaque}
@@ -118,6 +180,12 @@ def protection_status(rows, main):
             if not hits or not all(caveat.search(p) for p in hits):
                 missing[row["ids"][0]] = "unqualified" if hits else "absent"
     return missing
+
+
+def check_unchanged_protection(rows, main):
+    """An unchanged release has no independent withdrawal adjudication."""
+    missing = protection_status(rows, main)
+    require(not missing, f"Protected evidence unresolved {missing}. Use --label reviewed.")
 
 
 def transfer_paths(plan):
@@ -174,11 +242,11 @@ def snapshot(folder, plan):
     return old
 
 
-def _live_lines(body, heading=None):
+def _live_lines(body, heading=None, *, positions=None):
     """Return pairs of exact Markdown and projected visible text in an approved scope."""
     from ms_clarity import readable, visible_text
 
-    lines = scan_markdown(body)[0]
+    lines = scan_markdown(evidence_text(body))[0]
     active = {line.lineno for line in relevant(lines)}
     definitions = collect_link_ref_labels(lines)
     start = -1
@@ -193,6 +261,8 @@ def _live_lines(body, heading=None):
         depth = _level(line)
         if heading and depth and (not level or depth <= level):
             break
+        if positions is not None:
+            positions.append(line.lineno)
         if line.lineno not in active or not readable(line):
             kept.append(("", ""))
         else:
@@ -288,12 +358,18 @@ def verify(plan, row, rec, old, inspect=None, used=None):
                 f"{card}: retain the reviewed qualifier with its claim")
     if row["to"]=="archive":
         return [read_text_utf8(dst)[len(old[dst]):]]
-    after, novel = _change_lines(rec["anchors"], _live_lines(read_text_utf8(dst), row["heading"]),
-                                 _live_lines(old[dst]), card)
+    positions = []
+    lines = _live_lines(read_text_utf8(dst), row["heading"], positions=positions)
+    after, novel = _change_lines(rec["anchors"], lines, _live_lines(old[dst]), card)
     if used is not None:
-        token = ("destination", dst, row["heading"], frozenset(novel))
-        require(token not in used, f"{card}: destination evidence already used by {used.get(token)}")
-        used[token] = card
+        # A parent and its subsection can expose the same physical line.
+        # Reserve each cited new line, even in receipts citing additional lines.
+        for number, (raw, value) in zip(positions, lines):
+            if value in novel and raw in rec["anchors"]:
+                token = ("destination", dst, number)
+                require(token not in used, f"{card}: destination evidence already used by {used.get(token)} "
+                        f"at {dst.name}:{number}. Cite independent new lines.")
+                used[token] = card
     return [after]
 
 

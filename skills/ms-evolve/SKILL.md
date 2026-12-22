@@ -53,6 +53,8 @@ git -C "<plugin_dir>" diff --check
 git -C "<plugin_dir>" status --short
 ~~~
 
+   For a change to previously reviewed behaviour, run the [cross-version benchmark](../../benchmarks/README.md) on available trusted baselines and the candidate. Keep the same fixtures, document missing coverage, distinguish fixed, persistent, first observed and regressed cases, and list retired features separately. Add a reproducer when an earlier example missed a new failure. Compare the same input and expected behaviour before calling an issue a regression.
+
 4. Have a fresh read-only reviewer (`invoke_subagent`, `TypeName: research` or the host equivalent) compare the actual candidate to the saved baseline. Include changes in new and staged files that plain `git diff` can miss. Check scope, links, version agreement, flags, privacy, portability, unintended behaviour and contradictions across skills. Verify the proposed fix independently of the test that guided it.
 5. Correct issues and repeat both checks after any change, including a late version change. If a failure cannot be resolved, undo only this task's edits where that is safe. Retain the baseline and flag any overlapping changes for reconciliation. Never reset the tree or replace a file containing someone else's subsequent work.
 

@@ -19,13 +19,17 @@ _LABEL = re.compile(
     r"^(?:abstract|structured abstract|summary|introduction|results|discussion|conclusion[s]?|methods|"
     r"online methods|materials and methods|references|supplementary information)$", re.I
 )
+_LEGENDS = re.compile(r"(?:(?:supplementary|supplemental|extended data)\s+)?"
+                      r"(?:figures?(?: and tables?)?|tables?)\s+(?:legends?|captions?)", re.I)
+_RULE = re.compile(r" {0,3}(?:(?:\*\s*){3,}|(?:_\s*){3,}|(?:-\s*){3,})")
 
 
 def relevant(lines):
     """Keep mathematical content. Separate metadata, references and production comments."""
     # The scanner owns the reference level for both ATX and Setext headings.
     # This fallback is only for unnumbered, unheaded journal-style labels.
-    plain_references = False
+    fallback_level = None
+    resumed = False
     _, build, legends = extract_figure_placeholders(lines, "manuscript")
     for line in lines:
         # Only paired markers establish a build region. An unmatched directive
@@ -36,16 +40,24 @@ def relevant(lines):
                 continue
         elif line.lineno in build and line.lineno not in legends:
             continue
-        if line.in_frontmatter or line.in_comment or line.in_refs or line.in_definition:
+        if line.in_frontmatter or line.in_comment or line.in_definition:
             continue
         if not line.is_opaque:
-            label = line.prose_text.strip("*_ :\t")
-            if line.heading_level or _LABEL.fullmatch(label):
-                plain_references = False
-            if (not line.heading_level and
-                    re.fullmatch(r"(?:(?:Supplementary|Supplemental) )?(References|Bibliography)", label, re.I)):
-                plain_references = True
-        if not plain_references:
+            label = (section_label(line) or line.prose_text).strip("*_ :\t")
+            if re.fullmatch(r"(?:(?:Supplementary|Supplemental) )?(References|Bibliography)", label, re.I):
+                resumed = False
+                fallback_level = None if line.in_refs else (line.heading_level or 7)
+            elif _LEGENDS.fullmatch(label):
+                # Journal layouts can switch back to captions without any
+                # Markdown heading, even underneath a real References heading.
+                resumed = line.in_refs
+                fallback_level = None
+            elif fallback_level is not None and (0 < line.heading_level <= fallback_level
+                                                  or (not line.heading_level and _LABEL.fullmatch(label))):
+                fallback_level = None
+        if not line.in_refs:
+            resumed = False
+        if fallback_level is None and (not line.in_refs or resumed):
             yield line
 
 
@@ -66,7 +78,7 @@ def readable(line):
     return listing(line) or ((line.in_math or not line.is_opaque) and bool(line.numeric_text.strip()))
 
 
-def sections(files):
+def sections(files, *, allow_empty=False):
     """Stable line-based sections. No archive, data, or reviewer files are read."""
     indices = {}
     for src in files:
@@ -96,7 +108,7 @@ def sections(files):
             visible = visible_text(line, definitions).strip()
             if not visible:
                 continue  # Images need a separate visual review.
-            if re.fullmatch(r"=+|-+", text):
+            if re.fullmatch(r"=+|-+", text) or _RULE.fullmatch(line.clean_text):
                 continue  # Setext titles are already labelled by the scanner.
             heading = section_label(line, definitions)
             label = (heading or visible).strip("*_ ").rstrip(":").strip()
@@ -122,7 +134,7 @@ def sections(files):
             ident = f"{src['id']}.L{start}"
             indices[ident] = dict(source=src["id"], tier=src["role"], title=headings[start],
                                   start=start, end=stop-1, content=content)
-    if not any(row["tier"] == "main" for row in indices.values()):
+    if not allow_empty and not any(row["tier"] == "main" for row in indices.values()):
         raise ValueError("No readable main text for the clarity review.")
     return indices
 
@@ -181,7 +193,7 @@ def _visible_anchor(lines, body, original, definitions):
                     views[line.lineno] = _anchor_view(line, definitions)
                 view = views[line.lineno]
                 piece = view[offset:offset+len(part)].strip()
-                if not piece:
+                if not piece or (not line.in_math and not listing(line) and _RULE.fullmatch(view)):
                     break
                 if piece != "$$" and (piece == view.strip() or len(piece.split()) > 1):
                     meaningful = True
@@ -191,6 +203,15 @@ def _visible_anchor(lines, body, original, definitions):
                 return True
         start = raw.find(excerpt, start+1)
     return False
+
+
+def _wording(value, definitions):
+    """Compare visible language without destinations, comments or image metadata."""
+    scanned = scan_markdown(value)[0]
+    return " ".join(
+        _anchor_view(line, definitions) for line in scanned if readable(line)
+        and (listing(line) or line.in_math or not _RULE.fullmatch(line.clean_text))
+    ).split()
 
 
 def validate(plan, rows):
@@ -221,6 +242,11 @@ def validate(plan, rows):
             continue
         if row["original"].split() == row["rewrite"].split():
             raise ValueError(f"{key}: supply distinct alternative wording for comparison.")
+        if plan.get("dispatch_version", 4) >= 4:
+            names = definitions[section["source"]]
+            alternative = _wording(row["rewrite"], names)
+            if not alternative or alternative == _wording(row["original"], names):
+                raise ValueError(f"{key}: supply distinct visible alternative wording.")
 
 
 def check_comparison(key, check):

@@ -3,13 +3,15 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+from urllib.parse import unquote
 import ms_clarity
 import ms_comprehension as story
-from ms_adjudication import check_corrections, exact, fields, ineligible_claims, refs, require, safe, text
+from ms_adjudication import (check_claim_links, check_corrections, exact, fields,
+                             ineligible_claims, refs, require, safe, text)
 from ms_literature import (priority_scope, render_prior_work, validate_prior_work,
                            validate_search, validate_sources)
 from ms_position import scientific_key
-from ms_core import read_text_utf8, scan_markdown
+from ms_core import iter_images, read_text_utf8, scan_markdown
 from ms_manuscript import _gfm_tables, _is_end_abstract, opening_abstract, section_label
 
 QUESTIONS = {
@@ -79,17 +81,32 @@ def _caption_only(rows):
                    for x in rows)
 
 
-def opening_sources(plan, key, main):
-    """Use complete detected units. Nonstandard layouts need a verified line range."""
+def detected_openings(plan, main):
+    """Return one-based inclusive ranges for identifiable manuscript openings."""
     lines = main.splitlines()
     scanned = scan_markdown(main)[0]
-    visible = {x.lineno for x in ms_clarity.relevant(scanned)
-               if ms_clarity.readable(x) or x.is_fence_delimiter}
+    return _detected(plan, lines, scanned, _visible(scanned))
+
+
+def _visible(scanned):
+    return {x.lineno for x in ms_clarity.relevant(scanned)
+            if ms_clarity.readable(x) or x.is_fence_delimiter}
+
+
+def _body_heading(row):
+    label = section_label(row).strip("*_ :").casefold()
+    return re.sub(r"^\d+(?:\.\d+)*\.?\s+", "", label) in (
+        "introduction", "methods", "online methods", "materials and methods",
+        "results", "discussion", "conclusions", "conclusion", "references")
+
+
+def _detected(plan, lines, scanned, visible):
     expected = {}
     opening = opening_abstract(scanned)
     if visible:
         first = min(visible)
-        if scanned[first-1].heading_level == 1 and (not opening or first != opening[0]):
+        if (scanned[first-1].heading_level == 1 and (not opening or first != opening[0])
+                and (plan.get("dispatch_version", 0) < 4 or not _body_heading(scanned[first-1]))):
             expected["title"] = (first, first)
     if opening:
         start, end = opening
@@ -100,10 +117,60 @@ def opening_sources(plan, key, main):
         body = sorted(n for n in visible if start < n <= end)
         if body:
             expected["abstract"] = (body[0], body[-1])
-    for unit in plan["sections"].values():
-        if unit["tier"] == "main" and re.match(r"^(?:Fig(?:ure)?\.?)\s*1\b",
+    for unit in sorted(plan["sections"].values(), key=lambda unit: unit["start"]):
+        if unit["tier"] == "main" and re.match(r"^(?:Fig(?:ure)?\.?)\s*1[a-z]?\b",
                                                 unit["title"].strip("*_ :"), re.I):
             expected.setdefault("figure", (unit["start"], max(unit["content"])))
+    return expected
+
+
+def _inline_figure(rows):
+    if _gfm_tables(rows)[0]:
+        return True
+    for line in rows:
+        if ms_clarity.listing(line):
+            return True
+        if not (line.is_opaque or ms_clarity._DISPLAY.match(line.prose_text.strip("*_ "))):
+            if re.search(r"[←→↔⇐⇒⇔]|(?:--?|=)>|<[-=]|<table\b|<svg\b", line.clean_text, re.I):
+                return True
+    return False
+
+
+def _linked_first(plan, scanned, first):
+    """Resolve unambiguous local links against the frozen roster without opening destinations."""
+    sources = plan.get("sources", ())
+    if not sources:
+        return set()
+    root = Path(sources[0]["path"]).parent
+    linked = {root / unquote(target) for lineno, alt, target in iter_images(scanned)
+              if re.match(r"^Fig(?:ure)?\.?\s*1[a-z]?\b", alt.strip(), re.I)
+              or (first and lineno == first - 1 and not re.match(r"^Fig(?:ure)?\.?\s*\d", alt, re.I))}
+    return {entry["id"] for entry in sources
+            if entry["role"] == "evidence" and Path(entry["path"]) in linked}
+
+
+def opening_sources(plan, key, main):
+    """Use complete detected units. Nonstandard layouts need a verified line range."""
+    lines = main.splitlines()
+    scanned = scan_markdown(main)[0]
+    visible = _visible(scanned)
+    opening = opening_abstract(scanned)
+    expected = _detected(plan, lines, scanned, visible)
+    current = plan.get("dispatch_version", 0) >= 4
+    if current:
+        figure = key["figure"]
+        if "absent" in figure:
+            require("figure" not in expected and not any(iter_images(scanned)) and
+                    not any(re.search(r"<(?:img|svg)\b", r.clean_text, re.I)
+                            for r in ms_clarity.relevant(scanned) if not r.is_opaque),
+                    "figure: a caption or image contradicts absence. Supply the actual display "
+                    "and caption or record why they are unavailable.")
+        if "source" in figure:
+            if "figure" in expected:
+                require(text(figure.get("caption")), "figure: include the detected first caption.")
+            linked = _linked_first(plan, scanned, expected.get("figure", (None,))[0])
+            if len(linked) == 1:
+                require(figure["source"] in linked, "figure: use the frozen file linked to the first display.")
     occupied = set()
     for stage in OPENINGS:
         item = key[stage]
@@ -131,14 +198,30 @@ def opening_sources(plan, key, main):
                         "abstract: the opening ends before END-ABSTRACT.")
                 require(not any(section_label(row).strip("*_ :").casefold() in
                                 ("introduction", "methods", "results", "discussion", "conclusions")
-                                for row in scanned[:span[0]-1]),
+                                for row in scanned[:span[0]-1]) and
+                        not (current and any(_body_heading(row) for row in scanned[:span[1]])),
                         "abstract: a later section cannot stand in for the opening.")
+        if current and stage == "title":
+            require(not any(_body_heading(row) for row in scanned[:span[1]]),
+                    "title: a body heading cannot stand in for the opening.")
         if stage == "title" and stage in expected:
             require(span[0] == expected[stage][0], "title: include the detected title.")
+            if current:
+                require(span[1] == expected[stage][1], "title: supply the complete title line only.")
+        if current and stage == "figure" and stage in expected:
+            first = expected[stage][0]
+            require(span[0] <= first <= span[1], "figure: include the detected first figure caption.")
+            require(not any(re.match(r"^(?:Fig(?:ure)?\.?)\s*(?!1[a-z]?\b)\d", row["title"].strip("*_ :"), re.I)
+                            for row in plan["sections"].values() if row["tier"] == "main"
+                            and span[0] <= row["start"] <= span[1]),
+                    "figure: separate the first display from later figures.")
         if stage == "figure" and "text" in item:
             require(not _caption_only(scanned[span[0]-1:span[1]]),
                     "figure: a caption alone is not an inline diagram or table. "
                     "Supply a frozen visual or record it as unavailable.")
+            if current:
+                require(_inline_figure(scanned[span[0]-1:span[1]]),
+                        "figure: provide an inline diagram or table, a frozen visual, or record unavailability.")
         ids = set(range(span[0], span[1]+1))
         require(not ids & occupied, "Opening sources overlap.")
         occupied.update(ids)
@@ -251,15 +334,20 @@ def originals(key):
     return ("original",) if "text" in key["abstract"] else ()
 
 
-def validate_proposals(data, claims, key, schema=4, *, historical=False):
+def validate_proposals(data, claims, key, schema=4, *, historical=False, dispatch_version=0):
     exact(data.get("abstracts"), VERSIONS, "three complete abstracts")
     fields(data, ("budget",), "venue and abstract budget")
+    current = dispatch_version >= 4
+    mapped = VERSIONS
     if schema>=7:
-        exact(data.get("abstract_claims"), VERSIONS, "Map each abstract to the claim register")
-        for version in VERSIONS:
+        if (current and originals(key) and isinstance(data.get("abstract_claims"), dict)
+                and "original" in data["abstract_claims"]):
+            mapped = (*VERSIONS, "original")
+        exact(data.get("abstract_claims"), mapped, "Map each abstract to the claim register")
+        for version in mapped:
             refs(data["abstract_claims"][version], claims, version+" abstract claims", optional=not claims)
         corrections = data.get("abstract_corrections", {})
-        require(isinstance(corrections, dict) and corrections.keys() <= set(VERSIONS),
+        require(isinstance(corrections, dict) and corrections.keys() <= set(mapped),
                 "Map abstract corrections to a proposed version.")
         for version, reasons in corrections.items():
             check_corrections(reasons, data["abstract_claims"][version], version + " abstract corrections")
@@ -269,6 +357,14 @@ def validate_proposals(data, claims, key, schema=4, *, historical=False):
         require(text(body), f"{name}: write the full abstract.")
         if schema >= 5 and name != "original":
             require(len(re.findall(r"\w+",body)) > 1, f"{name}: placeholder abstract.")
+            if current:
+                placeholder = " ".join(re.findall(r"\w+", body.casefold()))
+                require(placeholder not in {"draft abstract", "abstract draft", "abstract here", "abstract tbd",
+                                            "insert abstract", "insert abstract here", "abstract to come",
+                                            "todo abstract", "placeholder abstract", "abstract placeholder"},
+                        f"{name}: replace the placeholder abstract.")
+        if current and name in mapped:
+            check_claim_links(body, claims, data["abstract_claims"][name], name + " abstract")
         normalized = " ".join(body.casefold().split()) if historical else scientific_key(body)
         require(normalized and normalized not in seen, "Give distinct complete abstract alternatives.")
         seen.add(normalized)
@@ -281,9 +377,12 @@ def validate_proposals(data, claims, key, schema=4, *, historical=False):
     refs(visual.get("claims"), claims, "illustration claims", optional=not claims)
     if schema >= 7:
         check_corrections(visual.get("corrections", {}), visual["claims"], "illustration corrections")
+        if current:
+            for name in ILLUSTRATION:
+                check_claim_links(visual[name], claims, visual["claims"], "illustration " + name)
 
 
-def validate_role_claims(hierarchy, proposals, claims):
+def validate_role_claims(hierarchy, proposals, claims, *, dispatch_version=0):
     """Connect the Wave 6 accounts to the Wave 7 matrix before either is adjudicated."""
     links = proposals.get("role_claims")
     require(isinstance(links, dict) and links.keys() <= set(ROLES),
@@ -308,6 +407,10 @@ def validate_role_claims(hierarchy, proposals, claims):
             require(common, f"{label}: {cid} has no cited supporting block.")
             covered.update(common)
         require(covered == blocks, f"{label}: map the claims for blocks {sorted(blocks - covered)}.")
+        if dispatch_version >= 4:
+            for field in ("account", "placement"):
+                check_claim_links(role[field], claims, ids, label + "." + field)
+            continue
         # Distinct claims can share a paragraph. Catch verbatim misattribution
         # without treating every claim in the paragraph as a prerequisite.
         # The independent hierarchy reader still needs to check paraphrases.
@@ -434,7 +537,8 @@ def _obstacle(cid, claims, decisions):
             return " → ".join(trail) + " withheld — " + safe(row["disposition"])
         for prefix in ("claim:", "challenge:"):
             check = decisions.get(prefix + cid)
-            if check and check["verdict"] != "pass" and "direct_review" not in check:
+            if check and check["verdict"] != "pass" and (
+                    "direct_review" not in check or not any(k in blocked for k in row.get("depends", ()))):
                 detail = safe(check["reason"])
                 if check.get("test"):
                     detail += " · Check — " + safe(check["test"])
@@ -443,7 +547,7 @@ def _obstacle(cid, claims, decisions):
     return " → ".join(trail) + " needs a current scientific review."
 
 
-def brief(hierarchy, decisions, outcome, claims):
+def brief(hierarchy, decisions, outcome, claims, *, dispatch_version=0):
     """Put the decision, its evidence and its limit before the reading scores."""
     central = hierarchy["roles"]["central"]
     info = outcome.get("scientific_roles", {}).get("central")
@@ -466,16 +570,31 @@ def brief(hierarchy, decisions, outcome, claims):
         lines += ["Do not lead with this interpretation. Resolve the objection or narrow the claim "
                   "and request a fresh check.", ""]
     elif info["claims"]:
-        cid = info["claims"][0]
-        row = claims[cid]
-        lines += [f"**Evidence for {cid}** — " + safe(row["basis"]) + " · Scope — " + safe(row["scope"]), "",
-                  "**Counterevidence** — " + safe(row["counterevidence"]), ""]
+        for cid in (info["claims"] if dispatch_version >= 4 else info["claims"][:1]):
+            row = claims[cid]
+            lines += [f"**Evidence for {cid}** — " + safe(row["basis"]) + " · Scope — " + safe(row["scope"]), "",
+                      "**Counterevidence** — " + safe(row["counterevidence"]), ""]
     other = [name for name, result in outcome["scientific_roles"].items()
              if name != "central" and set(result["withheld"]).difference(info["withheld"])]
     if other:
         lines += ["**Withheld roles** — " + ", ".join(other) +
                   ". See the [claim decisions by role](CONTRIBUTION.md).", ""]
-    if decisions["hierarchy"].get("priority_scope") == "no-match":
+    if dispatch_version >= 4:
+        for cid in info["claims"]:
+            item = hierarchy["prior_work"].get(cid, {})
+            links = []
+            for record in item.get("records", ()):
+                tag = record.split(":")[0]
+                links.append(f"[{record}](inbox/{tag}.json)")
+            if not endorsed or item.get("status", "gap") == "gap":
+                note = "Unresolved. Withhold the priority inference."
+            elif item["status"] == "verified":
+                note = "Comparison with an inspected passage. " + safe(item["reason"])
+            else:
+                note = "No match within the recorded scope. Priority remains unestablished. " + safe(item["reason"])
+            lines += [f"**Prior work for {cid}** — {note} " + " · ".join(links), ""]
+        lines += ["[Search scope, qualifications and later evidence](CONTRIBUTION.md)", ""]
+    elif decisions["hierarchy"].get("priority_scope") == "no-match":
         lines += ["The search found no equivalent within its recorded scope. Priority remains unestablished.", ""]
     return lines
 
@@ -529,7 +648,9 @@ def render(plan, key, hierarchy, proposals, received, decisions, outcome, inelig
     lines += ["Prior work checks " + (", ".join(hierarchy["checks"]) or "none"), ""]
     if "prior_gap" in hierarchy:
         lines += ["**Unresolved prior work** — " + safe(hierarchy["prior_gap"]), ""]
-    if plan.get("dispatch_version", 0) >= 3:
+    if plan.get("dispatch_version", 0) >= 4:
+        lines += render_prior_work(hierarchy["prior_work"], received, decisions=decisions)
+    elif plan.get("dispatch_version", 0) >= 3:
         lines += render_prior_work(hierarchy["prior_work"], received)
 
     def assessment(name, values, qualifier=""):
@@ -599,7 +720,13 @@ def render(plan, key, hierarchy, proposals, received, decisions, outcome, inelig
                                              proposals.get("abstract_corrections", {}).get(version, {}))
         else:
             lines += ["No claim mapping supplied. Verify before reuse.", ""]
-        lines += [safe(body), ""]
+        if plan.get("dispatch_version", 0) >= 4:
+            # Keep paragraphs and headings visible without promoting manuscript
+            # headings to sections of the report or activating embedded links.
+            lines += ["> " + safe(line).replace("#", "&#35;") for line in body.splitlines()]
+            lines.append("")
+        else:
+            lines += [safe(body), ""]
     preferences = set()
     for name, check in decisions.items():
         if not name.startswith("abstracts"):

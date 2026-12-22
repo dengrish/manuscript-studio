@@ -108,7 +108,7 @@ class ReaderEvidence(unittest.TestCase):
             source = "# Trial\n## Algorithm 1\n\n" + code + "\n\n## Proof\nThe minimum."
             plan = self.plan(source)
             self.assertEqual([u["title"] for u in plan["sections"].values()], ["Algorithm 1", "Proof"])
-            self.assertEqual(len(revision.inventory(plan["sources"], "path")), 2)
+            self.assertEqual(len(revision.inventory(plan["sources"], "path")), 3)  # Includes the title.
             alg, proof = plan["sections"]
             row = dict(keep="Verbatim.", takeaway="Maximum.", original="return max(xs)", preserve="Direction.")
             for quote in ("return max(xs)", code):

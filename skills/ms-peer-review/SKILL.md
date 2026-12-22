@@ -29,7 +29,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2
 ## Operating Modes
 
 - **Simulated Panel Mode (Default):** Evaluates the manuscript against the active target venue (`venue_guides.md`) using 4 distinct perspectives.
-- **External Rebuttal Mode** produces a response plan for real editor or referee feedback. Map every point to its disposition and supporting evidence in `09_peer_review.md`. Only approved `/ms-synthesize` edits a response letter or the manuscript.
+- **External Rebuttal Mode** produces a response plan for real editor or referee feedback. Map every point to its disposition and supporting evidence in `09_peer_review.md`. For standalone rebuttal include the authorised letter and reviews in `external_sources` and `external_sha256` using `hash --external --absolute`. Pass each original with `--external` for live verification. Only approved `/ms-synthesize` edits a response letter or the manuscript.
 
 ## Procedure (Simulated Panel Mode)
 

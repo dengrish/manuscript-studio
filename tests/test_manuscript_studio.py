@@ -108,6 +108,45 @@ def run_cli(*args: str, env_override: dict[str, str] | None = None) -> types.Sim
     return types.SimpleNamespace(returncode=rc, stdout=out_buf.getvalue(), stderr=err_buf.getvalue())
 
 
+def preview_fixture(*args, **kwargs):
+    """Inspect an in-memory proposal, then seed a synthetic follow-up fixture.
+
+    The CLI itself must leave every input untouched. Existing idempotence and
+    preflight tests check the hypothetical second state as well. This adapter
+    is confined to disposable unittest fixtures and is never part of the CLI.
+    """
+    import ms_renumber
+    if "--dry-run" in args:
+        return run_cli(*args, **kwargs)
+    assert args[0] == "renumber"
+    seen = {}
+    locations = ms_renumber._locations
+
+    def capture(before, after):
+        for path, text in before.items():
+            relative = path.resolve().relative_to(Path(tempfile.gettempdir()).resolve())
+            if len(relative.parts) < 2 or not relative.parts[0].startswith("tmp") or path.is_symlink():
+                raise AssertionError("Only temporary unittest fixtures are allowed")
+            raw = path.read_bytes()
+            if raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n") != text:
+                raise AssertionError("Preview changed an input")
+            seen[path] = raw, after[path]
+        return locations(before, after)
+
+    with mock.patch.object(ms_renumber, "_locations", capture):
+        result = run_cli(*args, "--dry-run", **kwargs)
+    if not result.returncode:
+        for path, (raw, text) in seen.items():
+            if path.read_bytes() != raw:
+                raise AssertionError("Preview modified a file")
+            if b"\r\n" in raw:
+                text = text.replace("\n", "\r\n")
+            encoding = "utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8"
+            if text.encode(encoding) != raw:
+                path.write_bytes(text.encode(encoding))
+    return result
+
+
 class TestPluginPackaging(unittest.TestCase):
     def test_plugin_json_schema(self) -> None:
         pj = json.loads((PLUGIN_ROOT / "plugin.json").read_text(encoding="utf-8"))
@@ -185,8 +224,8 @@ class TestPluginPackaging(unittest.TestCase):
             self.assertTrue((scripts_dir / mod).is_file(), f"Missing modular script {mod}")
         self.assertIn("sequential_order_issues", syn)
         self.assertNotIn("--figures", syn)
-        self.assertIn("--supp-notes", syn)
-        self.assertIn("--supp-tables", syn)
+        self.assertNotIn('report_tools.py" renumber', syn)
+        self.assertIn("Leave the existing identifiers intact", syn)
         rev_orch = (PLUGIN_ROOT / "skills" / "ms-review" / "SKILL.md").read_text(encoding="utf-8")
         for token in ("inventory", "--strict", "adjudication.md", *SPECIALIST_SKILLS):
             self.assertIn(token, rev_orch)
@@ -749,7 +788,7 @@ Side metric was 61.7% ({{side_auc}}).
             self.assertEqual(res["template_placeholder_diff"]["dropped"], {})
             self.assertIn("{{side_auc}}", res["template_placeholder_diff"]["moved_to_shelved"])
 
-    def test_renumber_citations_external_refs_dry_run_and_transactional(self) -> None:
+    def test_renumber_citations_external_refs_preview_and_fixture(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             draft = root / "draft.md"
@@ -786,7 +825,7 @@ Original note 2 citing [3].
             bad_supp.write_text("## Supplementary Note 3\nBroken ref [99].\n", encoding="utf-8")
 
             # Transactional rollback check: bad_supp fails -> ZERO files modified on disk!
-            cp_fail = run_cli(
+            cp_fail = preview_fixture(
                 "renumber",
                 "--draft",
                 str(draft),
@@ -804,7 +843,7 @@ Original note 2 citing [3].
             self.assertEqual(supp.read_text(encoding="utf-8"), supp_orig)
 
             # Dry-run previews mapping without modifying any file
-            cp_dry = run_cli(
+            cp_dry = preview_fixture(
                 "renumber",
                 "--draft",
                 str(draft),
@@ -822,7 +861,7 @@ Original note 2 citing [3].
             self.assertEqual(refs.read_text(encoding="utf-8"), refs_orig)
 
             # Now apply cleanly without bad_supp
-            cp_ok = run_cli(
+            cp_ok = preview_fixture(
                 "renumber",
                 "--draft",
                 str(draft),
@@ -997,7 +1036,7 @@ N4.
                 encoding="utf-8",
             )
             supp_indep.write_text("# Supplementary\n\nCite [1].\n\n# References\n\n1. Indep Ref.\n", encoding="utf-8")
-            cp = run_cli("renumber", "--draft", str(draft), "--supp", str(supp_indep), "--citations", "--json")
+            cp = preview_fixture("renumber", "--draft", str(draft), "--supp", str(supp_indep), "--citations", "--json")
             self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
             res = json.loads(cp.stdout)
             self.assertEqual(res["citations"]["skipped_independent_bib_supplements"], ["SUPPLEMENTARY_INDEP.md"])
@@ -1046,7 +1085,7 @@ Methods cite [2] with 95% CI [1, 4].
                 "No ref 1..10 should be misclassified as orphaned",
             )
 
-            cp_ren = run_cli("renumber", "--draft", str(draft), "--citations", "--json")
+            cp_ren = preview_fixture("renumber", "--draft", str(draft), "--citations", "--json")
             self.assertEqual(cp_ren.returncode, 0, cp_ren.stdout + cp_ren.stderr)
             nd = draft.read_text(encoding="utf-8")
             self.assertIn("protein [1] in this strain [2], public dataset [3], subset [4], host range [5, 6], phage loci [7], and in [8]. Also Claim[9] and adjacent [9][10].", nd)
@@ -1061,7 +1100,7 @@ Methods cite [2] with 95% CI [1, 4].
             # Duplicate reference IDs must abort loudly
             dup = root / "dup.md"
             dup.write_text("# T\n\n## Results\nCite [1].\n\n## References\n\n1. A.\n1. B.\n", encoding="utf-8")
-            self.assertEqual(run_cli("renumber", "--draft", str(dup), "--citations").returncode, 1)
+            self.assertEqual(preview_fixture("renumber", "--draft", str(dup), "--citations").returncode, 1)
 
     def test_round2_inventory_empty_field_tool_cut_parse_h3_and_hash_quoting(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1423,7 +1462,7 @@ Keep unbackticked arr[1] and x_i[2] untouched.
 """,
                 encoding="utf-8",
             )
-            cp = run_cli("renumber", "--draft", str(draft), "--citations", "--json")
+            cp = preview_fixture("renumber", "--draft", str(draft), "--citations", "--json")
             self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
             self.assertEqual(json.loads(cp.stdout)["citations"]["mapping"], {"2": 1, "3": 2, "4": 3, "1": 4})
             once = draft.read_text(encoding="utf-8")
@@ -1433,7 +1472,7 @@ Keep unbackticked arr[1] and x_i[2] untouched.
             self.assertLess(once.index("4. Ref 1."), once.index("---\n*Footer note after references.*"))
 
             # M9: Re-running renumber MUST be 100% idempotent (zero blank-line growth!)
-            cp2 = run_cli("renumber", "--draft", str(draft), "--citations")
+            cp2 = preview_fixture("renumber", "--draft", str(draft), "--citations")
             self.assertEqual(cp2.returncode, 0, cp2.stderr)
             self.assertEqual(draft.read_text(encoding="utf-8"), once)
 
@@ -1520,8 +1559,9 @@ recommendation_count: 1
             self.assertEqual(run_cli("validate", str(rdir / "03_prune_cut.md")).returncode, 0)
 
             cp_inv = run_cli("inventory", "--reports-dir", str(rdir), "--manuscript", str(da), "--manuscript", str(db), "--strict", "--json")
-            self.assertEqual(cp_inv.returncode, 0, cp_inv.stdout + cp_inv.stderr)
+            self.assertEqual(cp_inv.returncode, 1, cp_inv.stdout + cp_inv.stderr)
             inv = json.loads(cp_inv.stdout)
+            self.assertEqual(inv["blocked_ids"], ["CUT-01"])
             # M5: Neither report falsely flagged stale despite duplicate basename 'draft.md'
             self.assertEqual(inv["stale_reports"], [])
             # M4: Fig. 2a and Figure 2 normalize to identical 'fig 2' and collide!
@@ -1610,7 +1650,7 @@ https://doi.org/10.1038/e-coli
 """,
                 encoding="utf-8",
             )
-            cp = run_cli("renumber", "--draft", str(draft), "--citations", "--json")
+            cp = preview_fixture("renumber", "--draft", str(draft), "--citations", "--json")
             self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
             res = json.loads(cp.stdout)
             # C1 + M2: ALL 7 refs parsed and remapped ({2:1, 1:2, 3:3, ...})
@@ -1901,7 +1941,7 @@ class TestV071HardeningAndFeatures(unittest.TestCase):
             self.assertIn("--scope local --reports-dir", cp_chk.stdout)
             self.assertNotIn("--scope global", cp_chk.stdout)
 
-            # M1: renumber --citations enforces write lock (auto-detecting local manuscript_reports/), while --dry-run succeeds
+            # M1: legacy write command refuses edits (auto-detecting local manuscript_reports/), while --dry-run succeeds
             draft = root / "draft.md"
             orig_draft = "# Title\n\n## Results\nSecond [2] then first [1].\n\n## References\n\n1. Ref A.\n2. Ref B.\n"
             draft.write_text(orig_draft, encoding="utf-8")
@@ -1909,7 +1949,7 @@ class TestV071HardeningAndFeatures(unittest.TestCase):
             self.assertEqual(cp_dry.returncode, 0, cp_dry.stderr)
             cp_locked = run_cli("renumber", "--draft", str(draft), "--citations", "--global-config", str(gcfg))
             self.assertEqual(cp_locked.returncode, 1)
-            self.assertIn("LOCKED", cp_locked.stderr)
+            self.assertIn("removed", cp_locked.stderr)
             self.assertEqual(draft.read_text(encoding="utf-8"), orig_draft)
 
             # Also blocked by MS_STUDIO_GLOBAL_CONFIG env override even after unlocking local
@@ -1953,7 +1993,7 @@ Acknowledgements: Supported by grant XYZ.
             self.assertNotIn("Orphaned", warns)
 
             # C2 + M4: renumber swaps [2] -> [1] inside currency prose AND keeps https://doi.org/10.1126/last attached to Author B!
-            cp_ren = run_cli("renumber", "--draft", str(draft), "--citations")
+            cp_ren = preview_fixture("renumber", "--draft", str(draft), "--citations")
             self.assertEqual(cp_ren.returncode, 0, cp_ren.stderr)
             updated = draft.read_text(encoding="utf-8")
             self.assertIn("$500 (see [1]; max=$1,000) and $500 [2], max=$1,000", updated)
@@ -1984,7 +2024,7 @@ See [2] then [1].
 """,
                 encoding="utf-8",
             )
-            cp_hr = run_cli("renumber", "--draft", str(draft_hr), "--citations")
+            cp_hr = preview_fixture("renumber", "--draft", str(draft_hr), "--citations")
             self.assertEqual(cp_hr.returncode, 0, cp_hr.stderr)
             hr_txt = draft_hr.read_text(encoding="utf-8")
             self.assertLess(hr_txt.index("1. Beta."), hr_txt.index("2. Alpha."))
@@ -2119,7 +2159,7 @@ Primary evaluation confirmed AUROC {{cohort.auroc}} across {{n_total}} genomes [
             self.assertTrue(any("unused_metric" in w for w in res_ok["HARD_INVARIANTS"]["warnings"]))
 
             # Renumber must preserve leading YAML frontmatter byte-for-byte
-            cp_ren = run_cli("renumber", "--draft", str(draft), "--citations")
+            cp_ren = preview_fixture("renumber", "--draft", str(draft), "--citations")
             self.assertEqual(cp_ren.returncode, 0, cp_ren.stderr)
             self.assertTrue(draft.read_text(encoding="utf-8").startswith("---\n# Pandoc / Quarto metadata\n"))
 
@@ -2335,7 +2375,7 @@ See Figs. 1–2, 4, and 99. Also Fig. 1a and z show drift.
                 )
                 cp_sym = run_cli("renumber", "--draft", str(sym_draft), "--citations", "--global-config", str(gcfg))
                 self.assertEqual(cp_sym.returncode, 1)
-                self.assertIn("LOCKED", cp_sym.stderr)
+                self.assertIn("removed", cp_sym.stderr)
                 self.assertEqual(real_draft.read_text(encoding="utf-8"), orig)
 
     def test_v081_c3_c4_m8_m3_m4_i2_triage_invalid_audit_text_hash_collision_and_archive_only(self) -> None:
@@ -2543,7 +2583,7 @@ Notes: trailing prose.
             self.assertEqual(cp_aud_ok.returncode, 0, cp_aud_ok.stdout)
 
             # M7: renumber keeps final-ref [DOI](https://doi.org/10.1126/second) attached to Author B!
-            cp_ren = run_cli("renumber", "--draft", str(draft), "--citations")
+            cp_ren = preview_fixture("renumber", "--draft", str(draft), "--citations")
             self.assertEqual(cp_ren.returncode, 0, cp_ren.stderr)
             updated = draft.read_text(encoding="utf-8")
             self.assertLess(updated.index("1. Author B."), updated.index("https://doi.org/10.1126/second"))
@@ -2732,7 +2772,7 @@ No changes recommended.
             os.utime(indep_si, ns=(old_mtime, old_mtime))
 
             # C2: --refs pointing to --draft must renumber inline cleanly (both prose AND bibliography!)
-            cp_ren = run_cli("renumber", "--draft", str(draft), "--refs", str(draft), "--supp", str(indep_si), "--citations")
+            cp_ren = preview_fixture("renumber", "--draft", str(draft), "--refs", str(draft), "--supp", str(indep_si), "--citations")
             self.assertEqual(cp_ren.returncode, 0, cp_ren.stderr)
             updated = draft.read_text(encoding="utf-8")
             self.assertIn("First cite [1], then [2].", updated)
@@ -2742,7 +2782,7 @@ No changes recommended.
 
             # m5: empty --reports-dir "" fails closed & non-default --global-config appears in re-enable hint
             gcfg = root / "custom_global.json"
-            self.assertEqual(run_cli("renumber", "--draft", str(draft), "--reports-dir", "", "--citations").returncode, 1)
+            self.assertEqual(preview_fixture("renumber", "--draft", str(draft), "--reports-dir", "", "--citations").returncode, 1)
             self.assertEqual(run_cli("config", "set", "--read-only", "--global-config", str(gcfg)).returncode, 0)
             cp_chk = run_cli("config", "check", "--action", "manuscript", "--global-config", str(gcfg))
             self.assertEqual(cp_chk.returncode, 1)
@@ -2863,7 +2903,7 @@ recommendation_count: 1
 
             bk = rdir / "backups" / "wave1_bk"
             self.assertEqual(run_cli("snapshot", "--files", str(draft), "--out", str(bk)).returncode, 0)
-            self.assertEqual(run_cli("renumber", "--draft", str(draft), "--reports-dir", str(rdir), "--citations").returncode, 0)
+            self.assertEqual(preview_fixture("renumber", "--draft", str(draft), "--reports-dir", str(rdir), "--citations").returncode, 0)
             self.assertEqual(
                 run_cli("audit-diff", "--before", str(bk), "--draft", str(draft), "--numbers", str(nums), "--strict-no-numeric-change").returncode,
                 0,
@@ -2978,7 +3018,7 @@ Ten words inside the main results section of this paper.
             self.assertEqual(cp_cur.returncode, 0, cp_cur.stdout + cp_cur.stderr)
             self.assertNotIn("Orphaned", " ".join(json.loads(cp_cur.stdout)["HARD_INVARIANTS"]["warnings"]))
             # Passing --supp SI.md twice and --supp draft.md must NOT double-map or drop draft.md!
-            cp_ren = run_cli("renumber", "--draft", str(p_cur), "--supp", str(si), "--supp", str(si), "--supp", str(p_cur), "--citations")
+            cp_ren = preview_fixture("renumber", "--draft", str(p_cur), "--supp", str(si), "--supp", str(si), "--supp", str(p_cur), "--citations")
             self.assertEqual(cp_ren.returncode, 0, cp_ren.stderr)
             self.assertIn("Costs ($500) [1] vs. ($1,000) [2].", p_cur.read_text(encoding="utf-8"))
             self.assertIn("Shared bib cite [1] and [2].", si.read_text(encoding="utf-8"))
@@ -3144,7 +3184,7 @@ Ten words inside the main results section of this paper.
             self.assertEqual(cp_cur.returncode, 0, cp_cur.stdout + cp_cur.stderr)
             self.assertNotIn("Orphaned", " ".join(json.loads(cp_cur.stdout)["HARD_INVARIANTS"]["warnings"]))
             self.assertEqual(run_cli("config", "show", "--global-config", "").returncode, 1)
-            self.assertEqual(run_cli("renumber", "--draft", str(d_cur), "--global-config", "", "--citations").returncode, 1)
+            self.assertEqual(preview_fixture("renumber", "--draft", str(d_cur), "--global-config", "", "--citations").returncode, 1)
 
     def test_v090_init_run_stamping_provenance_and_parent_write_lock_inheritance(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -3632,7 +3672,7 @@ Five words in the discussion.
             cp_cur = run_cli("preflight", "--draft", str(p_cur), "--json")
             self.assertEqual(cp_cur.returncode, 0, cp_cur.stdout + cp_cur.stderr)
             self.assertNotIn("Orphaned", " ".join(json.loads(cp_cur.stdout)["HARD_INVARIANTS"]["warnings"]))
-            cp_ren = run_cli("renumber", "--draft", str(p_cur), "--citations")
+            cp_ren = preview_fixture("renumber", "--draft", str(p_cur), "--citations")
             self.assertEqual(cp_ren.returncode, 0, cp_ren.stderr)
             self.assertIn("Cost $500[1] (max=$1,000[2]) and range $500[1]–$1,000[2].", p_cur.read_text(encoding="utf-8"))
 
@@ -3665,7 +3705,7 @@ Prior work [2] measured [ATP][2] and [Na+][1] and [sic][1] alongside [docs][9] b
             # [docs][9] must NOT trigger missing ref [9] because [9]: is a defined Markdown link ref
             self.assertFalse(any("9" in b for b in pre["HARD_INVARIANTS"]["blockers"]))
 
-            cp_ren = run_cli("renumber", "--draft", str(draft), "--citations", "--json")
+            cp_ren = preview_fixture("renumber", "--draft", str(draft), "--citations", "--json")
             self.assertEqual(cp_ren.returncode, 0, cp_ren.stdout + cp_ren.stderr)
             out_txt = draft.read_text(encoding="utf-8")
             self.assertIn("Prior work [1] measured [ATP][1] and [Na+][2] and [sic][2] alongside [docs][9] before validation [2].", out_txt)
@@ -3778,7 +3818,7 @@ Prior [2] --> Next [1].
             self.assertEqual(cp_aud.returncode, 0, cp_aud.stdout + cp_aud.stderr)
 
             # Renumber must remap live citations (including before literal --> arrow) while preserving inline comment verbatim!
-            cp_ren = run_cli("renumber", "--draft", str(draft), "--citations")
+            cp_ren = preview_fixture("renumber", "--draft", str(draft), "--citations")
             self.assertEqual(cp_ren.returncode, 0, cp_ren.stderr)
             ren_txt = draft.read_text(encoding="utf-8")
             self.assertIn("<!-- adjust color palette, old Fig. 99 and [99] and TODO: check --> [1].", ren_txt)
@@ -3982,7 +4022,7 @@ Four words in discussion.
             cp_rpre = run_cli("preflight", "--draft", str(p_rev), "--json")
             self.assertEqual(cp_rpre.returncode, 1)
             self.assertIn("Malformed citation range", " ".join(json.loads(cp_rpre.stdout)["HARD_INVARIANTS"]["blockers"]))
-            cp_rren = run_cli("renumber", "--draft", str(p_rev), "--citations")
+            cp_rren = preview_fixture("renumber", "--draft", str(p_rev), "--citations")
             self.assertEqual(cp_rren.returncode, 1)
             self.assertEqual(p_rev.read_text(encoding="utf-8"), rev_orig)
 
@@ -4008,7 +4048,7 @@ See Fig. 1.
             p_crlf.write_bytes(b"# T\r\n\r\n## Results\r\nCite [2] then [1].\r\n\r\n## References\r\n\r\n1. A.\r\n2. B.\r\n")
             if os.name != "nt":
                 os.chmod(p_crlf, 0o600)
-            cp_crlf = run_cli("renumber", "--draft", str(p_crlf), "--citations")
+            cp_crlf = preview_fixture("renumber", "--draft", str(p_crlf), "--citations")
             self.assertEqual(cp_crlf.returncode, 0, cp_crlf.stderr)
             raw_after = p_crlf.read_bytes()
             self.assertIn(b"Cite [1] then [2].\r\n", raw_after)
@@ -4079,7 +4119,7 @@ See Fig. 1.
                 "# T\n\n## Results\nCite [1].\n\n## References\n\n1. Main Ref.\n\n## Appendix\nCite [1].\n\n## References\n\n1. App Ref.\n",
                 encoding="utf-8",
             )
-            cp_dual = run_cli("renumber", "--draft", str(p_dual), "--citations")
+            cp_dual = preview_fixture("renumber", "--draft", str(p_dual), "--citations")
             self.assertEqual(cp_dual.returncode, 1)
             self.assertIn("Multiple References", cp_dual.stderr)
 
@@ -4201,13 +4241,13 @@ class TestV093AuditHardening(unittest.TestCase):
                 self.assertIn("SUPPLEMENTARY.md", json.loads(cp_ren.stdout)["citations"]["skipped_independent_bib_supplements"])
                 self.assertEqual(si.read_text(encoding="utf-8"), si_orig)
 
-            # Independent-bib SI out-of-order warning includes renumber hint
+            # Independent-bib SI out-of-order warning includes manual review guidance
             si_ooo = root / "SI_OOO.md"
             si_ooo.write_text("# SI\n\nSI cites [2] then [1].\n\n## Supplementary References\n\n1. First.\n2. Second.\n", encoding="utf-8")
             cp_ooo = run_cli("preflight", "--draft", str(draft), "--supp", str(si_ooo), "--json")
             self.assertEqual(cp_ooo.returncode, 0, cp_ooo.stdout + cp_ooo.stderr)
             self.assertTrue(
-                any('renumber --draft "SI_OOO.md" --citations' in w for w in json.loads(cp_ooo.stdout)["HARD_INVARIANTS"]["warnings"])
+                any('SI_OOO.md' in w and 'manually' in w for w in json.loads(cp_ooo.stdout)["HARD_INVARIANTS"]["warnings"])
             )
 
             # M2: ## 2. References and Science ## References and Notes work in both preflight and renumber
@@ -4219,7 +4259,7 @@ class TestV093AuditHardening(unittest.TestCase):
                 )
                 cp_ap = run_cli("preflight", "--draft", str(d_alt), "--spelling", "uk", "--json")
                 self.assertEqual(cp_ap.returncode, 0, f"{ref_h}: {cp_ap.stdout}{cp_ap.stderr}")
-                cp_ar = run_cli("renumber", "--draft", str(d_alt), "--citations")
+                cp_ar = preview_fixture("renumber", "--draft", str(d_alt), "--citations")
                 self.assertEqual(cp_ar.returncode, 0, f"{ref_h}: {cp_ar.stderr}")
                 self.assertIn("We analyse [1] then [2].", d_alt.read_text(encoding="utf-8"))
 
@@ -4245,7 +4285,7 @@ old [2] `tick --> live [2] and `code` [1].
 """,
                 encoding="utf-8",
             )
-            cp_r = run_cli("renumber", "--draft", str(d_bt), "--citations")
+            cp_r = preview_fixture("renumber", "--draft", str(d_bt), "--citations")
             self.assertEqual(cp_r.returncode, 0, cp_r.stderr)
             out = d_bt.read_text(encoding="utf-8")
             self.assertIn("<!-- comment with `tick --> live `code` [1] and [2].", out)
@@ -4255,7 +4295,7 @@ old [2] `tick --> live [2] and `code` [1].
             d_cref = root / "cmt_refs.md"
             cref_orig = "# Study\n\n## Results\nCite [2] then [1].\n\n## References\n\n1. Ref A.\n<!--\n3. Commented out.\n-->\n2. Ref B.\n"
             d_cref.write_text(cref_orig, encoding="utf-8")
-            cp_cr = run_cli("renumber", "--draft", str(d_cref), "--citations")
+            cp_cr = preview_fixture("renumber", "--draft", str(d_cref), "--citations")
             self.assertEqual(cp_cr.returncode, 1)
             self.assertIn("HTML comment found inside References", cp_cr.stderr)
             self.assertEqual(d_cref.read_text(encoding="utf-8"), cref_orig)
@@ -4420,7 +4460,7 @@ class TestV094AuditHardening(unittest.TestCase):
             ):
                 d = root / f"unclosed_{label}.md"
                 d.write_text(bad_body, encoding="utf-8")
-                cp = run_cli("renumber", "--draft", str(d), "--refs", str(refs), "--citations")
+                cp = preview_fixture("renumber", "--draft", str(d), "--refs", str(refs), "--citations")
                 self.assertEqual(cp.returncode, 1, label)
                 self.assertEqual(d.read_text(encoding="utf-8"), bad_body)
                 self.assertEqual(refs.read_text(encoding="utf-8"), refs_orig)
@@ -4433,7 +4473,7 @@ class TestV094AuditHardening(unittest.TestCase):
             s_bad_orig = "# SI\n\nFirst [2] <!-- unclosed\nSecond [1].\n"
             s_bad.write_text(s_bad_orig, encoding="utf-8")
             self.assertEqual(
-                run_cli("renumber", "--draft", str(d_ok), "--refs", str(refs), "--supp", str(s_bad), "--citations").returncode,
+                preview_fixture("renumber", "--draft", str(d_ok), "--refs", str(refs), "--supp", str(s_bad), "--citations").returncode,
                 1,
             )
             self.assertEqual(d_ok.read_text(encoding="utf-8"), d_ok_orig)
@@ -4443,7 +4483,7 @@ class TestV094AuditHardening(unittest.TestCase):
             bad_refs = root / "BAD_REFS.md"
             bad_refs.write_text("```text\n1. Ref A.\n2. Ref B.\n", encoding="utf-8")
             self.assertEqual(run_cli("preflight", "--draft", str(d_ok), "--refs", str(bad_refs)).returncode, 1)
-            self.assertEqual(run_cli("renumber", "--draft", str(d_ok), "--refs", str(bad_refs), "--citations").returncode, 1)
+            self.assertEqual(preview_fixture("renumber", "--draft", str(d_ok), "--refs", str(bad_refs), "--citations").returncode, 1)
 
             # C2: commented-out [old]: url inside header comment MUST stay inside comment (never hoisted to live link_defs!)
             d_c2 = root / "c2_linkdef.md"
@@ -4451,7 +4491,7 @@ class TestV094AuditHardening(unittest.TestCase):
                 "# T\n\n## Results\nCite [2] then [1].\n\n## References\n\n<!--\n[old]: https://old.example.org\n-->\n\n1. Ref A.\n2. Ref B.\n\n<!-- END REFERENCES -->\n",
                 encoding="utf-8",
             )
-            cp_c2 = run_cli("renumber", "--draft", str(d_c2), "--citations")
+            cp_c2 = preview_fixture("renumber", "--draft", str(d_c2), "--citations")
             self.assertEqual(cp_c2.returncode, 0, cp_c2.stderr)
             c2_out = d_c2.read_text(encoding="utf-8")
             self.assertIn("<!--\n[old]: https://old.example.org\n-->", c2_out)
@@ -4463,7 +4503,7 @@ class TestV094AuditHardening(unittest.TestCase):
             for ref1_line in ("1. Ref A. <!-- check DOI -->", "<!-- note --> 1. Ref A."):
                 d_r1 = root / "ref1_cmt.md"
                 d_r1.write_text(f"# T\n\n## Results\nCite [2] then [1].\n\n## References\n\n{ref1_line}\n2. Ref B.\n", encoding="utf-8")
-                self.assertEqual(run_cli("renumber", "--draft", str(d_r1), "--citations").returncode, 1, ref1_line)
+                self.assertEqual(preview_fixture("renumber", "--draft", str(d_r1), "--citations").returncode, 1, ref1_line)
 
     def test_v094_m1_m2_m4_m1_m2_m6_bold_ranges_si_info_refs_and_en_dashes(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -4652,7 +4692,7 @@ class TestV096AuditHardening(unittest.TestCase):
                 cp_p = run_cli("preflight", "--draft", str(d_c1), "--spelling", "uk", "--json")
                 self.assertEqual(cp_p.returncode, 0, f"{ref_h}: {cp_p.stdout}{cp_p.stderr}")
                 self.assertLessEqual(json.loads(cp_p.stdout)["word_counts"]["main_body_words"], 10)
-                cp_r = run_cli("renumber", "--draft", str(d_c1), "--citations")
+                cp_r = preview_fixture("renumber", "--draft", str(d_c1), "--citations")
                 self.assertEqual(cp_r.returncode, 0, f"{ref_h}: {cp_r.stderr}")
                 self.assertIn("We analyse [1] then [2].", d_c1.read_text(encoding="utf-8"))
 
@@ -4668,7 +4708,7 @@ class TestV096AuditHardening(unittest.TestCase):
                 d_m.write_text("# Main\n\n## Results\nWe analyse [2] then [1].\n\n## References\n\n1. A.\n2. B.\n", encoding="utf-8")
                 cp_sp = run_cli("preflight", "--draft", str(d_m), "--supp", str(si_c1), "--spelling", "uk", "--json")
                 self.assertEqual(cp_sp.returncode, 0, f"{si_h}: {cp_sp.stdout}{cp_sp.stderr}")
-                cp_sr = run_cli("renumber", "--draft", str(d_m), "--supp", str(si_c1), "--citations", "--json")
+                cp_sr = preview_fixture("renumber", "--draft", str(d_m), "--supp", str(si_c1), "--citations", "--json")
                 self.assertEqual(cp_sr.returncode, 0, f"{si_h}: {cp_sr.stdout}{cp_sr.stderr}")
                 self.assertIn("SI_C1.md", json.loads(cp_sr.stdout)["citations"]["skipped_independent_bib_supplements"])
                 self.assertEqual(si_c1.read_text(encoding="utf-8"), si_orig)
@@ -4919,7 +4959,7 @@ See ED Fig. 6, ED Figs. 6–7, ED Table 1, and Fig. 1 (2nd ed Fig. 1).
                 "---\ntitle: Bibliography\nnotes: |\n  1. Not a reference entry.\n---\n\n1. First Reference.\n2. Second Reference.\n",
                 encoding="utf-8",
             )
-            cp_ry = run_cli("renumber", "--draft", str(draft), "--refs", str(refs_yaml), "--citations")
+            cp_ry = preview_fixture("renumber", "--draft", str(draft), "--refs", str(refs_yaml), "--citations")
             self.assertEqual(cp_ry.returncode, 0, cp_ry.stderr)
             ry_out = refs_yaml.read_text(encoding="utf-8")
             self.assertIn("  1. Not a reference entry.", ry_out)
@@ -5060,7 +5100,7 @@ class TestV097AuditHardening(unittest.TestCase):
             self.assertEqual(run_cli("snapshot", "--files", str(draft), str(refs), "--out", str(bk)).returncode, 0)
 
             # renumber must remap [2]->[1], [1]->[2] WITHOUT corrupting any non-citation bracketed numbers!
-            cp_ren = run_cli("renumber", "--draft", str(draft), "--refs", str(refs), "--citations")
+            cp_ren = preview_fixture("renumber", "--draft", str(draft), "--refs", str(refs), "--citations")
             self.assertEqual(cp_ren.returncode, 0, cp_ren.stderr)
             out_d = draft.read_text(encoding="utf-8")
             for literal in ("[41,198]", "[3,805]", "[01]", "[1,024]", "[2,005]", "[2020–2025]"):
@@ -5099,7 +5139,7 @@ class TestV097AuditHardening(unittest.TestCase):
 
             # Valid s2 passes preflight AND renumber updates [2]->[1], [1]->[2] in s2 while keeping [S1]-[S2] intact!
             self.assertEqual(run_cli("preflight", "--draft", str(d2), "--supp", str(s2), "--refs", str(r2)).returncode, 0)
-            cp_c2_ren = run_cli("renumber", "--draft", str(d2), "--supp", str(s2), "--refs", str(r2), "--citations", "--json")
+            cp_c2_ren = preview_fixture("renumber", "--draft", str(d2), "--supp", str(s2), "--refs", str(r2), "--citations", "--json")
             self.assertEqual(cp_c2_ren.returncode, 0, cp_c2_ren.stdout + cp_c2_ren.stderr)
             rj = json.loads(cp_c2_ren.stdout)
             self.assertIn("SI_C2.md", rj["citations"]["updated_supplements"])
@@ -5118,7 +5158,7 @@ class TestV097AuditHardening(unittest.TestCase):
             s3 = root / "SI_UNPARSED.md"
             s3_orig = "# SI\n\nProse cites [1].\n\n## Supplementary References\n\n1) Nonstandard ref.\n"
             s3.write_text(s3_orig, encoding="utf-8")
-            cp_unp_ren = run_cli("renumber", "--draft", str(d3), "--supp", str(s3), "--refs", str(r3), "--citations")
+            cp_unp_ren = preview_fixture("renumber", "--draft", str(d3), "--supp", str(s3), "--refs", str(r3), "--citations")
             self.assertEqual(cp_unp_ren.returncode, 1)
             self.assertEqual(d3.read_text(encoding="utf-8"), d3_orig)
             self.assertEqual(r3.read_text(encoding="utf-8"), r3_orig)
@@ -5843,7 +5883,7 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
 
             # #3 + #2: renumber remaps `ref. [2]` in placeholder prose, leaves inline code `ref[2]`/`axes[2]` intact,
             # remaps `Fig. 1 [1, 2]` & `Extended Data Fig. 2 [1–2]`, preserves CIs, warns on bare [2], respects --no-supp-citations
-            cp_ren = run_cli("renumber", "--draft", str(d), "--supp", str(s), "--citations", "--no-supp-citations", "--json")
+            cp_ren = preview_fixture("renumber", "--draft", str(d), "--supp", str(s), "--citations", "--no-supp-citations", "--json")
             self.assertEqual(cp_ren.returncode, 0, cp_ren.stdout + cp_ren.stderr)
             ren_data = json.loads(cp_ren.stdout)["citations"]
             self.assertEqual(ren_data["mapping"], {"2": 1, "1": 2})
@@ -5952,12 +5992,12 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
             pf0_warns = json.loads(cp_pf0.stdout)["HARD_INVARIANTS"]["warnings"]
             self.assertTrue(any(
                 "Supplementary Note first-appearance order is [2, 1]" in w
-                and "Run 'report_tools.py renumber' to align." in w
+                and 'Check numbering and source identity manually.' in w
                 for w in pf0_warns
             ), pf0_warns)
             self.assertTrue(any(
                 "Supplementary Table first-appearance order is [2, 1]" in w
-                and "Run 'report_tools.py renumber' to align." in w
+                and 'Check numbering and source identity manually.' in w
                 for w in pf0_warns
             ), pf0_warns)
 
@@ -5985,8 +6025,8 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
             self.assertEqual(d.read_text(encoding="utf-8"), orig_d)
             self.assertEqual(s.read_text(encoding="utf-8"), orig_s)
 
-            # 2. Live default renumber (no family flags) rewrites & reorders all 3 atomically
-            cp_live = run_cli("renumber", "--draft", str(d), "--supp", str(s), "--json")
+            # 2. Check all three hypothetical mappings against the test fixture
+            cp_live = preview_fixture("renumber", "--draft", str(d), "--supp", str(s), "--json")
             self.assertEqual(cp_live.returncode, 0, cp_live.stdout + cp_live.stderr)
             new_d = d.read_text(encoding="utf-8")
             new_s = s.read_text(encoding="utf-8")
@@ -6008,7 +6048,7 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
             self.assertEqual(json.loads(cp_pf.stdout)["HARD_INVARIANTS"]["sequential_order_issues"], [])
 
             # 4. Re-running default renumber is 100% idempotent
-            cp_idem = run_cli("renumber", "--draft", str(d), "--supp", str(s), "--json")
+            cp_idem = preview_fixture("renumber", "--draft", str(d), "--supp", str(s), "--json")
             self.assertEqual(cp_idem.returncode, 0, cp_idem.stdout + cp_idem.stderr)
             idem_res = json.loads(cp_idem.stdout)
             self.assertEqual(idem_res["supp_notes"]["status"], "already_sequential")
@@ -6024,7 +6064,7 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
             s_amb = root / "amb_supp.md"
             d_amb.write_text("# Study\n\n## Results\nSee Supplementary Note 2, Section 2.9, and Supplementary Note 1.\n", encoding="utf-8")
             s_amb.write_text("# SI\n\n## Supplementary Note 1 | A\nText.\n\n## Supplementary Note 2 | B\nText.\n", encoding="utf-8")
-            cp_amb = run_cli("renumber", "--draft", str(d_amb), "--supp", str(s_amb))
+            cp_amb = preview_fixture("renumber", "--draft", str(d_amb), "--supp", str(s_amb))
             self.assertEqual(cp_amb.returncode, 1)
             self.assertIn("Ambiguous bare 'Section 2.9'", cp_amb.stderr)
             self.assertIn("See Supplementary Note 2", d_amb.read_text(encoding="utf-8"))
@@ -6039,10 +6079,10 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
                 "## Supplementary Note 2 | B\nText.\n",
                 encoding="utf-8",
             )
-            cp_nc_fail = run_cli("renumber", "--draft", str(d_nc), "--supp", str(s_nc))
+            cp_nc_fail = preview_fixture("renumber", "--draft", str(d_nc), "--supp", str(s_nc))
             self.assertEqual(cp_nc_fail.returncode, 1)
             self.assertIn("Non-contiguous Supplementary Note blocks", cp_nc_fail.stderr)
-            cp_nc_ok = run_cli("renumber", "--draft", str(d_nc), "--supp", str(s_nc), "--no-reorder-sections")
+            cp_nc_ok = preview_fixture("renumber", "--draft", str(d_nc), "--supp", str(s_nc), "--no-reorder-sections")
             self.assertEqual(cp_nc_ok.returncode, 0, cp_nc_ok.stdout + cp_nc_ok.stderr)
             self.assertIn("See Supplementary Note 1 then Supplementary Note 2.", d_nc.read_text(encoding="utf-8"))
 
@@ -6058,7 +6098,7 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
                 "## Supplementary Note 1 | N1\nA.\n\n## Supplementary Note 2 | N2\nB.\n",
                 encoding="utf-8",
             )
-            cp_opt = run_cli("renumber", "--draft", str(d_opt), "--supp", str(s_opt), "--no-supp-tables", "--json")
+            cp_opt = preview_fixture("renumber", "--draft", str(d_opt), "--supp", str(s_opt), "--no-supp-tables", "--json")
             self.assertEqual(cp_opt.returncode, 0, cp_opt.stdout + cp_opt.stderr)
             opt_res = json.loads(cp_opt.stdout)
             self.assertEqual(opt_res["supp_notes"]["changed"], {"2": 1, "1": 2})
@@ -6070,7 +6110,7 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
             d_dup = root / "dup_draft.md"
             d_dup.write_text("# Study\n\n## Results\nSee Supplementary Note 2 then Supplementary Note 1.\n", encoding="utf-8")
             s_dup.write_text("# SI\n\n## Supplementary Note 1 | A\nX.\n\n## Supplementary Note 2 | B\nY.\n\n## Supplementary Note 2 | Dup\nZ.\n", encoding="utf-8")
-            cp_dup = run_cli("renumber", "--draft", str(d_dup), "--supp", str(s_dup))
+            cp_dup = preview_fixture("renumber", "--draft", str(d_dup), "--supp", str(s_dup))
             self.assertEqual(cp_dup.returncode, 1)
             self.assertIn("Duplicate Supplementary Note 2", cp_dup.stderr)
 
@@ -6113,7 +6153,7 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
                 "| **Supplementary Table 3** | Three |",  # intentionally missing EOF newline
                 encoding="utf-8",
             )
-            cp = run_cli("renumber", "--draft", str(d), "--supp", str(s), "--json")
+            cp = preview_fixture("renumber", "--draft", str(d), "--supp", str(s), "--json")
             self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
             res = json.loads(cp.stdout)
             self.assertIsNone(res["citations"])  # author-year unnumbered refs untouched
@@ -6143,7 +6183,7 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
                 "## Index\n\n- **Supplementary Note 1 |** A\n- **Supplementary Note 2 |** B",
                 encoding="utf-8",
             )
-            cp_eof = run_cli("renumber", "--draft", str(d_eof), "--supp", str(s_eof))
+            cp_eof = preview_fixture("renumber", "--draft", str(d_eof), "--supp", str(s_eof))
             self.assertEqual(cp_eof.returncode, 0, cp_eof.stdout + cp_eof.stderr)
             ns_eof = s_eof.read_text(encoding="utf-8")
             self.assertIn("- **Supplementary Note 1 |** B\n- **Supplementary Note 2 |** A", ns_eof)
@@ -6159,7 +6199,7 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
             s_mix = root / "mix_s.md"
             d_mix.write_text("# S\n\n## Results\nSee Supplementary Note 2 then Supplementary Note 1.\n", encoding="utf-8")
             s_mix.write_text("# SI\n\n## Supplementary Note 1 | A\nX.\n\n### Supplementary Note 2 | B\nY.\n", encoding="utf-8")
-            cp_mix = run_cli("renumber", "--draft", str(d_mix), "--supp", str(s_mix))
+            cp_mix = preview_fixture("renumber", "--draft", str(d_mix), "--supp", str(s_mix))
             self.assertEqual(cp_mix.returncode, 1)
             self.assertIn("Mixed heading levels", cp_mix.stderr)
 
@@ -6172,7 +6212,7 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
                 "### Supplementary Table 2 | Second\n\nCaption two.\n",
                 encoding="utf-8",
             )
-            cp_ht = run_cli("renumber", "--draft", str(d_ht), "--supp", str(s_ht), "--json")
+            cp_ht = preview_fixture("renumber", "--draft", str(d_ht), "--supp", str(s_ht), "--json")
             self.assertEqual(cp_ht.returncode, 0, cp_ht.stdout + cp_ht.stderr)
             ns_ht = s_ht.read_text(encoding="utf-8")
             self.assertTrue(json.loads(cp_ht.stdout)["supp_tables"]["reordered_sections"])
@@ -6215,7 +6255,7 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
             seq_supp_txt = "# SI\n\nSee main [1].\n"
             d_seq.write_text(seq_draft_txt, encoding="utf-8")
             s_seq.write_text(seq_supp_txt, encoding="utf-8")
-            cp_seq = run_cli("renumber", "--draft", str(d_seq), "--supp", str(s_seq), "--json")
+            cp_seq = preview_fixture("renumber", "--draft", str(d_seq), "--supp", str(s_seq), "--json")
             self.assertEqual(cp_seq.returncode, 0, cp_seq.stdout + cp_seq.stderr)
             c_seq = json.loads(cp_seq.stdout)["citations"]
             self.assertEqual(c_seq["status"], "already_sequential")
@@ -6229,7 +6269,7 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
             # 4. Identity IDs with out-of-order bibliography entries still reorders the bibliography
             d_ord = root / "ord_d.md"
             d_ord.write_text("# Study\n\n## Results\nFirst [1] then second [2].\n\n## References\n\n2. Ref B.\n1. Ref A.\n", encoding="utf-8")
-            cp_ord = run_cli("renumber", "--draft", str(d_ord), "--citations", "--json")
+            cp_ord = preview_fixture("renumber", "--draft", str(d_ord), "--citations", "--json")
             self.assertEqual(cp_ord.returncode, 0, cp_ord.stdout + cp_ord.stderr)
             self.assertEqual(json.loads(cp_ord.stdout)["citations"]["status"], "remap")
             ord_after = d_ord.read_text(encoding="utf-8")
@@ -6260,7 +6300,7 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
                 "### Supplementary Table 2 | Second\n\n| A |\n|---|\n| 2 |\n",
                 encoding="utf-8",
             )
-            cp_u = run_cli("renumber", "--draft", str(d_url), "--supp", str(s_url), "--json")
+            cp_u = preview_fixture("renumber", "--draft", str(d_url), "--supp", str(s_url), "--json")
             self.assertEqual(cp_u.returncode, 0, cp_u.stdout + cp_u.stderr)
             du_after = d_url.read_text(encoding="utf-8")
             self.assertIn("First Supplementary Table 1, then [Zenodo](https://zenodo.org/record/123) and (Fig. 1 and Supplementary Table 2).", du_after)
@@ -6318,7 +6358,7 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
                 "### Supplementary Table 5 | T5\n\n| A |\n|---|\n| 5 |\n",
                 encoding="utf-8",
             )
-            cp_lst = run_cli("renumber", "--draft", str(d_lst), "--supp", str(s_lst), "--json")
+            cp_lst = preview_fixture("renumber", "--draft", str(d_lst), "--supp", str(s_lst), "--json")
             self.assertEqual(cp_lst.returncode, 0, cp_lst.stdout + cp_lst.stderr)
             dl_after = d_lst.read_text(encoding="utf-8")
             sl_after = s_lst.read_text(encoding="utf-8")
@@ -6337,13 +6377,13 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
             s_plos = root / "plos_s.md"
             d_plos.write_text("# P\n\n## Results\nFirst S2 Table, then S1, S2 Tables, S1–S2, S4 Tables, S1–S3 and S5 Tables, and S3 Table.\n", encoding="utf-8")
             s_plos.write_text("# SI\n\n" + "\n\n".join(f"### S{i} Table | T{i}\n\n| A |\n|---|\n| {i} |" for i in range(1, 6)) + "\n", encoding="utf-8")
-            cp_p1 = run_cli("renumber", "--draft", str(d_plos), "--supp", str(s_plos), "--supp-tables", "--json")
+            cp_p1 = preview_fixture("renumber", "--draft", str(d_plos), "--supp", str(s_plos), "--supp-tables", "--json")
             self.assertEqual(cp_p1.returncode, 0, cp_p1.stdout + cp_p1.stderr)
             dp_after = d_plos.read_text(encoding="utf-8")
             # Mapping: 2->1, 1->2, 4->3, 3->4, 5->5 -> S1, S2 becomes S1, S2 (or S1 and S2); S1–S2, S4 becomes S1–S3; S1–S3 and S5 becomes S1, S2, S4, S5 -> S1, S2, S4, and S5
             self.assertNotIn("S1, S1 Tables", dp_after)
             self.assertIn("First S1 Table,", dp_after)
-            cp_p2 = run_cli("renumber", "--draft", str(d_plos), "--supp", str(s_plos), "--supp-tables", "--json")
+            cp_p2 = preview_fixture("renumber", "--draft", str(d_plos), "--supp", str(s_plos), "--supp-tables", "--json")
             self.assertEqual(cp_p2.returncode, 0)
             self.assertEqual(json.loads(cp_p2.stdout)["supp_tables"]["status"], "already_sequential")
 
@@ -6363,7 +6403,7 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
                 "## Supplementary Note 1 | First\nBody 1.\n",
                 encoding="utf-8",
             )
-            cp_id = run_cli("renumber", "--draft", str(d_id), "--supp", str(s_id), "--supp-notes", "--json")
+            cp_id = preview_fixture("renumber", "--draft", str(d_id), "--supp", str(s_id), "--supp-notes", "--json")
             self.assertEqual(cp_id.returncode, 0, cp_id.stdout + cp_id.stderr)
             self.assertTrue(json.loads(cp_id.stdout)["supp_notes"]["reordered_sections"])
             sid_after = s_id.read_text(encoding="utf-8")
@@ -6382,7 +6422,7 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
                 "| Col |\n|---|\n| 2 |\n",
                 encoding="utf-8",
             )
-            cp_bc = run_cli("renumber", "--draft", str(d_bc), "--supp", str(s_bc), "--supp-tables", "--json")
+            cp_bc = preview_fixture("renumber", "--draft", str(d_bc), "--supp", str(s_bc), "--supp-tables", "--json")
             self.assertEqual(cp_bc.returncode, 0, cp_bc.stdout + cp_bc.stderr)
             self.assertFalse(json.loads(cp_bc.stdout)["supp_tables"]["reordered_sections"])
 
@@ -6455,7 +6495,7 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
             self.assertIn("Zero recommendations", (PLUGIN_ROOT / "skills" / "ms-open" / "SKILL.md").read_text(encoding="utf-8"))
             self.assertIn("0-Active-Card Convergence Exit", (PLUGIN_ROOT / "skills" / "ms-studio" / "SKILL.md").read_text(encoding="utf-8"))
             syn_txt = (PLUGIN_ROOT / "skills" / "ms-synthesize" / "SKILL.md").read_text(encoding="utf-8")
-            for tok in ("--strict-crossrefs", "--no-supp-citations", "--active-only", "--allow-spelling"):
+            for tok in ("--strict-crossrefs", "sequential_order_issues", "--active-only", "--allow-spelling"):
                 self.assertIn(tok, syn_txt)
             rc_txt = (PLUGIN_ROOT / "shared" / "references" / "report_contract.md").read_text(encoding="utf-8")
             for tok in ("INTENTIONALLY_DEFERRED_R1", "PRE_FREEZE_RENDER_LOCK", "AUTHOR_SIGNOFF_ONLY", "SETTLED_DECISIONS"):
@@ -6546,7 +6586,7 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
             )
             cp = run_cli("renumber", "--draft", str(draft), "--citations", "--dry-run")
             self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
-            self.assertIn("Citations remapped: 7/8 entries changed (2-4->3-5, 5->2, 7-9->6-8).", cp.stdout)
+            self.assertIn("Citations to inspect: 7/8 entries would change (2-4->3-5, 5->2, 7-9->6-8).", cp.stdout)
 
     def test_audit_diff_separates_vanished_vs_count_reduced_numbers(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -7131,7 +7171,7 @@ class TestWholePluginHardeningAudit(unittest.TestCase):
                 "```\n",
                 encoding="utf-8",
             )
-            cp = run_cli("renumber", "--draft", str(draft), "--citations", "--json")
+            cp = preview_fixture("renumber", "--draft", str(draft), "--citations", "--json")
             self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
             out_txt = draft.read_text(encoding="utf-8")
             self.assertIn("Cite [1] before [2].", out_txt)
@@ -7149,10 +7189,10 @@ class TestWholePluginHardeningAudit(unittest.TestCase):
                 "## Supplementary Table 1\nA.\n\n## Supplementary Table 1\nB.\n\n## Supplementary Table 2\nC.\n",
                 encoding="utf-8",
             )
-            cp_n = run_cli("renumber", "--draft", str(d_dup), "--supp", str(s_dup), "--supp-notes")
+            cp_n = preview_fixture("renumber", "--draft", str(d_dup), "--supp", str(s_dup), "--supp-notes")
             self.assertEqual(cp_n.returncode, 1)
             self.assertEqual(cp_n.stderr.count("Duplicate Supplementary Note 1"), 1, cp_n.stderr)
-            cp_t = run_cli("renumber", "--draft", str(d_dup), "--supp", str(s_dup), "--supp-tables")
+            cp_t = preview_fixture("renumber", "--draft", str(d_dup), "--supp", str(s_dup), "--supp-tables")
             self.assertEqual(cp_t.returncode, 1)
             self.assertEqual(cp_t.stderr.count("Duplicate Supplementary Table 1"), 1, cp_t.stderr)
 
@@ -7198,7 +7238,7 @@ class TestWholePluginHardeningAudit(unittest.TestCase):
                 "## References\n\n1. First.\n2. Second.\n"
             )
             d_unc.write_text(d_unc_orig, encoding="utf-8")
-            cp_d = run_cli("renumber", "--draft", str(d_unc), "--citations")
+            cp_d = preview_fixture("renumber", "--draft", str(d_unc), "--citations")
             self.assertEqual(cp_d.returncode, 1)
             self.assertIn("Unclosed FIGURE-PLACEHOLDER", cp_d.stderr)
             self.assertEqual(d_unc.read_text(encoding="utf-8"), d_unc_orig)
@@ -7214,7 +7254,7 @@ class TestWholePluginHardeningAudit(unittest.TestCase):
             )
             d_ok.write_text(d_ok_orig, encoding="utf-8")
             s_unc.write_text(s_unc_orig, encoding="utf-8")
-            cp_sc = run_cli("renumber", "--draft", str(d_ok), "--supp", str(s_unc), "--citations")
+            cp_sc = preview_fixture("renumber", "--draft", str(d_ok), "--supp", str(s_unc), "--citations")
             self.assertEqual(cp_sc.returncode, 1)
             self.assertIn("Unclosed FIGURE-PLACEHOLDER", cp_sc.stderr)
             self.assertEqual(d_ok.read_text(encoding="utf-8"), d_ok_orig)
@@ -7231,7 +7271,7 @@ class TestWholePluginHardeningAudit(unittest.TestCase):
             )
             d_n.write_text(d_n_orig, encoding="utf-8")
             s_n.write_text(s_n_orig, encoding="utf-8")
-            cp_sn = run_cli("renumber", "--draft", str(d_n), "--supp", str(s_n), "--supp-notes")
+            cp_sn = preview_fixture("renumber", "--draft", str(d_n), "--supp", str(s_n), "--supp-notes")
             self.assertEqual(cp_sn.returncode, 1)
             self.assertIn("Unclosed FIGURE-PLACEHOLDER", cp_sn.stderr)
             self.assertEqual(d_n.read_text(encoding="utf-8"), d_n_orig)
@@ -7372,11 +7412,11 @@ class TestWholePluginHardeningAudit(unittest.TestCase):
 
 
 class TestThirdOrderHardening(unittest.TestCase):
-    def test_r3_high1_renumber_two_phase_commit_stage_and_commit_rollback(self) -> None:
-        import ms_renumber  # type: ignore[import-not-found]
+    def test_r3_high1_transaction_two_phase_commit_stage_and_commit_rollback(self) -> None:
+        import ms_transaction
 
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
+            root = Path(td).resolve()
             draft = root / "draft.md"
             supp = root / "supp.md"
             draft_orig = (
@@ -7390,6 +7430,12 @@ class TestThirdOrderHardening(unittest.TestCase):
                 os.chmod(draft, 0o640)
                 os.chmod(supp, 0o640)
 
+            inputs = {path: ms_transaction.revision(path) for path in (draft, supp)}
+            changes = {
+                draft: ms_transaction.Change.from_bytes(b"Cite [1] before [2].\r\n", inputs[draft].mode),
+                supp: ms_transaction.Change.from_bytes(b"Shared ref [1] and [2].\n", inputs[supp].mode),
+            }
+
             # Phase 1 failure: 2nd file fails during staging -> 0 target files mutated, 0 .tmp. files left
             if os.name != "nt":
                 real_chmod = os.chmod
@@ -7402,11 +7448,9 @@ class TestThirdOrderHardening(unittest.TestCase):
                         raise OSError("chmod boom")
                     return real_chmod(path, mode)
 
-                with mock.patch.object(ms_renumber.os, "chmod", side_effect=_fail_second_chmod):
-                    cp_stage = run_cli("renumber", "--draft", str(draft), "--supp", str(supp), "--citations")
-                self.assertEqual(cp_stage.returncode, 1)
-                self.assertIn("ERROR: chmod boom", cp_stage.stderr)
-                self.assertNotIn("Traceback", cp_stage.stderr)
+                with mock.patch.object(os, "chmod", side_effect=_fail_second_chmod):
+                    with self.assertRaisesRegex(OSError, "chmod boom"):
+                        ms_transaction.commit(changes, inputs)
                 self.assertEqual(draft.read_bytes(), draft_orig.encode("utf-8"))
                 self.assertEqual(supp.read_bytes(), supp_orig.encode("utf-8"))
                 self.assertFalse(any(".tmp." in p.name for p in root.iterdir()))
@@ -7422,18 +7466,15 @@ class TestThirdOrderHardening(unittest.TestCase):
                     raise OSError("replace boom")
                 return real_replace(src, dst)
 
-            with mock.patch.object(ms_renumber.os, "replace", side_effect=_fail_second_replace):
-                cp_commit = run_cli("renumber", "--draft", str(draft), "--supp", str(supp), "--citations")
-            self.assertEqual(cp_commit.returncode, 1)
-            self.assertIn("ERROR: replace boom", cp_commit.stderr)
-            self.assertNotIn("Traceback", cp_commit.stderr)
+            with mock.patch.object(os, "replace", side_effect=_fail_second_replace):
+                with self.assertRaisesRegex(OSError, "replace boom"):
+                    ms_transaction.commit(changes, inputs)
             self.assertEqual(draft.read_bytes(), draft_orig.encode("utf-8"))
             self.assertEqual(supp.read_bytes(), supp_orig.encode("utf-8"))
             self.assertFalse(any(".tmp." in p.name for p in root.iterdir()))
 
             # Clean commit preserves CRLF, LF, and permissions
-            cp_ok = run_cli("renumber", "--draft", str(draft), "--supp", str(supp), "--citations", "--json")
-            self.assertEqual(cp_ok.returncode, 0, cp_ok.stdout + cp_ok.stderr)
+            ms_transaction.commit(changes, inputs)
             self.assertIn(b"Cite [1] before [2].\r\n", draft.read_bytes())
             self.assertIn(b"Shared ref [1] and [2].\n", supp.read_bytes())
             self.assertNotIn(b"\r\n", supp.read_bytes())
@@ -8094,7 +8135,7 @@ class TestExternalReviewIngest(unittest.TestCase):
             rel: json.loads((PLUGIN_ROOT / rel).read_text(encoding="utf-8"))["version"]
             for rel in ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json")
         }
-        self.assertEqual(set(versions.values()), {"0.23.0"}, f"Manifest version mismatch: {versions}")
+        self.assertEqual(set(versions.values()), {"0.24.0"}, f"Manifest version mismatch: {versions}")
 
     def test_whole_manuscript_gate_contract_and_documented_examples(self) -> None:
         import ms_comprehension as story
@@ -8154,18 +8195,18 @@ class TestExternalReviewIngest(unittest.TestCase):
                 "1. Alpha A. Paper one (2024).\n2. Beta B. Paper two (2025).\n",
                 encoding="utf-8",
             )
-            cp_ren = run_cli("renumber", "--draft", str(draft), "--reports-dir", str(rdir), "--citations", "--json")
+            cp_ren = preview_fixture("renumber", "--draft", str(draft), "--reports-dir", str(rdir), "--citations", "--json")
             self.assertEqual(cp_ren.returncode, 0, cp_ren.stdout + cp_ren.stderr)
             ren_data = json.loads(cp_ren.stdout)
             self.assertTrue(
-                any("EXTERNAL_SYNC_REQUIRED" in w and "Citation numbers changed" in w and "Reporting Summary" in w for w in ren_data["external_sync_warnings"]),
+                any("EXTERNAL_SYNC_REQUIRED" in w and "Citation numbers would change" in w and "Reporting Summary" in w for w in ren_data["external_sync_warnings"]),
                 ren_data["external_sync_warnings"],
             )
-            cp_ren2 = run_cli("renumber", "--draft", str(draft), "--reports-dir", str(rdir), "--citations", "--json")
+            cp_ren2 = preview_fixture("renumber", "--draft", str(draft), "--reports-dir", str(rdir), "--citations", "--json")
             self.assertEqual(cp_ren2.returncode, 0, cp_ren2.stdout + cp_ren2.stderr)
             ren_data2 = json.loads(cp_ren2.stdout)
             self.assertFalse(
-                any("Citation numbers changed" in w for w in ren_data2["external_sync_warnings"]),
+                any("Citation numbers would change" in w for w in ren_data2["external_sync_warnings"]),
                 ren_data2["external_sync_warnings"],
             )
 

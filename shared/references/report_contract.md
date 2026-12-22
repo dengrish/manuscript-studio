@@ -76,22 +76,22 @@ The [eight-wave protocol](deep_review.md) governs `/ms-studio` and `/ms-review`.
 
 ### Permissions, backups and recovery
 
-Check `config show` and `config check` with the original run path. `allow_manuscript_edits` and `allow_plugin_edits` in `studio_config.json` control distinct actions. A denial in the global, reports-root or run configuration prevails. Linked paths can involve both the original and resolved parents. Never simplify a link followed by `..` by hand or change the path to bypass a refusal. If the user reverses a local lock, use `config set --scope local --reports-dir` at that same location for just the requested permission. Changing a global default cannot remove a local lock.
+Check `config show` and `config check` with the original run path. `allow_manuscript_edits` and `allow_plugin_edits` in `studio_config.json` control distinct actions. A denial in the global, reports-root or run configuration prevails. Avoid concurrent manual edits to settings. `config set` rejects directly linked or multiply linked settings files. An unchanged effective setting can return `changed: false`. Linked paths can involve both the original and resolved parents. Never simplify a link followed by `..` by hand or change the path to bypass a refusal. If the user reverses a local lock, use `config set --scope local --reports-dir` at that same location for just the requested permission. Changing a global default cannot remove a local lock.
 
-Before authorised writes keep a separate versioned copy and take a verified snapshot in `backups/<timestamp>/` (`pre_format_*` for formatting and `pre_render_*` for standalone rendering). Include archives, transfer destinations, binary companions and planned new files. Avoid concurrent edits and aliases for the same target. Use the same reports context throughout.
+Before authorised writes keep a separate versioned copy and take a verified snapshot in `backups/<timestamp>/` (`pre_format_*` for formatting and `pre_render_*` for standalone rendering). Include archives, transfer destinations, binary companions and planned new files. Avoid concurrent edits and aliases for the same target. Match the snapshot manifest to the full input list. Snapshots cover content, presence and ordinary POSIX permission bits. Back up ownership, ACLs, extended attributes and other required metadata separately. Use the same reports context throughout.
 
 ~~~sh
 python3 "<plugin_dir>/shared/scripts/report_tools.py" config check --action manuscript --reports-dir "$RUN"
 python3 "<plugin_dir>/shared/scripts/report_tools.py" snapshot --reports-dir "$RUN" --out "<backup_dir>" --files "<draft>" "<other_target>"
 ~~~
 
-For recovery, first preview with `restore --backup "<backup_dir>" --reports-dir "<run_dir>" --dry-run` before considering the actual restore. Supply that context explicitly for older snapshots. Inspect every target, including files originally absent. Ordinary restore can overwrite later changes or remove files created since the snapshot. For a private `.ms-recovery-*` directory preserve `journal.jsonl`, check for divergent or unattempted targets and resolve differences without discarding intervening work. If the baseline digest, existence metadata or path checks fail, preserve the evidence and recover from an independent trusted copy. A matching digest cannot authenticate its own manifest.
+For recovery, first preview with `restore --backup "<backup_dir>" --reports-dir "<run_dir>" --dry-run` before considering the actual restore. Supply that context explicitly for older snapshots. Inspect every target, including files originally absent. In JSON output `unchanged` includes matching absences. Ordinary restore can overwrite later changes or remove files created since the snapshot. For a private `.ms-recovery-*` directory preserve `journal.jsonl`, check for divergent or unattempted targets and resolve differences without discarding intervening work. If the baseline digest, existence metadata or path checks fail, preserve the evidence and recover from an independent trusted copy. A matching digest cannot authenticate its own manifest.
 
 ## 2. Mandatory report structure
 
 ### A. YAML frontmatter
 
-Use one key per field and one entry per authorised input. Generate the actual lists and digests with `hash --absolute`. For `/ms-ingest` also include `external_sources` and `external_sha256` from `hash --external --absolute`. Every entry needs its own 64-character hexadecimal SHA-256. Replace illustrative values below. Use the real host, model and run ID from the run metadata if included.
+Use one key per field and one entry per authorised input. Generate the actual lists and digests with `hash --absolute`. For `/ms-ingest` and any other standalone report using external documents, such as a peer-review letter, also include `external_sources` and `external_sha256` from `hash --external --absolute`. Every entry needs its own 64-character hexadecimal SHA-256. Replace illustrative values below. Use the real host, model and run ID from the run metadata if included.
 
 ~~~yaml
 ---
@@ -138,7 +138,7 @@ Use the exact heading and bullets below. Keep examples of other field formats in
 - Give each ID its specialist prefix and a number, unique across the active folder. Do not copy reports into the same active set. Use one field per name, including Potential Conflicts. Keep the colon inside the bold label. Duplicate and near-miss controls can invalidate the report.
 - Use `HIGH`, `MEDIUM` or `LOW`. Keep Priority, Category and Status on their field lines. Category takes a single code. Spell transfer directions exactly as in [placement](placement.md). Use `none` or comma-separated canonical IDs such as `CUT-01, SCR-02` for Depends On. Keep comments in the rationale.
 - Specialists use `proposed`. Authors can change a live Status to `approved` or `rejected`. Recheck dependencies and any affected implementation or comparison after a change. A rejected prerequisite cannot silently enable its dependants.
-- Use `<file> :: <section, figure, table or script locator>` for Target. For every EXT card add `- **Source:**` followed by the exact external path or unique basename and locator. Separate multiple entries as in `referee.md :: R1; appendix.md :: Table A2`. Cite all originals on merged cards.
+- Use `<file> :: <section, figure, table or script locator>` for Target. Retain the original display series in figure and table locators. For every EXT card add `- **Source:**` followed by the exact external path or unique basename and locator. Separate multiple entries as in `referee.md :: R1; appendix.md :: Table A2`. Cite all originals on merged cards.
 - Spend about 85–90% of the effort on the assigned rubric. Include 0–3 `adjacent_insight` cards only for concrete findings from that work. Name the affected skills in the rationale and verify these cards independently too.
 - With no cards, set `recommendation_count: 0` and write `No changes recommended.` under `## Recommendations`. Retain the findings and audit log. For large reports divide read-only work within the approved budget and assemble complete sections with one writer.
 
@@ -150,7 +150,7 @@ Use the exact heading and bullets below. Keep examples of other field formats in
 
 **Publication.** For coordinated reviews omit exactly the cards listed under `withhold` by `review-status`. Keep the remaining cards, scientific prose, tables and scope unchanged. Update the generation time, count, actual review fields and audit log. If all cards were removed, include the zero-card sentence. A changed scientific judgement, including a revised novelty classification, needs fresh review in a new run. Never edit sealed receipts. After final sign-off only the actual live Status fields may change. Leave archived reports intact.
 
-Use `PASSED` or `PASSED_WITH_CAVEATS` for a completed independent report check. A verifier can pass a report that disputes a manuscript claim. Record the verifier under the exact audit heading. For coordinated dispatch version 3 use the exact host identity or job ID of the Wave 8 reader who checked this specialist report. A coordinator cannot supply the missing independent verdict. Subheadings can organise a longer log. Use the actual counts and attribution in place of this illustration.
+Use `PASSED` or `PASSED_WITH_CAVEATS` for a completed independent report check. A verifier can pass a report that disputes a manuscript claim. Record the verifier under the exact audit heading. For coordinated dispatch version 4 use the exact host identity or job ID of the Wave 8 reader who checked this specialist report. A coordinator cannot supply the missing independent verdict. Subheadings can organise a longer log. Use the actual counts and attribution in place of this illustration.
 
 ~~~markdown
 ## Self-Review Audit Log
@@ -162,18 +162,18 @@ Use `PASSED` or `PASSED_WITH_CAVEATS` for a completed independent report check. 
 
 ### E. Check the report set and preserve the record
 
-Run `validate` on each saved final report. Before triage use strict inventory on the selected run against **every** authorised live input. Repeat the path options and omit unused ones. A bare inventory checks records without inferring access from the report. An intake report needs its external inputs for a live check.
+Run `validate` on each saved final report. Before triage use strict inventory on the selected run against **every** authorised live input. Repeat the path options and omit unused ones. A bare inventory checks records without inferring access from the report. Use plain top-level YAML keys. A live check needs every declared external input, including a peer-review letter. Physical aliases cannot establish distinct sources. Restore a damaged `run_meta.json` from a trusted copy before triage.
 
 ~~~sh
 python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<report_path>"
 python3 "<plugin_dir>/shared/scripts/report_tools.py" inventory --reports-dir "$RUN" --strict --manuscript "<draft>" --external "<external_review.md>"
 ~~~
 
-Investigate stale inputs, invalid reports, version conflicts, duplicate IDs and missing prerequisites before acting on counts. Zero active cards alone cannot establish that all work was rejected or completed. Confirm the real verification and author decisions independently. A syntactically valid report cannot establish either.
+Investigate stale inputs, invalid reports, version conflicts and duplicate IDs before acting on counts. A missing or rejected prerequisite or dependency cycle blocks affected cards and their dependants. They stay out of active totals and prevent strict inventory and comparison. Inspect the original statuses and dependency links. Zero active cards alone cannot establish that all work was rejected or completed. Confirm the real verification and author decisions independently. A syntactically valid report cannot establish either.
 
 Before closing a revision, inspect rendered changes to numerical statements, interval signs, denominators, ordered citations, links, figures, captions and table rows. Check both the reader's view and the underlying sources. Recheck live [transfer receipts](placement.md) against all required destinations after any change of disposition and immediately before archival. Retain the original reviewed hashes through revisions. Use [comparison checks](regression.md) to verify edited files.
 
-Archive the full coordinated set with `archive-round`. Use `--label reviewed` for a closed review with unresolved scientific issues where archival is permitted. Never claim convergence on a necessary hold. Use `--label rejected` only after confirming every card was rejected. For a standalone rejection repeat `--manuscript` and any `--external` paths on the archive command. An archive without verified sources cannot justify edits. Use regular files for reports. Keep the shared backlog in place. Preserve `history/round_*/manifest.json`, `manifest.sha256`, supporting records and backups. Replay verifies the recorded history without renewing approval. See [migration](migration.md).
+Archive the full coordinated set with `archive-round`. Use `--label reviewed` for a closed review with unresolved scientific issues where archival is permitted. Never claim convergence on a necessary hold. Use `--label rejected` only after confirming every card was rejected. For a standalone rejection repeat `--manuscript` and any `--external` paths on the archive command. An archive without verified sources cannot justify edits. Use regular files for reports. Keep the shared backlog in place. Preserve `history/round_*/manifest.json`, `manifest.sha256`, supporting records and backups. Compare original run directories and check the archive manifest before merging historical evidence. Older standalone archives without a manifest lack a file-set seal. Replay verifies the recorded history without renewing approval. See [migration](migration.md).
 
 ## 3. Standardized Figure Placeholder Syntax
 

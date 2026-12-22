@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_manuscript_studio import run_cli
+from test_manuscript_studio import preview_fixture, run_cli
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared" / "scripts"))
 from ms_core import scan_markdown
@@ -30,7 +30,7 @@ class CitationIdentity(unittest.TestCase):
         self.draft.write_text("# Report\n\n## Results\n\n" + body + BIB, encoding="utf-8")
         before = self.draft.read_bytes()
         args = ("renumber", "--draft", str(self.draft), "--citations")
-        cp = run_cli(*args)
+        cp = preview_fixture(*args)
         if refuse:
             self.assertEqual(cp.returncode, 1, cp.stderr + cp.stdout)
             self.assertNotIn("Traceback", cp.stderr)
@@ -38,7 +38,7 @@ class CitationIdentity(unittest.TestCase):
             return
         self.assertEqual(cp.returncode, 0, cp.stderr + cp.stdout)
         once = self.draft.read_bytes()
-        again = run_cli(*args)
+        again = preview_fixture(*args)
         self.assertEqual(again.returncode, 0, again.stderr + again.stdout)
         self.assertEqual(self.draft.read_bytes(), once)
         return self.draft.read_text(encoding="utf-8")
@@ -122,7 +122,7 @@ class CitationIdentity(unittest.TestCase):
         snapshot = str(self.draft.parent / "before")
         cp = run_cli("snapshot", "--files", str(self.draft), "--out", snapshot)
         self.assertEqual(cp.returncode, 0, cp.stderr + cp.stdout)
-        cp = run_cli("renumber", "--draft", str(self.draft), "--citations")
+        cp = preview_fixture("renumber", "--draft", str(self.draft), "--citations")
         self.assertEqual(cp.returncode, 0, cp.stderr + cp.stdout)
         args = ("audit-diff", "--draft", str(self.draft), "--before", snapshot, "--strict-no-numeric-change")
         cp = run_cli(*args)

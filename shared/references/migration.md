@@ -2,6 +2,12 @@
 
 Use this guide for an explicitly selected earlier run. Keep the original plans, reports, receipts, hashes, decisions, archives and settings intact. Never infer authority to edit from old reports. Old votes, arrangement decisions, filenames and workforce sizes have no weight in a new assessment.
 
+## New work in 0.24.0
+
+Use a fresh run. Dispatch 4 records unresolved objections, claim-specific evidence and search versions. A completed dispatch 3 review can be inspected as historical evidence. Do not backfill missing reviews or attestations. New comparisons use `approval_version: 1`. Copy the current `lock_id` into the independent decision after `regression-lock`. Adding a specialist report, even the first one, changes the locked input. If publication stops between the verdict and the two output files, retry `regression-finish` with the original evidence. If that is impossible, use `regression-abandon --reason "<reason>"` in the original run and preserve the incomplete record.
+
+Remove automatic numbering commands from existing workflows. `renumber --dry-run` remains a read-only diagnostic. Run preflight and review affected sources manually. Keep special file metadata in a separate backup.
+
 ## Identify what was checked
 
 First inspect `run_meta.json` if present and, for coordinated work, `deep/plan.json`. Standalone records created in 0.23.0 use `records_schema: 2`. Coordinated plans in 0.23.0 use schema 7 with `dispatch_version: 3`. These numbers describe different records. Two schema 7 runs can have different safeguards.

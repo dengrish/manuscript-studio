@@ -98,6 +98,7 @@ AUTHOR_PLACEHOLDER_RE = re.compile(r"(\[AUTHOR\s+TO\s+INSERT\b[^\]]*\])", re.IGN
 _PANDOC_DIV_RE = re.compile(r"^:{3,}(?:\s*$|\s+.*|\s*[A-Za-z_{].*)$")
 _PANDOC_FIG_DIV_RE = re.compile(r"^:{3,}\s*figure\b(.*)$", re.IGNORECASE)
 _PANDOC_SRC_ATTR_RE = re.compile(r'\bsrc\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)
+SUBSCRIPT_MAP = str.maketrans("₀₁₂₃₄₅₆₇₈₉₋₊", "0123456789-+")
 SUPERSCRIPT_MAP = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789-+")
 
 # Unified read-only display-item patterns (Nature, Science/Cell, PLOS)
@@ -118,7 +119,8 @@ _HI_PTAIL = rf"(?:{_PANEL_SEP}(?!I\s+[a-z])(?-i:[B-Z])(?:\s*[–-]\s*(?-i:[B-Z])
 
 
 _RANGE_END_GUARD = r"(?!\d|\.\d|,\d{3}(?!\d)|:\d|%|-[A-Za-z]|\s+[A-Za-zµμ]{1,5}/[A-Za-z])"
-_LIST_ITEM_GUARD = _RANGE_END_GUARD
+_LIST_ITEM_GUARD = (_RANGE_END_GUARD +
+                    r"(?!\s+(?:(?:biological|technical|independent)\s+)?(?:replicates?|samples?|patients?|subjects?|observations?)\b)")
 _LIST_COMMA_END = (
     rf"(?=[;)\]]|,(?!\d)|\.(?!\d)|:(?!\d)|$|{_DISPLAY_VERB}"
     r"|\s+(?:for\s+(?:details|examples|more|further|additional)|in\s+(?:the|our)\s+(?:supplement|appendix))\b)"
@@ -1378,7 +1380,7 @@ CITATION_CODE_PREFIX_RE = re.compile(
     r"(?:(?<![A-Za-z0-9_])[a-z]_[a-z0-9]|\b[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*|\b(?:arr|vec|idx|df|iloc|loc))$"
 )
 # Match the measurement label, not a trailing noun such as "host range".
-# The same contextual test is used in preflight, numeric accounting and remapping.
+# Preflight and numeric accounting share this heuristic. Format checks also compare the source.
 _INTERVAL_LABEL = (
     r"(?:C\.?I\.?|(?-i:CIs)|CrIs?|IQRs?|HDIs?|HPDIs?|inter[-\s]?quartile\s+ranges?|"
     r"intervals?|(?:confidence|prediction|uncertainty)\s+(?:limits?|bounds?|bands?))"
@@ -1388,7 +1390,11 @@ _INTERVAL_UNIT = (
     r"(?:%|‰|°[CF]|(?:[kMmunpμµ]?g|[munpμµ]?mol|[munpμµ]?M|[munpμµ]?L|[kcmnuμµ]?m|"
     r"[kMG]?Hz|[munpμµ]?s|h|yr|years?|months?|weeks?|days?|hours?|minutes?|min|seconds?)\b)"
 )
-_INTERVAL_TARGET = r"(?:\s+(?:for|among|in|at)(?:\s+[\w%()–<>≤≥=+/-]+)+)?"
+# Allow signed/decimal earlier intervals in a list without relaxing the
+# integer-only condition for interpreting a potential numbered citation.
+_BOUND = r"[+−-]?\s*(?:\d+(?:\.\d+)?|\.\d+)%?"
+_PRIOR_INTERVAL = rf"\s*{_BOUND}\s*[,–-]\s*{_BOUND}\s*"
+_INTERVAL_TARGET = r"(?:\s+(?:for|among|in|at|of)(?:\s+[\w%()–<>≤≥=+/-]+)+)?"
 _INTERVAL_VALUE = (
     r"(?:\s+(?:of|is|was|are|were|spans?|spanned|equals?|equalled))?"
     r"(?:\s+(?:about|approximately|roughly|estimated\s+(?:as|at)|narrow|wide))?"
@@ -1398,7 +1404,7 @@ CITATION_INTERVAL_PREFIX_RE = re.compile(
     rf"\b{_INTERVAL_LABEL}(?!\w)(?:\s*\([^()\[\]|]*\)|,\s*{_INTERVAL_UNIT}(?:/\w+)?)?"
     rf"\)?{_INTERVAL_TARGET}{_INTERVAL_VALUE}"
     # A plural label can qualify a list of intervals across several lines.
-    rf"(?:\[{_INTERVAL_PAIR}\]\s*(?:,\s*(?:and\s+)?|(?:and|or|versus|vs\.?|to)\s+)"
+    rf"(?:\[{_PRIOR_INTERVAL}\]\s*(?:,\s*(?:and\s+)?|(?:and|or|versus|vs\.?|to)\s+)"
     rf"(?:that{_INTERVAL_TARGET}{_INTERVAL_VALUE})?)*$",
     re.I,
 )
@@ -1506,10 +1512,12 @@ def _table_interval(prefix: str, headers: tuple[str, ...]) -> bool:
     # Append a non-empty sentinel so a final separator still opens a new cell.
     cells = _split_gfm_cells(re.sub(r"^\s*(?:>\s*)+", "", prefix) + "[")
     col = len(cells) - 1
-    if col >= len(headers) or cells[col].strip() != "[" or _SOURCE_COLUMN_RE.search(headers[col]):
+    if col >= len(headers) or cells[col].strip() != "[":
         return False
     if _TABLE_INTERVAL_RE.search(headers[col]):
         return True
+    if _SOURCE_COLUMN_RE.search(headers[col]):
+        return False
     # A stub or a neighbouring cell can supply the label, e.g. Median (IQR).
     return col > 0 and any(_TABLE_INTERVAL_RE.search(label) and not BRACKET_CITE_RE.search(label)
                            for label in (cells[0], cells[col-1]))
@@ -1533,6 +1541,8 @@ def _is_non_citation_prefix(
     vector = re.search(r"\b(\d+)[- ]dimensional\s+vector\s*$", before, re.I)
     if vector and vector[1] == str(1 + inner.count(",")) and all(term.strip().isdigit() for term in inner.split(",")):
         return True
+    if re.search(r"\b(?:in|of|by)\s+[A-Z][\w'-]+\s+(?:and|&)\s+[A-Z][\w'-]+\s*$", before):
+        return False
     if not re.fullmatch(_INTERVAL_PAIR, inner):
         return False
     after = MASK_TOKEN_RE.sub(" ", suffix).replace("*", "").replace("_", "")
@@ -1863,8 +1873,11 @@ def _strip_true_citations(
     masked, saved = mask_spans(visible, mask_links=True, mask_urls=True, mask_code=True, mask_math=True)
 
     def _blank(m: re.Match[str]) -> str:
-        if (_is_non_citation_prefix(masked[:m.start()], m[1], masked[m.end():], headers)
-                or not _expand_citation_group(m[1])):
+        measurement = _is_non_citation_prefix(masked[:m.start()], m[1], masked[m.end():], headers)
+        if measurement or not _expand_citation_group(m[1]):
+            # Disambiguate compact intervals before thousands grouping.
+            if measurement and _THOUSANDS_INT_RE.fullmatch(m[1]):
+                return m[0].replace(",", ", ")
             return m[0]
         return "\x00"
 
@@ -1924,21 +1937,26 @@ def numeric_view(text: str) -> str:
     """Canonical typography for an already delimited block or a quoted fragment."""
     text = _rendered_operators(text)
     # Keep keys, format suffixes and internal underscores intact during markup removal.
-    s = re.sub(TEMPLATE_TOKEN_RE.pattern + r"|(?<!\w)_{1,3}(?=\S)|(?<=\S)_{1,3}(?!\w)",
+    s = re.sub(TEMPLATE_TOKEN_RE.pattern + r"|(?<!\w)_{1,3}(?=\S)|(?<=\S)_{1,3}(?![\w{])",
                lambda m: m[0] if m[0].startswith("{") else "", text)
     s = re.sub(r"(?<![\\\w])\*{1,3}(?=\S)|(?<=[^\s\\])\*{1,3}(?!\w)", "", s)
-    s = re.sub(r"\\(?:leq?|geq?|neq?)\b", lambda m: {"l": "<=", "g": ">=", "n": "!="}[m[0][1]], s)
+    s = re.sub(r"\\(?:leq?|geq?|neq?)(?![a-zA-Z])", lambda m: {"l": "<=", "g": ">=", "n": "!="}[m[0][1]], s)
     s = s.replace("≤", "<=").replace("≥", ">=").replace("≠", "!=").replace(r"\%", "%")
     s = re.sub(r"\\mu\b\s*(?=\\(?:mathrm|text)\{|[gLlMm])", "µ", s)
     s = re.sub(r"\\(?:mathrm|text)\{([^{}]*)\}", r"\1", s)
     s = re.sub(r"\\[,;:!]", " ", s)
-    # Bind a spaced unary minus *before* removing formula delimiters. A
-    # leading Markdown '- 3' is a bullet, whereas '$- 3$' is negative.
+    # Protect a leading formula sign before removing delimiters. A bare
+    # Markdown '- 3' is a bullet. Bind the rest *across* inline delimiters.
+    s = re.sub(r"(?<=\$)([+-])\s+" + _SIGN_TARGET, r"\1", s)
+    s = re.sub(r"(?<!\\)[$]{1,2}", "", s)
+    s = re.sub(r"\bpH(?=[+-]?\d)", "pH ", s)
+    s = re.sub(r"(?<=[\d%}])\s*([−+-])\s*" + _SIGN_TARGET, r"\1", s)
     s = re.sub(r"−\s*" + _SIGN_TARGET, "-", s).replace("−", "-")
     s = re.sub(r"([<>=:(,\[{$|])\s*([+-])\s+" + _SIGN_TARGET, r"\1 \2", s)
     s = re.sub(r"(?<=[^\d%\s])\s+-\s+" + _SIGN_TARGET, " -", s)
-    s = re.sub(r"(?<!\\)[$]{1,2}", "", s)
-    s = re.sub(r"(?<=[\w}])([⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)",
+    s = re.sub(r"[₋₊]?[₀₁₂₃₄₅₆₇₈₉]+",
+               lambda m: "_{" + m[0].translate(SUBSCRIPT_MAP) + "}", s)
+    s = re.sub(r"([⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)",
                lambda m: "^" + m[1].translate(SUPERSCRIPT_MAP), s)
     s = re.sub(r"\^\s*(?:\{\s*([+-]?)\s*(\d+)\s*\}|([+-]?)\s*(\d+))",
                lambda m: "^" + "".join(m.groups("")), s)
@@ -1966,6 +1984,7 @@ def numeric_occurrences(block: str) -> Iterator[tuple[str, int, int]]:
 def _number_source_blocks(lines: list[MdLine]) -> Iterator[tuple[str, str, tuple[str, ...]]]:
     """Respect hard breaks, list items and table rows. Reassemble display math."""
     heading, parts, headers = "", [], ()
+    ancestry = []
     by_row = _interval_table_headers(lines)
     for block in _prose_blocks(lines):
         if parts and not block[0].starts_in_math:
@@ -1974,15 +1993,19 @@ def _number_source_blocks(lines: list[MdLine]) -> Iterator[tuple[str, str, tuple
         if not parts:
             headers = by_row.get(block[0].lineno, ())
         if block[0].heading_level:
-            heading = numeric_view(block[0].heading_text).casefold()
+            level = block[0].heading_level
+            while ancestry and ancestry[-1][0] >= level:
+                ancestry.pop()
+            ancestry.append((level, numeric_view(block[0].heading_text).casefold()))
+            heading = " / ".join(name for _, name in ancestry)
         parts.extend(ln.numeric_text.strip() for ln in block)
     if parts:
         yield heading, " ".join(parts), headers
 
 
-def _scoped_numeric_blocks(
+def _numeric_context_blocks(
     text: str, shelved_content_only: bool = False, normalize: bool = True
-) -> Iterator[tuple[str, str]]:
+) -> Iterator[tuple[str, str, tuple[str, ...]]]:
     scanned, _, _ = scan_markdown(text)
     _, ph_lines, legend_lines = extract_figure_placeholders(scanned, "")
     link_refs = collect_link_ref_labels(scanned)
@@ -2006,7 +2029,7 @@ def _scoped_numeric_blocks(
         lines.append(ln)
 
     for heading, line, headers in _number_source_blocks(lines):
-        if not re.search(r"\d|\{\{", line):
+        if not re.search(r"[\d⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉]|\{\{", line):
             continue
         cleaned = _strip_true_citations(line, link_refs, headers).lstrip()
         if cleaned.startswith("#"):
@@ -2022,7 +2045,14 @@ def _scoped_numeric_blocks(
             cleaned = re.sub(pat, "\x00", cleaned, flags=re.IGNORECASE)
         if normalize:
             cleaned = re.sub(r"([%°×])-(\d)", r"\1–\2", numeric_view(cleaned))
-        yield heading, cleaned
+        yield heading, cleaned, headers
+
+
+def _scoped_numeric_blocks(
+    text: str, shelved_content_only: bool = False, normalize: bool = True
+) -> Iterator[tuple[str, str]]:
+    for heading, block, _ in _numeric_context_blocks(text, shelved_content_only, normalize):
+        yield heading, block
 
 
 def numeric_blocks(
@@ -2054,7 +2084,7 @@ _PERCENT_LABEL = re.compile(
 # Case matters for SI prefixes. A slash or inverse power belongs to the unit.
 _UNIT_BASE = r"(?:[fpnuµμmcdkMGT]?(?:mol|Hz|Pa|IU|Da|[gLsJMWVm])|[dcmnµμu]?l|mcg|kcal|cal|°[CF]|min|hr|h|day|wk|d|y)"
 _UNIT_PART = rf"{_UNIT_BASE}(?:\^[+-]?\d+)?(?!\w)"
-_UNIT = re.compile(rf"\s*((?:per\s+|/\s*)?{_UNIT_PART}(?:(?:\s*[/·]\s*|\s+per\s+){_UNIT_PART}|\s+{_UNIT_BASE}\^-\d+(?!\w))*)")
+_UNIT = re.compile(rf"\s*(?:[-‐‑]\s*)?((?:per\s+|/\s*)?{_UNIT_PART}(?:(?:\s*[/·]\s*|\s+per\s+){_UNIT_PART}|\s+{_UNIT_BASE}\^-\d+(?!\w))*)")
 
 
 def _block_cues(block: str):
@@ -2071,13 +2101,25 @@ def _block_cues(block: str):
             if (separator == "," and block[max(0, start-2):start].rstrip().endswith("[")
                     and block[b:b+2].lstrip().startswith("]")):
                 yield ("interval", *sorted((left, value)), f"{left}, {value}"), start, b
-            elif separator in (":", "-", "–"):
-                mark = ":" if separator == ":" else "–"
+            elif separator in (":", "/", "⁄", "-", "–", "+", "*", "×", "÷", "of", "out of"):
+                mark = {"-": "–", "⁄": "/", "*": "×", "out of": "of"}.get(separator, separator)
                 yield ("pair", *sorted((left, value)), left + mark + value), start, b
         previous = value, a, b
         if match["token"]:
             modifier = value.replace(match["token"], "") or "plain"
             yield ("template", match["token"], modifier), a, b
+        # Left-hand operands (3 < x), script type and trailing assignments
+        # are independent of prefix comparisons and occurrence frequencies.
+        suffix = block[b:b+96]
+        bound = re.match(r"\s*(<=|>=|!=|[<>≈=])", suffix)
+        yield ("right relation", value, bound[1] if bound else "none"), a, b + (bound.end() if bound else 0)
+        script = re.search(r"(\^|_)\{?$", block[max(0, a-2):a])
+        yield ("script", value, script[1] if script else "plain"), a, b
+        tail = re.match(r"\s+(?:for|in|among|under|with)\s+([^\W\d][\w -]*)", suffix, re.I)
+        if tail:
+            cohort = re.split(r"\b(?:and|or|but|versus|vs)\b", tail[1], maxsplit=1, flags=re.I)[0].rstrip()
+            if cohort:
+                yield ("assignment", cohort.casefold(), value), a, b+tail.start(1)+len(cohort)
         # A missing unit must also be compared when the same value survives.
         unit = _UNIT.match(block, b)
         symbol = "none"
@@ -2124,13 +2166,26 @@ def _context_rows(text):
     """Keep offsets in the normalized source, never in the isolated quotation."""
     rows = collections.defaultdict(list)
     for doc, body in enumerate([text] if isinstance(text, str) else text):
-        for i, (heading, block) in enumerate(_scoped_numeric_blocks(body)):
+        for i, (heading, block, headers) in enumerate(_numeric_context_blocks(body)):
+            # An intact row can move. A unit, inequality or label exchanged
+            # across fixed cells cannot cancel against its opposite edit.
+            table = ()
+            if headers:
+                stub = _split_gfm_cells(block)
+                table = (stub[0].strip() if stub else "", tuple(numeric_view(h) for h in headers))
             for cue, start, end in _block_cues(block):
                 # "A (P ...), B (P ...)" must survive reordering but not reversal.
                 left = re.split(r"[,.;|]|\b(?:and|but|or)\b", block[max(0, start-80):start], flags=re.I)[-1]
                 right = re.split(r"[,.;|]|\b(?:and|but|or)\b", block[end:end+80], flags=re.I)[0]
                 tail = re.match(r"\s*(?:for|in|among|under|with)\s+([\w -]+)", right, re.I)
-                scope = (heading, tuple(re.findall(r"\w+", left.casefold())[-4:]),
+                cell = ()
+                if table:
+                    column = len(_split_gfm_cells(block[:start] + "X")) - 1
+                    cell = (table[0], column)
+                    if cue[0] == "unit" and 0 <= column < len(headers):
+                        rows[("table header", str(column+1), cue[1])].append(
+                            (table[1][column], (heading, cell), dict(doc=doc, block=i, start=start, end=end)))
+                scope = (heading, cell, tuple(re.findall(r"\w+", left.casefold())[-4:]),
                          tail[1].strip().casefold() if tail else "")
                 source = dict(doc=doc, block=i, start=start, end=end)
                 rows[cue[:-1]].append((cue[-1], scope, source))
@@ -2585,7 +2640,7 @@ def run_preflight_analysis(
             full = list(seq) + [n for n in def_ints if n not in seq]
             remap = {str(old): new for new, old in enumerate(full, start=1)}
             order_issues.append({"family": bucket, "label": DISPLAY_LABELS[bucket], "observed_order": seq, "suggested_remap": remap})
-            hint = " Run 'report_tools.py renumber' to align." if bucket in {"supp_note", "supp_table"} else ""
+            hint = " Check numbering and source identity manually." if bucket in {"supp_note", "supp_table"} else ""
             warnings.append(f"{DISPLAY_LABELS[bucket]} first-appearance order is {seq} (expected {expected}; suggested remap: {remap}).{hint}")
 
     # 6. Numbered citation integrity & sequential order (main/shared-bib + independent-bib Supplements)
@@ -2626,7 +2681,7 @@ def run_preflight_analysis(
             order_issues.append({"family": "citations", "label": "Citations", "observed_order": cite_order})
             warnings.append(
                 f"Citation first-appearance order is {cite_order} (expected {list(range(1, len(cite_order) + 1))}); "
-                "run 'report_tools.py renumber --citations' to align."
+                "Check numbering and source identity manually."
             )
     elif cited_refs and not defined_refs and not empty_bib:
         warnings.append("Numbered citations found in prose but no References entries were parsed (pass --refs if external).")
@@ -2649,7 +2704,7 @@ def run_preflight_analysis(
                 order_issues.append({"family": f"citations:{sn}", "label": f"Citations ({sn})", "observed_order": si_order})
                 warnings.append(
                     f"{sn}: Citation first-appearance order is {si_order} (expected {list(range(1, len(si_order) + 1))}); "
-                    f"run 'report_tools.py renumber --draft \"{sn}\" --citations' to align."
+                    f"Check numbering and source identity manually."
                 )
         elif si_cited and not si_defined and not empty_si:
             warnings.append(
@@ -3167,6 +3222,30 @@ def _format_references(text: str, *, standalone: bool = False) -> str:
     return " ".join(" ".join(parts).split())
 
 
+def _format_content_errors(path: Path, before: str, after: str) -> Iterator[str]:
+    """Two independent checks. The source comparison never drops citation spans."""
+    from ms_fidelity import content_change
+    if before == after:
+        return
+    old, new = (scan_markdown(text)[0] for text in (before, after))
+    reason = content_change(old, new, _gfm_tables(old)[0], _gfm_tables(new)[0])
+    if reason:
+        yield f"{path}: {reason}"
+
+    def targets(lines):
+        _, hidden, legends = extract_figure_placeholders(lines, "")
+        return _extract_numbered_citations(lines, hidden, legends)[0]
+
+    if targets(old) != targets(new):
+        yield f"{path}: ordered citation targets or multiplicity changed during formatting."
+
+    def author_markers(text):
+        return [" ".join(marker.split()) for marker in AUTHOR_PLACEHOLDER_RE.findall(text)]
+
+    if author_markers(before) != author_markers(after):
+        yield f"{path}: author-only fields changed during formatting. Require author confirmation separately."
+
+
 def _format_sequence(text: str) -> list[str]:
     """Protect interleaved template, citation, math and prose digits, even outside the prose scan."""
     parts = re.findall(TEMPLATE_TOKEN_RE.pattern + r"|\d+|[⁰¹²³⁴⁵⁶⁷⁸⁹]+", text)
@@ -3469,6 +3548,7 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
                 if strict_format:
                     old = read_text_utf8(bk_file) if bk_file is not None else ""
                     new = read_text_utf8(live) if live.is_file() else ""
+                    format_errors.extend(_format_content_errors(live, old, new))
                     if _format_references(old, standalone=True) != _format_references(new, standalone=True):
                         format_errors.append(f"{orig.name}: reference content changed during formatting.")
                 if refs_after is None and live.is_file():
@@ -3480,6 +3560,8 @@ def cmd_audit_diff(args: argparse.Namespace) -> int:
         before_text = read_text_utf8(bk_file) if bk_file is not None else ""
         after_text = read_text_utf8(live) if live.is_file() else ""
 
+        if strict_format:
+            format_errors.extend(_format_content_errors(live, before_text, after_text))
         if role == "shelved":
             shelved_was_snapshotted = True
             if shelved_path is None:

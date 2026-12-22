@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from test_manuscript_studio import run_cli
+from test_manuscript_studio import preview_fixture, run_cli
 
 import ms_renumber as renumber
 
@@ -23,7 +23,7 @@ class PhysicalOrder(unittest.TestCase):
             supp.write_text(supplement, encoding="utf-8")
             once = None
             for _ in range(2):
-                run = run_cli("renumber", "--draft", str(main), "--supp", str(supp), "--json")
+                run = preview_fixture("renumber", "--draft", str(main), "--supp", str(supp), "--json")
                 self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
                 pair = main.read_bytes(), supp.read_bytes()
                 if once is not None:

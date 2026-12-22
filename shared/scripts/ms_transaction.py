@@ -31,6 +31,15 @@ class Revision(NamedTuple):
 MISSING = Revision(None, None)
 
 
+def warn_metadata() -> None:
+    # copy2 support varies by platform. The manifest does not record
+    # these attributes and byte-for-byte recovery cannot establish them.
+    print("WARNING: Back up special metadata separately. Snapshots and file changes "
+          "cover contents, presence and ordinary POSIX rwx bits only. Replacement or "
+          "rollback may lose ACLs, extended attributes (including Finder tags), "
+          "ownership, timestamps and hard links.", file=sys.stderr)
+
+
 def revision(path: Path, raw: bytes | None = None) -> Revision:
     """Fingerprint a regular file, optionally using the exact bytes parsed."""
     try:
@@ -152,8 +161,6 @@ def recovery_plan(backup: Path, entries: list[dict], inputs: dict[Path, Revision
 def commit(changes: dict[Path, Change], inputs: dict[Path, Revision], *,
            reports_dirs: list[str] | None = None) -> None:
     """Publish in mapping order and check even the inputs not being rewritten."""
-    if not changes:
-        return
     try:
         snapshot_targets(list(inputs))
     except (ValueError, RuntimeError) as exc:
@@ -166,6 +173,12 @@ def commit(changes: dict[Path, Change], inputs: dict[Path, Revision], *,
     try:
         for path, expected in inputs.items():
             require_revision(path, expected)
+        # No-op targets still participate in drift detection, but replacing
+        # their inodes would discard metadata and create needless undo work.
+        changes = {p: change for p, change in changes.items() if change.after != inputs[p]}
+        if not changes:
+            return
+        warn_metadata()
         for path in changes:
             if path.parent in staging:
                 continue

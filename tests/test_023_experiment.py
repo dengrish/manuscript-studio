@@ -240,6 +240,9 @@ class ExperimentChecks(unittest.TestCase):
         f.path,f.log = t.root/"reassessment.json",t.run_dir/"EXPERIMENT_LOG.md"
         f.updated()
         script.write_text("print(2)\n",encoding="utf-8")
+        self.assertIn("audit_inputs",t.call("position-check",fail=True))
+        f.tested["audit_inputs"] = dict(log_sha256=rg.file_hash(f.log), scripts={"F4":rg.file_hash(script)})
+        f.persist()
         t.call("position-check")
         t.main.write_text(t.old+"New claim.\n",encoding="utf-8")
         t.key()

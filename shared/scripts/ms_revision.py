@@ -13,7 +13,8 @@ from ms_adjudication import exact, fields, refs, require, text
 from ms_clarity import sections
 from ms_core import collect_link_ref_labels, read_text_utf8, scan_markdown, visible_link_text
 from ms_manuscript import _extract_numeric_tokens, meaning_change_records, numeric_view
-from ms_transfers import _literal, _rendered, protection_status, visible_paragraphs, visible_quote
+from ms_transfers import (_literal, _rendered, evidence_text, protection_status, visible_paragraphs,
+                          visible_quote)
 
 SIDES = ("previous","current")
 FRESH = (*advance.OPENINGS, "whole1", "whole2")
@@ -80,7 +81,10 @@ def inventory(files, key):
     docs = {tag: scan_markdown(source)[0] for tag, source in raw.items()}
     definitions = {tag: collect_link_ref_labels(lines) for tag,lines in docs.items()}
     items = {}
-    for start, unit in sections(prose).items():
+    units = sections(prose, allow_empty=True)
+    covered = defaultdict(set)
+    for start, unit in units.items():
+        covered[unit["source"]].update(range(unit["start"], unit["end"]+1))
         source = docs[unit["source"]]
         body = []
         for i in unit["content"]:
@@ -98,6 +102,28 @@ def inventory(files, key):
         if heading!="opening text":
             anchors.add(("heading",heading))
         items[f"{start}-{unit['end']}"] = anchors
+    # Clarity omits navigation-only headings and bibliographies. Give each
+    # remaining visible run a locator, preserving document and line order.
+    from itertools import groupby
+    from ms_clarity import readable
+    from ms_core import iter_images
+    for tag, lines in docs.items():
+        images = {n for n, _, _ in iter_images(lines)}
+        for assigned, run in groupby(lines, key=lambda row: row.lineno in covered[tag]):
+            if assigned:
+                continue
+            gap = [row for row in run if not (row.in_frontmatter or row.in_definition or row.in_comment)
+                   and (readable(row) or row.lineno in images)]
+            if gap:
+                items[f"{tag}.L{gap[0].lineno}-{gap[-1].lineno}"] = {
+                    ("body", " ".join(row.numeric_text.casefold().strip() for row in gap))}
+        require(any(loc.startswith(tag+".L") for loc in items),
+                tag+": no readable comparison material. Verify the reader-facing file.")
+    order = {tag:i for i,tag in enumerate(docs)}
+    def location(pair):
+        tag, span = pair[0].split(".L")
+        return order[tag], int(span.split("-")[0])
+    items = dict(sorted(items.items(), key=location))
     for f in files:
         asset = f["role"] == "figure" or (f["role"] == "companion" and f.get("reader") is True)
         if asset and f[key] and Path(f[key]).is_file():
@@ -207,6 +233,43 @@ def _blocks(source):
             for line, original in zip(article.numeric_blocks(source), raw)]
 
 
+def initial_holds(review, claims, approved, verified):
+    """Keep live holds even if the only revised material belongs to another file."""
+    causes = defaultdict(list)
+    for group in ("unresolved", "dropped"):
+        for key in approved[group]:
+            if key.startswith(("challenge:", "claim:")):
+                reason = approved.get("scientific_reasons", {}).get(key)
+                causes[key.split(":")[1]].append(group+" "+key+(" — "+reason if reason else ""))
+    holds = {}
+    for key, issue in approved.get("unresolved_objections", {}).items():
+        if not issue["claims"]:
+            holds[key] = dict(blocks=[], examples=[], statement="", reasons=[issue["reason"]],
+                              counterevidence="Unmapped review finding. Establish its scope.")
+        for cid in issue["claims"]:
+            causes[cid].append(key+" — "+issue["reason"])
+    blocked = (set(claims) - set(verified)) | set(causes)
+    source = {}
+    for cid in sorted(blocked):
+        row = claims[cid]
+        blocks = [b for b in row["blocks"] if review["blocks"][b]["tier"] in ("main","supplement")]
+        if blocks:
+            reasons = list(causes[cid])
+            reasons.extend("depends on "+v for v in row.get("depends", []) if v in blocked)
+            examples = []
+            for block in blocks:
+                file, interval = block.split(".")
+                if file not in source:
+                    path = next(f["path"] for f in review.get("sources", []) if f["id"] == file)
+                    source[file] = read_text_utf8(Path(path)).splitlines()
+                start, end = map(int, interval.split("-"))
+                examples.append(visible_quote("\n".join(source[file][start-1:end])))
+            holds[cid] = dict(blocks=blocks, examples=examples, statement=row["statement"],
+                              reasons=reasons or ["not verified for scientific use"],
+                              counterevidence=row.get("counterevidence", ""))
+    return holds
+
+
 def material(plan, bundle, retired):
     """Freeze each cue with its file and exact occurrence, even across repeated operands."""
     old, new = [_reader_prose(plan["files"], key) for key in ("old", "path")]
@@ -231,8 +294,14 @@ def material(plan, bundle, retired):
     for cid, values in bundle.get("quantities",{}).items():
         for i, item in enumerate(values,1):
             tasks[f"{cid}.{i}"] = item
-    return dict(numeric=tasks, numeric_operands=operands, protected=missing, retired=retired,
-                figure=[f["id"] for f in plan["files"] if f["role"]=="figure" and Path(f["path"]).is_file()])
+    result = dict(numeric=tasks, numeric_operands=operands, protected=missing, retired=retired,
+                  figure=[f["id"] for f in plan["files"] if f["role"]=="figure" and Path(f["path"]).is_file()])
+    if plan.get("approval_version") == 1:
+        result.update(approval_version=1, holds=bundle.get("holds", {}))
+        graph = plan.get("position", {}).get("graph", {})
+        result["retired_statements"] = {cid:graph[cid]["statement"] for cid in retired
+                                        if text(graph.get(cid, {}).get("statement"))}
+    return result
 
 
 def _numeric_quotation(source, quote):
@@ -266,6 +335,97 @@ def _quoted_span(source, item, tag, automatic, index):
     return found, (file,block,start,end)
 
 
+def _link(between):
+    """Keep the operands of an explicit comparison together, in reading order."""
+    joiner = between.strip().casefold()
+    if joiner in ("/", "⁄", "of", "out of", "in", "among") or re.fullmatch(
+            r"[\w -]{1,48} (?:out of|of|among|in)", joiner):
+        return "ratio"
+    if joiner in ("–", "-", "to"):
+        return "range"
+    if joiner in (":", "+", "×", "÷", "±", "*", ",", "versus", "vs", "vs."):
+        return joiner
+    return ""
+
+
+def _signatures(blocks, values, position=None):
+    """Scientific cues in the *whole block* even if only bare digits were quoted."""
+    for i, (block, literals, _, _) in enumerate(blocks):
+        if position and position[1] != i:
+            continue
+        windows = []
+        width = len(values)
+        for j in range(len(literals)-width+1):
+            part = literals[j:j+width]
+            if [x[0] for x in part] != values:
+                continue
+            if not position or position[2] <= part[0][1] and part[-1][2] <= position[3]:
+                windows.append((j, part))
+        if not windows:
+            continue
+        units = {a:cue[-1] for cue,a,_ in article._block_cues(block) if cue[0]=="unit"}
+        for j, part in windows:
+            signature = []
+            for k, (_, a, b) in enumerate(part, j):
+                prefix, suffix = block[max(0,a-80):a], block[b:b+80]
+                op = re.search(r"("+article._RELATION+r")\s*$", prefix)
+                right = re.match(r"\s*("+article._RELATION+r")", suffix)
+                unit = units.get(a, "none")
+                extra = re.match(r"\s*(‰|‱|fold\b|percentage points?\b)", suffix)
+                statistic = article._ESTIMATE.search(prefix)
+                label = article._CONTEXT.search(prefix)
+                # Bind compact assignments, not arbitrary subjects of a prose sentence.
+                name = (label["label"].casefold() if label and op else "")
+                before = _link(block[literals[k-1][2]:a]) if k else ""
+                after = _link(block[b:literals[k+1][1]]) if k+1 < len(literals) else ""
+                if k == j:
+                    before = "of "+literals[k-1][0] if before=="ratio" else ""
+                if k == j+width-1:
+                    after = "of "+literals[k+1][0] if after=="ratio" else ""
+                signature.append((op[1] if op else "", right[1] if right else "",
+                                  unit if unit != "none" else extra[1] if extra else "",
+                                  statistic[1].casefold() if statistic else "", name,
+                                  before, after))
+            yield tuple(signature)
+
+
+def _registered(tag, item):
+    values = []
+    _extract_numeric_tokens(item["value"], order=values)
+    message = tag+": register one ordered measurement, with its sign, comparison, units and denominator."
+    require(values, message)
+    patterns = set(_signatures(_blocks(item["value"]), values))
+    require(len(patterns)==1, message)
+    pattern = patterns.pop()
+    # Units can live in their own register field. Interpret a recognized physical
+    # unit only for scalar values, never a free-form description of the outcome.
+    if len(values)==1 and not values[0].endswith("%") and text(item.get("unit")):
+        normalized = numeric_view("1 "+item["unit"])
+        if article._UNIT.fullmatch(normalized[1:]):
+            unit = next(c[-1] for c,_,_ in article._block_cues(normalized) if c[0]=="unit")
+            require(pattern[0][2] in ("", unit), tag+": registered value and unit conflict.")
+            pattern = (pattern[0][:2]+(unit,)+pattern[0][3:],)
+    if item.get("source_quote"):
+        # A scalar register may put the unit or inequality only in the source
+        # passage. Keep those cues for the later manuscript or figure comparison.
+        options = set(_signatures(_blocks(evidence_text(item["source_quote"])), values))
+        options = {s for s in options if all(not a or a==b for x,y in zip(pattern,s) for a,b in zip(x,y))}
+        require(len(options)==1, tag+": value and logged source_quote disagree or are ambiguous. "
+                "Quote the complete comparison, including the unit and ordered operands.")
+        pattern = options.pop()
+    return values, pattern
+
+
+def check_measurement(tag, item, finding, blocks, position):
+    """Check the register against the cited log occurrence and the finding, if numerical."""
+    values, pattern = _registered(tag, item)
+    require(pattern in _signatures(blocks, values, position),
+            tag+": source_quote must include the complete logged comparison, unit and ordered operands.")
+    if not (Counter(values) - _extract_numeric_tokens(finding)):
+        require(pattern in _signatures(_blocks(evidence_text(finding)), values),
+                tag+": finding changes the logged comparison, unit, statistic or ordered operands.")
+
+
 def _verify_numeric(tag, row, evidence, documents, index):
     quotations = row.get("quotes", [row])
     require(isinstance(quotations, list) and quotations and
@@ -274,6 +434,8 @@ def _verify_numeric(tag, row, evidence, documents, index):
     original = evidence["numeric"][tag]
     automatic = not isinstance(original, dict)
     positions, values, visual = [], {}, Counter()
+    measured = not automatic and evidence.get("approval_version") == 1
+    contexts = []
     for item in quotations:
         fields(item, ("file","quote"), tag+" check the revised comparison")
         if documents is None:  # Prior sealed round, whose text may since have been revised.
@@ -281,7 +443,17 @@ def _verify_numeric(tag, row, evidence, documents, index):
         source = documents.get(item["file"])
         require(source is not None, tag+": unknown or missing revised source.")
         if isinstance(source,str):
-            found, position = _quoted_span(source, item, tag, automatic, index)
+            if measured:
+                # Keep the automatic-alert index in the original document coordinate system.
+                cache = index.setdefault(("registered", item["file"]), {})
+                if not cache:
+                    cache["text"] = evidence_text(getattr(source, "markdown", source))
+                    cache["index"] = {}
+                masked, local = cache["text"], cache["index"]
+                found, position = _quoted_span(masked, item, tag, automatic, local)
+                contexts.append((local[position[0]], position))
+            else:
+                found, position = _quoted_span(source, item, tag, automatic, index)
             values.update(found)
             positions.append(position)
         else:
@@ -289,6 +461,8 @@ def _verify_numeric(tag, row, evidence, documents, index):
             found = _extract_numeric_tokens(item["quote"])
             require(found, tag+": include a measured value in the quotation.")
             visual.update(found)
+            if measured:
+                contexts.append((_blocks(evidence_text(item["quote"])), None))
     if documents is None:
         return
     if not automatic:
@@ -296,6 +470,11 @@ def _verify_numeric(tag, row, evidence, documents, index):
             expected = _extract_numeric_tokens(original["value"])
             require(expected and not (expected-Counter(values.values())-visual),
                     tag+": cited text omits the original value. Justify and approve a correction.")
+            if measured:
+                numbers, pattern = _registered(tag, original)
+                require(any(pattern in _signatures(blocks, numbers, position) for blocks,position in contexts),
+                        tag+": preserve the comparison, units, statistic and ordered operands together "
+                        "in one passage, or justify and approve a correction.")
         return
     operands = evidence.get("numeric_operands",{}).get(tag)
     require(operands and operands.get("after_sources") and len(operands["after_sources"]) == len(operands["after"]),
@@ -312,9 +491,66 @@ def _verify_numeric(tag, row, evidence, documents, index):
         fields(row, ("false_positive",), tag+" explain why the automatic cue is a false alarm")
 
 
+def _hold_audit(decision, evidence, documents):
+    """Track unresolved original claims separately from new experimental retirements."""
+    from ms_adjudication import copied_claims
+
+    held = dict(evidence.get("holds", {}))
+    rows = decision.get("holds", {})
+    exact(rows, held, "Resolve each scientific hold from the original review")
+    rows = dict(rows)
+    # A retired assertion may be quoted solely to explain its correction.
+    # Apply the same visible-context rule to this explicitly identified use.
+    retired = decision.get("retirements", {})
+    for tag, statement in evidence.get("retired_statements", {}).items():
+        if isinstance(retired,dict) and isinstance(retired.get(tag),dict) and retired[tag].get("status")=="context":
+            key = "retired:"+tag
+            held[key] = dict(statement=statement)
+            rows[key] = dict(retired[tag], status="qualified")
+    problems = []
+    for tag, row in rows.items():
+        fields(row, ("reason","search","approval"), tag+" check every original and revised occurrence")
+        status = row.get("status")
+        require(status in ("removed","corrected","qualified","supported","hold"),
+                tag+": account for the original scientific hold.")
+        if status=="hold":
+            problems.append(tag)
+            continue
+        if status!="removed":
+            fields(row, ("file","quote","evidence"), tag+" justify the new disposition")
+        if status=="qualified":
+            fields(row, ("qualifier",), tag+" give the visible qualification")
+        if documents is None:
+            continue
+        paragraphs = [p for doc in documents.values() if isinstance(doc,str) for p in doc.split("\n\n")]
+        repeats = [p for p in paragraphs if copied_claims(p, {tag:held[tag]})]
+        if status in ("removed","corrected"):
+            require(not repeats, tag+": the held statement remains visible. Qualify or substantiate it.")
+            # A claim matrix may only paraphrase the source. Flag an entirely
+            # unchanged set of passages even if there is no literal statement.
+            examples = [x for x in held[tag].get("examples", []) if len(x.split()) >= 2]
+            require(not examples or not all(any(_literal(x).search(p) for p in paragraphs) for x in examples),
+                    tag+": original passages remain visible. Audit the retained claim.")
+        if status=="removed":
+            continue
+        source = documents.get(row["file"])
+        quote = visible_quote(row["quote"])
+        require(isinstance(source,str) and len(quote.split())>=2 and _literal(quote).search(source),
+                tag+": quote the visible revised claim.")
+        cited = [p for p in source.split("\n\n") if _literal(quote).search(p)]
+        require(not repeats or any(p in repeats for p in cited),
+                tag+": locate the retained statement at its actual occurrence.")
+        if status=="qualified":
+            limit = visible_quote(row["qualifier"])
+            require(len(limit.split())>=2 and limit not in quote and quote not in limit and
+                    all(_literal(limit).search(p) for p in cited + repeats),
+                    tag+": qualify each retained occurrence in its own paragraph.")
+    return problems
+
+
 def audit(decision, evidence, unmatched, documents=None):
     """Verify what can be checked mechanically. Scientific meaning needs a source reviewer."""
-    problems = []
+    problems = _hold_audit(decision, evidence, documents) if evidence.get("approval_version")==1 else []
     if unmatched:
         fields(decision, ("counterparts",), "Explain the unresolved counterparts, additions and removals")
     checks = decision.get("numeric",{})
@@ -349,9 +585,17 @@ def audit(decision, evidence, unmatched, documents=None):
         exact(rows,targets,"Account for "+key)
         for tag,item in rows.items():
             fields(item, ("reason","search","approval"), tag+" check prose, figures and companions")
-            require(item.get("status") in ("removed","hold"), tag+": verify withdrawal or hold.")
+            context = (key=="retirements" and evidence.get("approval_version")==1 and
+                       tag in evidence.get("retired_statements", {}) and item.get("status")=="context")
+            require(context or item.get("status") in ("removed","hold"), tag+": verify withdrawal or hold.")
             if item["status"]=="hold":
                 problems.append(tag)
+            elif not context and key=="retirements" and documents and tag in evidence.get("retired_statements", {}):
+                from ms_adjudication import copied_claims
+                claim = {tag:dict(statement=evidence["retired_statements"][tag])}
+                require(not any(copied_claims(p, claim) for doc in documents.values() if isinstance(doc,str)
+                                for p in doc.split("\n\n")),
+                        tag+": retired statement still visible. Remove the assertion or hold the release.")
     return problems
 
 
@@ -382,7 +626,48 @@ def visible_sources(files):
     return sources
 
 
-def reader_jobs(answers, gate, figure):
+def opening_material(roster, reference, first):
+    """Derive and freeze the opening actually available in the revised reader packet."""
+    manual = reference.get("openings", {})
+    require(isinstance(manual, dict) and manual.keys() <= set(advance.OPENINGS),
+            "Use openings only for title, abstract and figure source ranges.")
+    source = next((f for f in roster if f["role"]=="main"), None)
+    if not source:
+        require(not manual, "Verify opening ranges in a reader-facing main Markdown file.")
+        return {stage:dict(unavailable="No verified main Markdown render.") for stage in advance.OPENINGS}
+    main = read_text_utf8(Path(source["path"]))
+    scope = dict(dispatch_version=4, sections=sections([source], allow_empty=True))
+    detected = advance.detected_openings(scope, main)
+    lines = main.splitlines()
+    result = {}
+    for stage in advance.OPENINGS:
+        kind = "caption" if stage=="figure" and first else "text"
+        if stage in manual:
+            row = manual[stage]
+            if isinstance(row, dict) and "unavailable" in row:
+                exact(row, ("unavailable",), stage+" unavailable opening")
+                fields(row, ("unavailable",), stage+" unavailable opening")
+                result[stage] = dict(row)
+                continue
+            exact(row, (kind, "lines", "confirmed"), stage+" revised opening")
+            fields(row, (kind, "confirmed"), stage+" revised opening")
+            item = dict(row)
+        elif stage in detected and (stage!="figure" or first):
+            start, end = detected[stage]
+            item = {kind:"\n".join(lines[start-1:end]).strip()}
+        elif (stage=="figure" and not first and stage not in detected
+              and not any(f["role"]=="figure" for f in roster)):
+            item = dict(absent="No detected or declared first display.")
+        else:
+            item = dict(unavailable="Supply and verify this opening before a complete retest.")
+        if kind=="caption" and kind in item:
+            item["source"] = first
+        result[stage] = item
+    advance.opening_sources(scope, result, main)
+    return result
+
+
+def reader_jobs(answers, gate, figure, *, openings=None):
     """Reapply the opening, connected account, contribution and recall contracts."""
     require(isinstance(answers,dict) and answers.keys()<=set(FRESH),"Unexpected retest role.")
     jobs = []
@@ -390,7 +675,8 @@ def reader_jobs(answers, gate, figure):
         require(response.get("gate")==gate,tag+": stale retest.")
         if tag=="figure" and "absent" in response:
             exact(response, ("gate","absent"), "Absent figure")
-            require(not figure and text(response["absent"]), "Verify the absent figure.")
+            require(not figure and text(response["absent"]) and
+                    (openings is None or "absent" in openings["figure"]), "Verify the absent figure.")
             continue
         fields(response, ("agent",), tag+" reader")
         require(response["agent"]==response["agent"].strip(),tag+": supply a clean identity.")
@@ -398,12 +684,19 @@ def reader_jobs(answers, gate, figure):
         job = dict(id=tag, worker=response["agent"])
         if tag in advance.OPENINGS:
             job["opening_read"] = dict(stage=tag)
+            if openings is not None:
+                item = openings[tag]
+                job["opening_material"] = visible_quote(item.get("text", item.get("caption", "")))
         else:
             job.update(whole_read=True,after_account=True)
             story.validate_reader(job,response)
-        advance.validate_reader(job,response,None)
-        if tag=="figure" and figure and response["opening"]["complete"]:
-            require(response["opening"].get("rendered") in figure, "Identify the revised figure shown to the reader.")
+        advance.validate_reader(job,response,openings)
+        if tag=="figure" and response["opening"]["complete"]:
+            shown = response["opening"].get("rendered")
+            if openings is not None:
+                require(shown==openings[tag].get("source"), "Identify the revised figure shown to the reader.")
+            elif figure:
+                require(shown in figure, "Identify the revised figure shown to the reader.")
         jobs.append(job)
     return jobs
 
@@ -425,8 +718,12 @@ def assess(jobs, answers, decision, main):
             expected.append(key)
             row = grades.get(key)
             fields(row, ("basis",), key+" revised evidence")
-            if main is not None and row["verdict"]=="pass":
-                require(row["basis"] in main, key+": cite a verbatim anchor in the revised main text.")
+            if row["verdict"]=="pass":
+                if main is not None:
+                    require(row["basis"] in main, key+": cite a verbatim anchor in the revised main text.")
+                if "opening_material" in job:
+                    require(re.search(r"\w", row["basis"]) and _literal(row["basis"]).search(job["opening_material"]),
+                            key+": cite a visible phrase from this revised opening.")
             if prefix=="comprehension":
                 story.validate_check(key,row,response)
             else:

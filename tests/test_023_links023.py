@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_manuscript_studio import run_cli
+from test_manuscript_studio import preview_fixture, run_cli
 
 NOTES = "See Supplementary Note 2 before Supplementary Note 1."
 TABLES = "See Supplementary Table 2 before Supplementary Table 1."
@@ -21,13 +21,13 @@ class LinkRemaps(unittest.TestCase):
             s.write_text("# Supplement\n\n" + appendix + "\n", encoding="utf-8")
             args = ("--draft", str(d), "--supp", str(s), *flags)
             original = d.read_bytes(), s.read_bytes()
-            call = run_cli("renumber", *args)
+            call = preview_fixture("renumber", *args)
             self.assertEqual(call.returncode, int(refuse), call.stdout + call.stderr)
             if refuse:
                 self.assertEqual(original, (d.read_bytes(), s.read_bytes()))
                 return
             result = d.read_bytes(), s.read_bytes()
-            again = run_cli("renumber", *args)
+            again = preview_fixture("renumber", *args)
             self.assertEqual(0, again.returncode, again.stderr)
             self.assertEqual(result, (d.read_bytes(), s.read_bytes()))
             return d.read_text(encoding="utf-8"), s.read_text(encoding="utf-8")

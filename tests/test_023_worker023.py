@@ -91,9 +91,13 @@ class WorkerReceipts(unittest.TestCase):
         w.call("review-advance")
         w.fill()
         w.hierarchy()
-        self.blocked(w, 6, "prior work")
         file = w.d / "hierarchy.json"
         hierarchy = review.read(file)
+        hierarchy.pop("prior_gap")
+        hierarchy.update(checks=[search["id"]], prior_work={
+            "C1": dict(status="verified", records=[search["id"]+":1"], reason="Checked prior work.")})
+        fixture.save(file, hierarchy)
+        self.blocked(w, 6, "prior work")
         hierarchy.update(checks=[], prior_gap="Previous decision was visible.",
                          prior_work={"C1": dict(status="gap", records=[], reason="No independent search.")})
         fixture.save(file, hierarchy)

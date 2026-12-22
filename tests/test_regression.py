@@ -33,7 +33,9 @@ class Comparison(unittest.TestCase):
         self.main=self.home/"first paper.md"
         self.supp=self.home/"support.md"
         self.fig=self.home/"plot.png"
-        self.old="## Introduction\n\nA worked example.\n\n## Results\n\nThe rate was 3 in 20.\n"
+        self.old=("# Matched cohorts\n\n## Abstract\n\nThe matched rates differed.\n\n"
+                  "## Introduction\n\nA worked example.\n\n## Results\n\nThe rate was 3 in 20.\n"
+                  "\n**Figure 1. Matched groups.**\n")
         self.main.write_text(self.old,encoding="utf-8")
         self.supp.write_text("## Notes\n\nThe comparator was matched.")
         self.fig.write_bytes(b"\xff\x01\x02")
@@ -59,12 +61,22 @@ class Comparison(unittest.TestCase):
         return self.call("regression-plan",*self.args,*args)
 
     def key(self):
-        quote=self.main.read_text(encoding="utf-8").splitlines()[0]
-        write(self.root/f"key-{self.round}.json",
-              dict({k:"Revised "+k for k in (*deep.story.PARTS,*deep.advance.QUESTIONS)},quote=quote))
+        lines=self.main.read_text(encoding="utf-8").splitlines()
+        key=dict({k:"Revised "+k for k in (*deep.story.PARTS,*deep.advance.QUESTIONS)},quote=lines[0])
+        if lines[0] in ("# Fixture", "# Evidence"):
+            key["openings"]=dict(abstract=dict(text=lines[2], lines=[3,3], confirmed="Unheaded summary."))
+            if lines[0]=="# Fixture":
+                opening=rg.load(self.root,"plan.json").get("opening_figure")
+                kind="caption" if opening else "text"
+                if opening or "→" in lines[4]:
+                    key["openings"]["figure"]={kind:lines[4], "lines":[5,5], "confirmed":"Checked figure."}
+        write(self.root/f"key-{self.round}.json",key)
 
     def start(self):
-        self.main.write_text(self.old+f"\nAdditional context, revision {self.round}.\n")
+        paper=self.old
+        if not any(f["role"]=="figure" for f in rg.load(self.root,"plan.json")["files"]):
+            paper=paper.replace("**Figure 1. Matched groups.**","")
+        self.main.write_text(paper+f"\nAdditional context, revision {self.round}.\n")
         self.key()
         status=self.call("regression-open")
         self.folder=self.root/f"round-{self.round}"
@@ -78,8 +90,12 @@ class Comparison(unittest.TestCase):
         for role in rg.FRESH:
             row=dict(agent=f"new-{self.round}-{role}",gate=self.draft["gate"],exposure="blind",history="unseen")
             if role in deep.advance.OPENINGS:
+                item=self.draft["evidence"].get("openings",{}).get(role,{})
+                if "absent" in item:
+                    receipts[role]=dict(gate=row["gate"],absent="No first display in this revision.")
+                    continue
                 row["opening"]=dict(stage=role, complete=True, unclear=[],breakdown="No difficulty.",
-                    rendered=next(iter(self.draft["evidence"]["figure"]),None),
+                    rendered=self.draft["evidence"].get("first_figure") if role=="figure" else None,
                     answers={k:"My inference about "+k for k in deep.advance.OPENINGS[role]})
             else:
                 row["readback"]=dict(account="Controls require a matched comparison.",breakdown="No gap.",
@@ -127,12 +143,17 @@ class Comparison(unittest.TestCase):
         if "components" in self.draft:
             data["checks"]["readability"]["hierarchy"]="The controls support the comparison."
             data["assessments"]={}
+            openings=self.draft["evidence"].get("openings",{})
+            if "absent" in openings.get("figure",{}):
+                data["fresh"].pop("figure",None)
             data["counterparts"]="Confirmed headings and checked both versions for missing support."
             for tag in data["fresh"]:
                 parts = ({"opening":deep.advance.OPENINGS[tag]} if tag in deep.advance.OPENINGS else
                          {"comprehension":deep.story.TESTS,"advance":deep.advance.TESTS})
                 for prefix, names in parts.items():
-                    data["assessments"][prefix+":"+tag] = dict(verdict="pass",basis=self.main.read_text(encoding="utf-8").splitlines()[0],
+                    item=openings.get(tag,{})
+                    basis=item.get("text",item.get("caption",self.main.read_text(encoding="utf-8").splitlines()[0]))
+                    data["assessments"][prefix+":"+tag] = dict(verdict="pass",basis=rg.revision.visible_quote(basis.splitlines()[0]),
                         assessment={key:dict(reason="Explained the "+key,grade="clear") for key in names})
             for field,items in (("retirements",self.locked["evidence"]["retired"]),
                                 ("withdrawals",self.locked["evidence"]["protected"])):
@@ -146,6 +167,8 @@ class Comparison(unittest.TestCase):
         self.decision=self.folder/"decision.json"
         if (self.run_dir/"deep"/"theses.json").exists():
             data.update(direction="incumbent",alignment="Verified the original question.")
+        if self.locked.get("lock_id"):
+            data["lock_id"]=self.locked["lock_id"]
         write(self.decision,data)
         return data
 

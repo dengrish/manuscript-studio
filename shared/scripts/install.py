@@ -113,15 +113,24 @@ def _same_location(a: Path, b: Path) -> bool:
         return False
 
 
+def _direct_link(src: Path, dst: Path) -> bool:
+    """Matching the resolved endpoint alone could remove an unrelated link."""
+    target = dst.parent / os.readlink(dst)
+    return (target.name == src.name and _same_location(target.parent, src.parent)
+            and _same_location(dst, src))
+
+
 def _inspect_link(src: Path, dst: Path) -> tuple[str, str]:
     """Return (state, detail) without mutating disk.
 
     States: 'ok', 'missing', 'broken_symlink', 'other_symlink', 'non_symlink'.
     """
     if dst.is_symlink():
+        if dst.name == src.name and _same_location(dst.parent, src.parent) and dst.exists():
+            return "ok", f"ok (already installed in place): {dst}"
         if not dst.exists():
             return "broken_symlink", f"broken symlink: {dst} -> {os.readlink(dst)}"
-        if _same_location(dst, src):
+        if _direct_link(src, dst):
             return "ok", f"ok (already linked): {dst} -> {src}"
         return "other_symlink", f"live third-party symlink: {dst} -> {os.readlink(dst)}"
     if dst.exists():
@@ -229,7 +238,7 @@ def _plan_uninstall(plan: list[tuple[str, Path, Path]]) -> list[tuple[str, str, 
     for name, src, dst in plan:
         if dst.name == src.name and _same_location(dst.parent, src.parent):
             continue  # In-place checkout, even if a source skill is itself a link.
-        if dst.is_symlink() and dst.exists() and _same_location(dst, src):
+        if dst.is_symlink() and dst.exists() and _direct_link(src, dst):
             ops.append((name, "unlink", src, dst, f"removed: {dst}"))
     for name, src, dst in _retired_links(plan):
         ops.append((name, "unlink", src, dst, f"removed retired skill link: {dst}"))

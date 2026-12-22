@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_manuscript_studio import run_cli
+from test_manuscript_studio import preview_fixture, run_cli
 
 ORDER = "See Supplementary Table 2 then Supplementary Table 1.\n\n"
 BIB = "\n\n## References\n\n1. Alpha\n\n2. Beta\n"
@@ -30,14 +30,14 @@ class Numbering(unittest.TestCase):
     def apply(self, *args, fail=False):
         cmd = ["renumber", "--draft", str(self.d), "--json", *map(str, args)]
         before = self.snapshots()
-        result = run_cli(*cmd)
+        result = preview_fixture(*cmd)
         self.assertEqual(result.returncode, int(fail), result.stderr + result.stdout)
         if fail:
             self.assertTrue(result.stderr)
             self.assertEqual(before, self.snapshots())
             return
         once = self.snapshots()
-        again = run_cli(*cmd)
+        again = preview_fixture(*cmd)
         self.assertEqual(again.returncode, 0, again.stderr + again.stdout)
         self.assertEqual(once, self.snapshots())
 

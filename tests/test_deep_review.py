@@ -26,7 +26,7 @@ import ms_position as pos
 def position_package():
     return dict(screen={k:dict(status="finalist" if k in ("incumbent","hidden") else "reject",
                                reason="Compared the measured effects.",claims=["C1"],close_call=False) for k in pos.LENSES},
-                finalists={k:dict({a:"Fixture "+k+" "+a for a in pos.BRIEF},claims=["C1"])
+                finalists={k:dict({a:"Fixture "+k+" "+a for a in pos.BRIEF},claims=["C1"],roles=[])
                            for k in ("incumbent","hidden")})
 
 
@@ -61,6 +61,8 @@ class Workflow(unittest.TestCase):
         for tier,path in zip(review.TIERS,self.inputs):
             text=[f"{tier} evidence for {dst}, {i+1} observations."
                   for i,(src,dst) in enumerate(self.transfers) if tier==src]
+            if tier == "main":
+                text[-1] += " A → B."
             path.write_text("# Fixture\n\n"+"\n\n".join(text)+"\n",encoding="utf-8")
         self.before={p:p.read_bytes() for p in self.inputs}
         self.root=self.home/"manuscript_reports"
@@ -93,7 +95,8 @@ class Workflow(unittest.TestCase):
         save(self.d/"advance.json",dict(reference={p:"Private answer "+p for p in advance.QUESTIONS},
              blocks=[block], title={"text":lines[0]},
              abstract={"text":lines[1],"lines":[3,3],"confirmed":"Unheaded abstract."},
-             figure={"text":lines[-1],"lines":[5,5],"confirmed":"Inline fixture figure."}))
+             figure=({"text":lines[-1],"lines":[5,5],"confirmed":"Inline fixture figure."}
+                     if "→" in lines[-1] else {"absent":"Text-only fixture."})))
 
     def hierarchy(self):
         prior = {}
@@ -101,9 +104,9 @@ class Workflow(unittest.TestCase):
         if self.p.get("dispatch_version",0)>=3:
             prior["prior_work"]={"C1":dict(status="verified", records=["W5-0001:1"],
                                             reason="The prior comparator shows the baseline.")}
-            if self.p["workers"] == 1:
+            if self.p["workers"] <= 4:
                 checks = []
-                prior["prior_gap"] = "The coordinator knew the private answers."
+                prior["prior_gap"] = "No independent priority reader was available."
                 prior["prior_work"]["C1"] = dict(status="gap", records=[], reason=prior["prior_gap"])
         save(self.d/"hierarchy.json",dict(**prior,
             roles={k:dict(account="Evidence for "+k, placement="Keep the qualifier.",
@@ -117,10 +120,12 @@ class Workflow(unittest.TestCase):
             hierarchy=(review.read(self.d/"hierarchy.json") if (self.d/"hierarchy.json").exists()
                        else {"roles":{k:{} for k in advance.ROLES}})
             roles["role_claims"]={k:["C1"] for k in advance.ROLES if "absent" not in hierarchy["roles"][k]}
+        key = review.read(self.d/"advance.json") if (self.d/"advance.json").exists() else {}
+        figure_action = "add" if "absent" in key.get("figure", {}) else "replace"
         save(self.d/"presentation.json",dict(**roles,
             abstracts={k:"A complete alternative based on "+k for k in advance.VERSIONS},
             abstract_claims={k:["C1"] for k in advance.VERSIONS},budget="Test venue has no cap.", illustration=dict(
-                {k:"Verified "+k for k in advance.ILLUSTRATION},decision="replace",claims=["C1"])))
+                {k:"Verified "+k for k in advance.ILLUSTRATION},decision=figure_action,claims=["C1"])))
 
     def defer_all(self):
         save(self.d/"receipts.json", {r["card"]:dict(state="deferred", reason="Out of scope for this revision.")
@@ -161,6 +166,8 @@ class Workflow(unittest.TestCase):
                 scope="All years", limits="Synthetic sources only", fallback="None needed",
                 outcome="passage", account="Read prior comparator", source="MOCK:1", version="v1",
                 published="2024", locator="Section 2")])
+            if j.get("ingest_after_lock"):
+                receipt["searches"][0]["phase"]="first"
         if "whole_read" in j:
             if not j["worker"]:
                 receipt.update(exposure="compromised")
@@ -194,7 +201,7 @@ class Workflow(unittest.TestCase):
                                  fidelity="Accurate",mechanism="Worked example")
                 if self.p.get("dispatch_version",0)>=3:
                     if target=="hierarchy":
-                        if self.p["workers"] == 1:
+                        if self.p["workers"] <= 4:
                             check.update(verdict="hold", reason="No independent prior-work check.")
                         else:
                             check["priority_scope"]="verified"
@@ -202,7 +209,8 @@ class Workflow(unittest.TestCase):
                         order=list(audit.CANDIDATES)
                         check.update(blind=True,order=order if target=="competition" else order[::-1])
                     if target=="shorter":
-                        check.update(blind=True,order=["original","shorter"])
+                        check.update(blind=True,order=["original","shorter"],preserved=True,
+                                     fidelity="Inference and null result preserved.")
                 if target.startswith("abstracts"):
                     versions=[*advance.originals(review.read(self.d/"advance.json")),*advance.VERSIONS]
                     check.update(order=versions if target=="abstracts" else versions[::-1],
@@ -296,7 +304,8 @@ class Workflow(unittest.TestCase):
             for row in rows:
                 src=self.p["blocks"][row["ids"][0]]["tier"]
                 text+="\n### ["+row["card"]+"] Transfer evidence\n"
-                fields=["HIGH",src+"_to_"+row["to"],row["claim"],"proposed","none","none","Test support.",
+                target = str(self.inputs[review.TIERS.index(src)]) + " :: " + row["claim"]
+                fields=["HIGH",src+"_to_"+row["to"],target,"proposed","none","none","Test support.",
                         "Transfer "+row["claim"],"VERIFIED — Checked by fixture." if final else "Pending"]
                 for key,val in zip(ms_reports.REQUIRED_CARD_FIELDS,fields):
                     text+=f"- **{key}:** {val}\n"
@@ -395,7 +404,14 @@ class Workflow(unittest.TestCase):
             with self.assertRaises(ValueError):
                 advance.validate_reader(entry,row,key)
 
+    def with_protected_statement(self):
+        main = self.inputs[0]
+        self.before[main] = self.before[main].replace(
+            b"1 observations.", b"1 observations. The estimate increased. The effect was uncertain.")
+        main.write_bytes(self.before[main])
+
     def test_contribution_and_opening_fail_independently_of_body(self):
+        self.with_protected_statement()
         self.plan(100,"--parallel",20)
         early=self.batch()
         whole,abstract=early[0],early[3]
@@ -558,7 +574,7 @@ class Workflow(unittest.TestCase):
         path=self.d/"inbox"/(job["id"]+".json")
         save(path,row)
         self.assertIn("unidentified",self.call("review-advance",fail=True))
-        row["checks"]["hierarchy"].update(verdict="hold",reason="No supported distinct advance.")
+        row["checks"]["hierarchy"].update(verdict="hold",reason="No supported distinct advance.", priority_scope="gap")
         save(path,row)
         self.call("review-advance")
         self.publish(True)
@@ -723,6 +739,7 @@ class Workflow(unittest.TestCase):
         self.assertTrue(self.call("archive-round","--label","reviewed","--json")["moved_files"])
 
     def test_convergence_requires_current_sealed_pass(self):
+        self.with_protected_statement()
         self.complete(20)
         go=lambda blocked: self.call("archive-round","--label","Converged","--json",fail=blocked)
         self.inputs[0].write_text("Revised manuscript.")
@@ -1086,6 +1103,8 @@ class Workflow(unittest.TestCase):
         for i,(src,dst) in enumerate(self.transfers,1):
             card=f"CUT-{i:02}"
             phrase=f"{src} evidence for {dst}, {i} observations."
+            if i == 2:
+                phrase += " A → B."
             if dst=="archive":
                 lines["archive"].extend([f"## [{card}] Example","### Verbatim Shelved Content"])
             if src=="archive":
@@ -1853,6 +1872,7 @@ First column.
         self.assertIn(row["keep"],(self.d/"CLARITY.md").read_text(encoding="utf-8"))
 
     def test_priorities_are_anchored_and_coherence_is_sealed(self):
+        self.with_protected_statement()
         self.verdicts({"CUT-01":"hold"})
         self.publish(True,skip=["CUT-01"])
         path=self.d/"priorities.json"
@@ -1866,7 +1886,10 @@ First column.
             self.call("review-finish",fail=True)
         save(path,dict(data,top=[item],coherent=False,combined="The two openings conflict."))
         self.assertFalse(self.call("review-finish")["coherent"])
-        self.assertIn(item["why"],(self.d/"SUMMARY.md").read_text(encoding="utf-8"))
+        brief = (self.d/"SUMMARY.md").read_text(encoding="utf-8")
+        self.assertIn(item["why"],brief)
+        self.assertIn("03_prune_cut.md",brief)
+        self.assertIn("[Check](inbox/W8-",brief)
         self.assertIn("conflicts",self.call("archive-round","--label","converged",fail=True))
         save(path,data)
         self.call("review-finish","--check",fail=True)

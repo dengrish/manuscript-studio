@@ -114,7 +114,7 @@ class ReportCoverage(unittest.TestCase):
         self.drafts(w)
         name = review.REPORTS["ms-prune"]
         field = "Target:** "
-        original = field+w.rows[0]["claim"]
+        original = field+str(w.inputs[0])+" :: "+w.rows[0]["claim"]
         ambiguous = field+w.inputs[0].name+" :: Results"
         exact = field+str(w.inputs[0])+" :: Results"
         replace(w.d/"drafts"/name, original, ambiguous)
@@ -230,7 +230,7 @@ class ReportCoverage(unittest.TestCase):
 
     def test_historical_only_uses_versioned_seal(self):
         # Exercise the historical digest path independently of current reader rules.
-        for version in (0, 2):
+        for version in (0, 2, 3):
             w = self.workflow()
             w.plan()
             plan = review.read(w.d/"plan.json")
@@ -291,6 +291,24 @@ class ReportCoverage(unittest.TestCase):
             self.assertTrue(result["historical_only"])
             self.assertNotIn("eligible_theses", result)
             self.assertEqual(result, w.call("review-status"))
+            inventory = w.call("inventory", "--strict", "--json")
+            self.assertTrue(inventory["historical_record"]["historical_only"])
+            self.assertEqual(inventory["totals"]["proposed"], 0)
+            self.assertFalse(inventory["polish_only_eligible"])
+            from test_manuscript_studio import run_cli
+            def compare():
+                return run_cli("compare-runs", "--run", str(w.r), "--strict", "--json")
+            checked = compare()
+            self.assertEqual(checked.returncode, 0)
+            self.assertEqual(json.loads(checked.stdout)["runs"][0]["source"], "historical")
+            report = w.r/review.REPORTS["ms-prune"]
+            original = report.read_bytes()
+            replace(report, "Transfer evidence", "Altered title")
+            self.assertIn("Historical reports changed", w.call("inventory", "--strict", "--json", fail=True))
+            corrupt = compare()
+            self.assertEqual(corrupt.returncode, 1)
+            self.assertFalse(json.loads(corrupt.stdout)["runs"][0]["active_card_count"])
+            report.write_bytes(original)
             w.call("review-finish", fail=True)
             with self.assertRaisesRegex(ValueError, "Historical"):
                 review.close(w.d, plan, True)

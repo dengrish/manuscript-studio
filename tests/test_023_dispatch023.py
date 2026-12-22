@@ -22,7 +22,7 @@ class Dispatch(unittest.TestCase):
                 for path in (data, a, b):
                     path.write_text("A1. Fixture", encoding="utf-8")
                 w.plan(size, "--external", a, "--external", b, "--evidence", data, "--parallel", size)
-                self.assertEqual(w.p["dispatch_version"], 3)
+                self.assertEqual(w.p["dispatch_version"], 4)
                 for job in w.p["jobs"]:
                     if job["wave"] == 8:
                         self.assertTrue(job["inputs_pending"])
@@ -38,7 +38,7 @@ class Dispatch(unittest.TestCase):
                 card = """### [EXT-01] Check the cohort
 - **Priority:** HIGH
 - **Category:** prose_clarity
-- **Target:** Results
+- **Target:** draft β.md :: Results
 - **Status:** proposed
 - **Depends On:** none
 - **Potential Conflicts:** none

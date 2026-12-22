@@ -208,14 +208,15 @@ class SnapshotRecovery(unittest.TestCase):
         self.assertEqual(self.draft.read_bytes(), b"later")
 
     @unittest.skipIf(os.name == "nt", "POSIX links")
-    def test_renumber_retains_lock_through_private_recovery(self):
+    def test_restore_retains_linked_draft_lock_through_private_recovery(self):
         docs = self.root / "docs"
         docs.mkdir()
         alias = docs / "draft.md"
         alias.symlink_to(self.draft)
-        refs = self.root / "refs.md"
-        refs.write_bytes(b"1. First.\n2. Second.\n")
-        self.draft.write_bytes(b"# Study\n\nRead [2] then [1].\n")
+        self.snapshot(alias, self.asset)
+        original = self.draft.read_bytes()
+        self.draft.write_bytes(b"edited")
+        self.asset.write_bytes(b"edited asset")
         real = os.replace
 
         def fail(src, dst):
@@ -224,10 +225,15 @@ class SnapshotRecovery(unittest.TestCase):
 
         with patch.object(os, "replace", fail), \
                 patch.object(ms_transaction, "_rollback", side_effect=OSError("cannot roll back")):
-            self.cli("renumber", "--draft", alias, "--refs", refs, "--citations", fail=True)
+            error = self.cli(*self.restore, fail=True)
         recovery, = self.root.glob(".ms-recovery-*")
+        self.assertIn(str(recovery), error)
+        self.assertEqual(self.draft.read_bytes(), original)
+        self.assertEqual(self.asset.read_bytes(), b"edited asset")
+        self.cli("restore", "--backup", recovery, "--dry-run")
         self.lock(docs / "manuscript_reports")
         self.assertIn("LOCKED", self.cli("restore", "--backup", recovery, fail=True))
+        self.assertEqual(self.draft.read_bytes(), original)
         self.assertTrue(alias.is_symlink())
 
     def test_case_variant_legacy_targets_fail_during_preview(self):

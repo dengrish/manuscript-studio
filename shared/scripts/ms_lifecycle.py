@@ -32,7 +32,8 @@ def planning_lock(parent):
 def require_available(root, selected):
     from ms_regression import load
     from ms_reports import comparison_pending
-    present = [p.stat() for p in selected if p.exists()]
+    from ms_core import _snapshot_key
+    targets = {_snapshot_key(p) for p in selected}
     for run in root.parent.parent.iterdir():
         if run == root.parent or run.is_symlink() or not run.is_dir():
             continue
@@ -43,7 +44,7 @@ def require_available(root, selected):
             raise ValueError(f"Inspect the linked comparison first: {run}")
         for entry in load(folder, "plan.json")["files"]:
             path = Path(entry["path"])
-            if path in selected or (path.exists() and any(os.path.samestat(path.stat(), s) for s in present)):
+            if path in selected or _snapshot_key(path) in targets:
                 raise ValueError(
                     f"Pending comparison for {path}. Run regression-status --reports-dir {run} "
                     "to resume, or explicitly retire that plan with regression-abandon --reason.")
@@ -93,7 +94,11 @@ def retire(root, reason):
         verdict = folder / "verdict.json"
         if verdict.exists() or verdict.is_symlink():
             if load(folder, "verdict.json")["state"] != "repair":
-                raise ValueError("Cannot abandon a completed comparison.")
+                # A terminal verdict is sealed before the two output files are
+                # published. Retire a stranded partial publication explicitly.
+                if all((root/name).is_file() and not (root/name).is_symlink()
+                       for name in ("REGRESSION.md","STRENGTHS.md")):
+                    raise ValueError("Cannot abandon a completed comparison.")
     record = dict(reason=reason.strip(), at=datetime.now(timezone.utc).isoformat(),
                   plan_sha256=sha256_file(root / "plan.json"))
     put(root / "abandoned.json", record)

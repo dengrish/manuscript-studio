@@ -62,12 +62,16 @@ class Lifecycle(unittest.TestCase):
         refs = paper.with_name("references.md")
         paper.write_bytes(b"# Study\n\nRead [2] then [1].\n")
         refs.write_bytes(b"1. First.\n2. Second.\n")
-        cmd = [sys.executable, "-B", reg.cli.__file__, "renumber", "--draft", str(paper),
-               "--refs", str(refs), "--citations"]
+        backup = self.other/"backups"/"narrow"
+        self.c.call("snapshot", "--files", paper, refs, "--out", backup, "--json")
+        paper.write_bytes(b"edited")
+        refs.write_bytes(b"revised")
+        cmd = [sys.executable, "-B", reg.cli.__file__, "restore", "--backup", str(backup)]
         r = subprocess.run(cmd, capture_output=True, env=dict(os.environ,PYTHONIOENCODING="cp1252"))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn(b"1. Second",refs.read_bytes())
-        self.assertIn(b"[1] then [2]",paper.read_bytes())
+        self.assertIn(b"Restored 2 file(s)", r.stdout)
+        self.assertEqual(refs.read_bytes(), b"1. First.\n2. Second.\n")
+        self.assertEqual(paper.read_bytes(), b"# Study\n\nRead [2] then [1].\n")
 
     def test_closed_unchanged_plan_cannot_be_reopened(self):
         c = self.c

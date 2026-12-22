@@ -206,6 +206,7 @@ class ArchiveRound(unittest.TestCase):
 
     def test_explicit_decisions_not_approvals_settle_unchanged_review(self):
         w = self.fixture(deep.Workflow)
+        w.with_protected_statement()
         w.complete(20)
         pruning = w.r / deep.review.REPORTS["ms-prune"]
         pruning.write_bytes(pruning.read_bytes().replace(b"Status:** proposed", b"Status:** approved"))

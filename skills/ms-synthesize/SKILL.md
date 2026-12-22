@@ -84,7 +84,7 @@ python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
    - For active verified reports, build `<run_dir>/SYNTHESIS_PLAN.md` before editing. Include three parts.
      1. **Conflict resolution.** Resolve every conflict detected by inventory or independent review. For a disputed cut (CUT or EXT `prune_cut`), run SCR, TOOL or EXT verification before deciding what belongs at Gate 2. A RES proposal supporting its linked CUT transfer has one implementation owner. In four-way comparisons, show the preferred argument, strongest objection, disagreements and any hybrid. Resolve relevant holds and prerequisites before editing.
      2. **Execution order.** Map each proposed or approved `Rec-ID` to Stages 1–5. Route `REV-*`, `TOOL-*`, `OPEN-*`, `EXT-*` and `adjacent_insight` by action. Keep `render_figures` off unless explicitly requested.
-     3. **Budget and safeguards.** List computation, tool patches, snapshots, caps, spelling and the renumbering plan. Include any external files or workbook dependencies that need separate synchronisation.
+     3. **Budget and safeguards.** List computation, tool patches, snapshots, caps, spelling and how to report numbering problems. Include any external files or workbook dependencies that need separate synchronisation.
 
 ### Gate 1 — User Approval & Pre-Edit Safety Snapshot
 For current reviews show `deep/POSITIONING.md`, the preferred scientific claim and its strongest alternatives. Resolve costs, dependencies and lost strengths with the author. Include approval for Stage 1 experiments, compute auditors and contingent comparison readers. In `regression-plan` record `--thesis`, `--authority` and `--approval` where applicable. Name each `--experiment`, its `--tests-claim` targets and any explicit `--optional-experiment` before running analyses. To patch an approved analysis script before Gate 2, include it as both `--companion` and `--stage1-script`.
@@ -128,7 +128,7 @@ Check the joint editorial assessment in `deep/SUMMARY.md` before Gate 1. Treat r
 - For main_to_supplement and supplement_to_main, preserve the full evidence and exact precision. Keep necessary qualifications in Main. Trim redundant copies only after verifying the destination.
 - For archive_to_main and archive_to_supplement, record the prior reason for shelving when known, mark it undocumented otherwise, and verify against current data. Preserve historical text with a restoration entry and CUT ID. Restore methods and citations too.
 - For main_to_archive and supplement_to_archive, follow the verbatim procedure below before removing content. Separate archival moves from direct deletion of filler.
-- In coordinated reviews, record every passed move as applied, deferred or rejected in `deep/receipts.json`. Include any required `retained_claims` and `claim_qualifiers` from the placement protocol. Keep these obligations through every repair. Finish approved transfers in Stage 3 and check receipts after renumbering and after each change.
+- In coordinated reviews, record every passed move as applied, deferred or rejected in `deep/receipts.json`. Include any required `retained_claims` and `claim_qualifiers` from the placement protocol. Keep these obligations through every repair. Finish approved transfers in Stage 3 and check receipts after each change.
 
 ### Scope pruning and archival procedure
 *(Execute before structural/prose edits so cut text is never rewritten.)*
@@ -163,15 +163,14 @@ Load [writing_contract.md](../../shared/references/writing_contract.md) §§2–
 
 ---
 
-### Stage 5 — Final Verification, Renumbering & Optional Figure Rendering
-1. **Check sequential numbering.** With Gate 1 approval, preview any shifted citations, Supplementary Notes and Supplementary Tables. The default `renumber` scope includes `--citations`, `--supp-notes` and `--supp-tables`. Use `--no-supp-tables` or `--no-supp-notes` to skip a family, `--no-reorder-sections` to preserve block order and `--no-supp-citations` for author–year supplements. Use `--citations` alone for citations only. Check the preview before rerunning without `--dry-run`.
+### Stage 5 — Final verification and optional figure rendering
+1. **Check numbering without changing it.** Run the read-only check below. Inspect `HARD_INVARIANTS.sequential_order_issues`, every callout’s target, and any dependent captions, workbooks, figures and supplements. Report original locations and unresolved references. Leave the existing identifiers intact. Do not generate or run a replacement script. If the author supplies corrected files, repeat the evidence and rendering checks.
 
 ```bash
-python3 "<plugin_dir>/shared/scripts/report_tools.py" renumber \
+python3 "<plugin_dir>/shared/scripts/report_tools.py" preflight \
   --draft "<draft_path>" [--supp "<supp_path>" ...] [--refs "<refs_path>"] \
-  --reports-dir "<run_dir>" [--no-supp-citations] [--no-reorder-sections] [--dry-run]
+  --strict-crossrefs --json
 ```
-   For figures and main or Extended Data tables review `HARD_INVARIANTS.sequential_order_issues`. Verify each callout’s original target, caption, notes, image and order independently. Check the rendered result as well as the source. Stop on ambiguous references and document `EXTERNAL_SYNC_REQUIRED` work. Keep manual changes within scope and recheck all companions.
 
 2. **Check the diff.** Enforce verified venue caps and report unresolved requirements.
 ```bash

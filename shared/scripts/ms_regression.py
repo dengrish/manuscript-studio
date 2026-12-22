@@ -155,7 +155,9 @@ def create(root, args):
                 claims = read(deep/"claims.json")["claims"]
                 bundle = dict(quantities={cid:r["quantities"] for cid,r in claims.items() if r["quantities"]},
                               protected=[r for r in read(deep/"placements.json") if r["protected"]])
-                strategy["graph"] = {cid:dict(depends=r["depends"]) for cid,r in claims.items()}
+                bundle["holds"] = revision.initial_holds(review, claims, approved, strategy["claims"])
+                strategy["graph"] = {cid:dict(depends=r["depends"], statement=r["statement"])
+                                     for cid,r in claims.items()}
             if args.authority=="autonomous":
                 require(not any(c["fields"]["Category"].strip("` ")=="full_rearchitecture"
                                 and card_status(c["fields"])=="approved"
@@ -248,7 +250,12 @@ def create(root, args):
                 workers=args.workers, position=strategy, excluded=sorted(blocked), files=files,
                 prior=str(prior) if prior else None, prior_hash=file_hash(prior) if prior else None,
                 backup=str(backup), manifest=file_hash(backup/"manifest.json"), nonce=secrets.token_hex(16))
-    plan.update(preedit=1, stage1_scripts=scripts)
+    plan.update(preedit=1, stage1_scripts=scripts, approval_version=1,
+                inline_opening=bool(frozen and (deep/"advance.json").exists()
+                                    and "text" in (read(deep/"advance.json").get("figure") or {})))
+    initial_reports, reviewers = approval_reports(root, plan)
+    plan["initial_reports"] = sorted(initial_reports)
+    plan["excluded"] = sorted(blocked | reviewers)
     baseline(plan)
     with unpublished(root) as stage:
         saved(stage,"plan.json",plan)
@@ -465,7 +472,7 @@ def judge(decision, excluded, issues, cycle, compromised, retest, verified=None,
         fields(item, ("reason",),axis)
         outcome = item.get("outcome")
         require(outcome in ("better","same","worse","mixed","uncertain"), f"{axis}: missing comparison.")
-        if outcome in ("worse","mixed"):
+        if "tradeoff" in item or outcome in ("worse","mixed"):
             fields(item, ("tradeoff",),axis)
         protected = ("correctness","comprehension") if verified is not None else ("correctness",)
         if outcome=="uncertain" or (axis in protected and outcome in ("worse","mixed")):
@@ -582,13 +589,47 @@ def report(rows, plan, strategy=None):
     return "\n".join(lines)+"\n"
 
 
+def _old_first(plan, originals):
+    if plan.get("inline_opening"):
+        return None
+    return plan.get("opening_figure") or next(iter(originals), None)
+
+
+def _figures(root, plan, cycle):
+    path = root/f"key-{cycle}.json"
+    require(not path.is_symlink(), "Refusing linked figure dispositions.")
+    evidence = dict(figure=[f["id"] for f in plan["files"]
+                            if f["role"]=="figure" and Path(f["path"]).is_file()])
+    freeze_figures(plan, evidence, read(path) if path.exists() else {})
+    return evidence
+
+
+def reader_identity(plan, draft):
+    """Use only the ordered active roster and its opener for recurrence, never the private key."""
+    if not plan.get("approval_version") or plan.get("schema")!=2:
+        return draft["files"]
+    evidence = draft["evidence"]
+    return digest([evidence["first_figure"],
+                   [(tag, draft["files"][tag]) for tag in evidence["reader_files"]["current"]]])
+
+
+def unchanged_packet(root, plan):
+    """A retained copy can be withdrawn from the paper without a byte change."""
+    if files_at(plan["files"])!={f["id"]: f["hash"] for f in plan["files"]}:
+        return False
+    if not plan.get("approval_version") or plan.get("schema")!=2:
+        return True
+    figures = [f["id"] for f in plan["files"] if f["role"]=="figure" and f["hash"]]
+    first = _old_first(plan, figures)
+    figures.sort(key=lambda tag: tag!=first)
+    revised = _figures(root, plan, 0)
+    return revised["figure"]==figures and revised["first_figure"]==first
+
+
 def alignment(root, plan, cycle, evidence=None):
     files = plan["files"]
     if evidence is None:  # The map preview must use the same dispositions as dispatch.
-        key = root/f"key-{cycle}.json"
-        require(not key.is_symlink(),"Refusing linked figure dispositions.")
-        evidence = dict(figure=[f["id"] for f in files if f["role"]=="figure" and Path(f["path"]).is_file()])
-        freeze_figures(plan,evidence,read(key) if key.exists() else {})
+        evidence = _figures(root, plan, cycle)
     old = [f["id"] for f in files if f["role"]=="figure" and f["hash"]]
     if plan.get("opening_figure"):
         old.sort(key=lambda tag: tag!=plan["opening_figure"])
@@ -624,7 +665,12 @@ def alignment(root, plan, cycle, evidence=None):
 def freeze_figures(plan, evidence, reference):
     """Match revised Figure 1 by file ID. All tracked files remain subject to drift checks."""
     original = [f["id"] for f in plan["files"] if f["role"]=="figure" and f["hash"]]
-    previous = plan.get("opening_figure") or next(iter(original), None)
+    previous = _old_first(plan, original)
+    declared = reference.get("openings", {})
+    require(isinstance(declared,dict), "Use openings for verified reading material.")
+    visual = declared.get("figure", {})
+    inline = (plan.get("approval_version") and isinstance(visual,dict) and text(visual.get("text"))
+              and "lines" in visual and text(visual.get("confirmed")))
     changes = reference.get("figure_changes", {})
     require(isinstance(changes,dict) and changes.keys() <= set(original),
             "Use original comparison IDs for figure_changes.")
@@ -636,16 +682,21 @@ def freeze_figures(plan, evidence, reference):
         require("replacement" in change, tag+": give a replacement file ID or null.")
         require(isinstance(change.get("retained",False),bool), tag+": retained must be a Boolean.")
         if change.get("retained"):
-            require(tag==previous and tag in evidence["figure"] and change["replacement"] is not None,
+            require(tag==previous and tag in evidence["figure"] and (change["replacement"] is not None or inline),
                     tag+": retain only a present original opening moved behind a new first figure.")
         else:
             retired.add(tag)
     # Withdrawn and replaced files still have hashes, even if kept off the reader roster.
     figures = [tag for tag in evidence["figure"] if tag not in retired]
     default = changes.get(previous,{}).get("replacement") or previous
-    first = reference.get("first_figure", default if default in figures else next(iter(figures), None))
-    require(first in figures if figures else first is None,
-            "Set first_figure to the comparison ID of the revised first figure.")
+    fallback = default if default in figures else next(iter(figures), None)
+    if plan.get("inline_opening") and not previous:
+        fallback = None
+    first = reference.get("first_figure", fallback)
+    require((first in figures and not inline) or
+            (first is None and (not figures or inline or
+                                (plan.get("inline_opening") and "first_figure" not in reference))),
+            "Set first_figure to the revised rendered opening, or null with a verified inline opening.")
     affected = set(original) - set(figures)
     if previous and first != previous:
         affected.add(previous)
@@ -667,17 +718,21 @@ def open_round(root, plan, cycle, chain, strategy):
     require(current["F1"], "Missing revised main manuscript.")
     for f in files:
         if f["role"]=="companion":
-            require(current[f["id"]], "Missing companion "+f["id"]+". Check the frozen roster.")
+            unused = f["id"] in (strategy or {}).get("unused_scripts", []) and f["hash"] is None
+            require(current[f["id"]] or unused, "Missing companion "+f["id"]+". Check the frozen roster.")
         if f["role"]=="supplement" and f["hash"]:
             require(current[f["id"]], "Missing revised supplement.")
     old = {f["id"]: f["hash"] for f in files}
-    require(current!=old, "No new draft. Do not claim a comparative improvement.")
-    if cycle:
-        last = load(root/f"round-{cycle-1}","draft.json")
-        require(last["files"]!=current, "A repair recheck needs an actual revision.")
+    modern = plan.get("approval_version") and plan.get("schema")==2
+    last = load(root/f"round-{cycle-1}", "draft.json") if cycle else None
+    key = root/f"key-{cycle}.json"
+    require(not key.is_symlink(), "Refusing linked revised reference.")
+    if not modern or not key.exists():
+        require(current!=old, "No new draft. Do not claim a comparative improvement.")
+        require(not last or last["files"]!=current, "A repair recheck needs an actual revision.")
     extra = {}
     if plan.get("schema")==2:
-        reference = read(root/f"key-{cycle}.json")
+        reference = read(key)
         fields(reference, (*revision.story.PARTS,*revision.advance.QUESTIONS,"quote"), "Revised reference")
         require(reference["quote"] in revision.visible_sources(files)["F1"],
                 "Anchor the revised reference in the current article.")
@@ -685,7 +740,20 @@ def open_round(root, plan, cycle, chain, strategy):
         freeze_figures(plan,evidence,reference)
         scopes, components = alignment(root,plan,cycle,evidence)
         extra = dict(components=components,reference=reference,evidence=evidence)
-        tracked = [f["id"] for f in files if f["role"]=="companion"]
+        if modern:
+            # Auditor-only changes still require audit. A retired visual alone cannot open a repair.
+            first = _old_first(plan, [f["id"] for f in files if f["role"]=="figure" and f["hash"]])
+            baseline_packet = dict(files=old, evidence=dict(first_figure=first,
+                                   reader_files=dict(current=evidence["reader_files"]["previous"])))
+            packet = reader_identity(plan, dict(files=current,evidence=evidence))
+            def changed(prior):
+                return packet!=reader_identity(plan,prior) or any(
+                    f["role"]!="figure" and current[f["id"]]!=prior["files"][f["id"]] for f in files)
+            require(changed(baseline_packet), "No new draft. Do not claim a comparative improvement.")
+            require(not last or changed(last), "A repair recheck needs an actual revision.")
+            roster = reader_files(files,"path",evidence["figure"])
+            evidence["openings"] = revision.opening_material(roster, reference, evidence["first_figure"])
+        tracked = [f["id"] for f in files if f["role"]=="companion" and current[f["id"]]]
         if tracked:
             extra["evidence"]["companions"] = tracked
         scope = plan.get("release_scope") or {}
@@ -753,7 +821,7 @@ def read_batch(folder, draft, excluded, previous):
     return responses,pending
 
 
-def experiment_quantities(log, results):
+def experiment_quantities(log, results, *, historical=False):
     """Tie new comparisons to the audited result and the exact passage in its frozen log."""
     from ms_manuscript import _extract_numeric_tokens
     marks = list(position.RESULT.finditer(log))
@@ -778,7 +846,10 @@ def experiment_quantities(log, results):
             passage = dict(file=tag,quote=value["source_quote"])
             if "source_occurrence" in value:
                 passage["occurrence"] = value["source_occurrence"]
-            found, _ = revision._quoted_span(source, passage, tag+" experiment log", False, index)
+            visible = source if historical else revision.evidence_text(source)
+            found, location = revision._quoted_span(visible, passage, tag+" experiment log", False, index)
+            if not historical:
+                revision.check_measurement(tag, value, row["finding"], index[tag], location)
             require(tokens and not (tokens - Counter(found.values())),
                     tag+": quote the complete measured value from its EXPERIMENT_LOG.md passage.")
             covered.update(tokens)
@@ -843,10 +914,17 @@ def _assessed_direction(root, plan):
     require(file_hash(log)==data["log_sha256"], "Experiment log changed. Reassess the scientific direction.")
     source = read_text(log)
     markers = position.outcomes(source)
-    state = position.reconsider(base,markers,data["assessment"],set(plan["excluded"]),
-                                historical=not plan.get("preedit"))
+    modern = plan.get("approval_version") == 1
+    claims = read(deep/"claims.json")["claims"] if modern and "final" in base else None
+    excluded = set(plan["excluded"])
+    if modern:
+        excluded.update(approval_reports(root, plan, outcomes=markers)[1])
+    state = position.reconsider(base,markers,data["assessment"],excluded,
+                                historical=not plan.get("preedit"), claims=claims)
+    if modern and data.get("supersession"):
+        state["superseded"] = data["supersession"]
     if plan.get("preedit"):
-        quantities = experiment_quantities(source,data["assessment"]["results"])
+        quantities = experiment_quantities(source,data["assessment"]["results"], historical=not modern)
         if quantities:
             state["quantities"] = quantities
     if "finalists" in data["assessment"]:
@@ -861,9 +939,19 @@ def scientific_direction(root, plan, *, approve=False, renew=None):
     With no later assessment the immutable plan is the original approval. New
     decisions form an append-only chain. Every consumer requires the latest one.
     """
+    import ms_renewal
+    modern = plan.get("approval_version") == 1
     state = _assessed_direction(root,plan)
-    scripts = {f["id"]:file_hash(Path(f["path"])) for f in plan["files"]
-               if f["id"] in plan.get("stage1_scripts", ())}
+    tracked = [f for f in plan["files"] if f["id"] in plan.get("stage1_scripts", ())]
+    scripts = files_at(tracked)
+    missing = [f["id"] for f in tracked if scripts[f["id"]] is None]
+    if missing:
+        rows = read(root/"reassessment.json")["assessment"]["results"]
+        require(modern and all(not f["hash"] for f in tracked if f["id"] in missing)
+                and all(tag in plan["position"]["optional"] and row["outcome"]=="NOT_RUN"
+                        and not row["central"] for tag,row in rows.items()),
+                "Missing Stage 1 script. Only absent future scripts for optional unrun checks may be omitted.")
+        state["unused_scripts"] = missing
     if approve:
         expected = {f["id"]:f["hash"] for f in plan["files"]}
         expected.update(scripts)
@@ -871,6 +959,7 @@ def scientific_direction(root, plan, *, approve=False, renew=None):
                 "Run position-check before editing. The comparison baseline has changed. "
                 "Preserve your edits and check the original snapshot before restoring: "+plan["backup"])
     prior = None
+    history = []
     exposed = set()
     paths = sorted(root.glob("position-*.json"))
     for i,path in enumerate(paths):
@@ -881,8 +970,18 @@ def scientific_direction(root, plan, *, approve=False, renew=None):
         require(isinstance(reviewers,list) and all(text(name) and name==name.strip() for name in reviewers)
                 and reviewers==sorted(set(reviewers)) and exposed.issubset(reviewers),
                 "Incomplete pre-edit reviewer history. Restore the original position checkpoints.")
+        if modern:
+            require(digest(entry.get("assessment_data")) == entry["record"],
+                    "Changed pre-edit assessment history.")
+            roles = ms_renewal.roles(entry["assessment_data"]["assessment"])
+            require(set(reviewers) == exposed.union(*roles), "Missing role in pre-edit approval history.")
+            history.append(entry)
         exposed.update(reviewers)
         prior = entry
+    if modern:
+        specialists = approval_reports(root, plan)[1]
+        require(specialists.isdisjoint(exposed | set(state["reviewers"]) | ms_renewal.noedit_auditors(root)),
+                "Specialist verifier overlaps a current or previous independent reader or auditor.")
     if "record" not in state:
         require(not prior and renew is None, "Missing assessed experiment record or unexpected renewal.")
         return state
@@ -892,6 +991,10 @@ def scientific_direction(root, plan, *, approve=False, renew=None):
         return state
     # Renewing author approval cannot make earlier compute auditors or scientific
     # readers independent again. All downstream roles use this cumulative roster.
+    for entry in reversed(history):
+        if entry["assessment_data"].get("supersession"):
+            state.setdefault("superseded", entry["assessment_data"]["supersession"])
+            break
     state["reviewers"] = sorted(exposed.union(state["reviewers"]))
     stamp = digest([plan, state, scripts])
     if not prior or prior["stamp"]!=stamp:
@@ -903,13 +1006,16 @@ def scientific_direction(root, plan, *, approve=False, renew=None):
                 "The approved direction, evidence or script changed. Obtain fresh confirmation and "
                 "record it with position-check --renew-approval before editing.")
         require(prior or renew is None, "No earlier approval to renew.")
+        require(modern, "This historical plan lacks a versioned register. Preserve it and start a fresh review.")
         require(not prior or prior["scripts"]==scripts or prior["record"]!=state["record"],
                 "A changed analysis script needs a fresh assessment and audit.")
         assessed = read(root/"reassessment.json")
-        require(digest(assessed)==state["record"] and
+        require(digest(assessed)==state["record"] and files_at(plan["files"])==expected and
                 file_hash(root.parent/"EXPERIMENT_LOG.md")==assessed["log_sha256"],
                 "Evidence changed during position-check. Review it again before editing.")
+        ms_renewal.validate(history, assessed, scripts, state, ms_renewal.noedit_auditors(root))
         prior = dict(stamp=stamp, choice=state["choice"], record=state["record"], scripts=scripts,
+                     assessment_data=assessed, retired=state.get("retired", []),
                      reviewers=state["reviewers"],
                      approval=assessed["assessment"].get("approval",plan["position"].get("approval")),
                      log_sha256=assessed["log_sha256"],
@@ -921,7 +1027,7 @@ def scientific_direction(root, plan, *, approve=False, renew=None):
 def unchanged_gate(plan, strategy):
     """A changed thesis or material result needs reconciliation even without an edit."""
     if (strategy["material"] or strategy.get("retired") or strategy.get("quantities") or strategy["choice"]!="incumbent"
-            or plan["position"]["choice"]=="pending"):
+            or strategy.get("superseded") or plan["position"]["choice"]=="pending"):
         return digest([plan, strategy])
 
 
@@ -937,22 +1043,33 @@ def check_unchanged(root, plan, strategy):
             "Reconcile the current position-check unchanged_gate and direction.")
     fields(record, ("approval","auditor","alignment","search","quote"), "No-edit reconciliation")
     auditor = record["auditor"]
-    require(auditor==auditor.strip() and auditor not in set(plan["excluded"]) | set(strategy["reviewers"]),
+    specialists = approval_reports(root, plan)[1] if plan.get("approval_version") else set()
+    require(auditor==auditor.strip() and auditor not in set(plan["excluded"]) | set(strategy["reviewers"]) | specialists,
             "Use an independent auditor for the unchanged manuscript.")
-    require(record["quote"] in revision.visible_sources(plan["files"])["F1"],
+    sources = revision.visible_sources(plan["files"])
+    require(record["quote"] in sources["F1"],
             "Anchor the approved direction in the unchanged main text.")
     retirements = record.get("retirements", {})
     exact(retirements, strategy.get("retired", []), "Verify every retired assertion is already absent")
     for cid, item in retirements.items():
         fields(item, ("reason","search","approval"), cid+" check prose, figures and companions")
         require(item.get("status")=="absent", cid+": unresolved retirement. Use --label reviewed.")
+        if plan.get("approval_version") == 1:
+            from ms_adjudication import copied_claims
+            claim = {cid: plan["position"]["graph"][cid]}
+            require(not any(copied_claims(p, claim) for doc in sources.values() if isinstance(doc,str)
+                            for p in doc.split("\n\n")),
+                    cid+": retired statement still visible. Remove it or use --label reviewed.")
     if strategy.get("quantities"):
         numeric = {f"{tag}.{i}":item for tag,values in strategy["quantities"].items()
                    for i,item in enumerate(values,1)}
         holds = revision.audit(dict(numeric=record.get("numeric",{})),
-                               dict(numeric=numeric,protected={},retired=[]), False,
-                               revision.visible_sources(plan["files"]))
+                               dict(numeric=numeric,protected={},retired=[],approval_version=plan.get("approval_version")), False,
+                               sources)
         require(not holds, "Unresolved experiment measurements. Use --label reviewed.")
+    if plan.get("approval_version") == 1:
+        import ms_renewal
+        ms_renewal.remember_noedit(root, record)
 
 
 def checked_plan(root):
@@ -961,6 +1078,10 @@ def checked_plan(root):
     plan = load(root,"plan.json")
     require(plan["run"]==root.parent.name,"Wrong review.")
     baseline(plan)
+    require(type(plan.get("approval_version",0)) is int and plan.get("approval_version",0) in (0,1),
+            "Unsupported comparison approval protocol.")
+    if plan.get("approval_version"):
+        approval_reports(root, plan)
     deep = root.parent/"deep"
     if "opening_figure" not in plan and (deep/"plan.json").is_file():
         # A legacy comparison could omit a known visual even when it was snapshotted.
@@ -1055,6 +1176,47 @@ def release_evidence(root, plan, previous=None):
     return stamp
 
 
+def approval_reports(root, plan, *, outcomes=None):
+    """Use one official roster for approval, adjudicator exclusions and replay."""
+    from ms_reports import _active_graph, _blocked_ids, parse_report, review_report_dir
+    from ms_review import REPORTS
+    directory = review_report_dir(root.parent)
+    paths = [directory/name for name in REPORTS.values()
+             if (directory/name).exists() or (directory/name).is_symlink()]
+    roster = {path.name: file_hash(path) for path in paths}
+    reviewers = set()
+    require(set(plan.get("initial_reports", [])) <= set(roster),
+            "An original official report is missing. Restore the complete roster.")
+    experiments = set(plan.get("position",{}).get("experiments", []))
+    if outcomes is not None:
+        experiments.update(tag for tag,outcome in outcomes.items() if outcome!="NOT_RUN")
+    records = []
+    for path in paths:
+        parsed = parse_report(path)
+        records.append(parsed)
+        require(parsed["valid"], f"Invalid specialist report {path.name}: " + " ".join(parsed["errors"]))
+        if parsed.get("audit_verifier"):
+            reviewers.add(parsed["audit_verifier"].strip())
+        for card in parsed["cards"]:
+            if card["id"] in experiments:
+                require(card_status(card["fields"]) != "rejected",
+                        f"{card['id']}: author rejected this experiment. Resolve the veto before planning or approval.")
+        require(file_hash(path)==roster[path.name], "Specialist report changed during validation.")
+    blocked = _blocked_ids(_active_graph(records))
+    require(not blocked, "Blocked by missing, rejected or cyclic prerequisites: " + ", ".join(blocked))
+    if plan.get("release_scope"):
+        review = load_plan(root.parent/"deep", live=False)
+        require(set(roster)=={REPORTS[s] for s in review["skills"]},
+                "Official reports differ from the frozen review.")
+        if directory==root.parent:
+            tracked = {f["path"] for f in plan["files"]}
+            for item in review["sources"]:
+                if item["role"] != "archive" and item["path"] not in tracked:
+                    require(file_hash(Path(item["path"]))==item["sha256"],
+                            "Untracked review input changed. Restore it or review this revision: "+item["path"])
+    return roster, reviewers
+
+
 def standalone_reports(directory, previous):
     """Bind the official specialist files present at sign-off, excluding logs and personal notes."""
     from ms_reports import review_report_dir
@@ -1068,6 +1230,9 @@ def standalone_reports(directory, previous):
         require(set(names)<=set(REPORTS.values()), "Unexpected specialist report name.")
         # Report-free comparisons still bind their archived logs and verdicts.
         directory = review_report_dir(directory)
+        require(set(names)=={name for name in REPORTS.values()
+                            if (directory/name).exists() or (directory/name).is_symlink()},
+                "Standalone specialist roster changed after sign-off.")
     checked = {name:file_hash(directory/name) for name in names}
     require(previous is None or checked==names, "Standalone specialist report changed after sign-off.")
     return checked
@@ -1120,6 +1285,12 @@ def execute(root, command, *, renew=None):
     excluded = set(plan["excluded"])
     if strategy:
         excluded.update(strategy["reviewers"])
+    if plan.get("approval_version"):
+        from ms_renewal import noedit_auditors
+        excluded.update(noedit_auditors(root))
+        reports_at_start, specialist_reviewers = approval_reports(root, plan)
+        excluded.update(specialist_reviewers)
+    prior_reviewers = set(excluded)
     last_files = {f["id"]: f["hash"] for f in plan["files"]}
     retest = False
     for cycle in range(MAX_REPAIRS+1):
@@ -1144,12 +1315,13 @@ def execute(root, command, *, renew=None):
         last_files = draft["files"]
         expected = digest([chain,cycle,draft["files"],draft["jobs"],*extra])
         require(draft["gate"]==expected,"Draft or earlier evidence changed.")
-        repeated = [i for i, files in enumerate(candidates) if files==draft["files"]]
-        candidates.append(draft["files"])
+        identity = reader_identity(plan, draft)
+        repeated = [i for i, previous_id in enumerate(candidates) if previous_id == identity]
+        candidates.append(identity)
         finished = (folder/"verdict.json").exists()
         if modern and not finished:
             check_legacy_packet(plan,draft)
-        responses,pending = read_batch(folder,draft,set(plan["excluded"]) | set(strategy["reviewers"] if strategy else []),previous)
+        responses,pending = read_batch(folder,draft,prior_reviewers,previous)
         seal = folder/"readings.json"
         if not finished:
             if modern:
@@ -1163,7 +1335,8 @@ def execute(root, command, *, renew=None):
         if modern:
             evidence = draft["evidence"]
             first = evidence.get("first_figure")
-            jobs = revision.reader_jobs(answers,expected,[first] if first else evidence["figure"])
+            jobs = revision.reader_jobs(answers, expected, [first] if first else evidence["figure"],
+                                        openings=evidence.get("openings"))
             if "first_figure" in evidence and not first:
                 require(answers.get("figure",{}).get("opening",{}).get("rendered") is None,
                         "Do not identify a rendered figure outside the comparison.")
@@ -1174,6 +1347,8 @@ def execute(root, command, *, renew=None):
             require(len(identities)==len(set(identities)) and not set(identities).intersection(
                 excluded | {row["agent"] for row in responses.values()}),
                 "Fresh retests require unused, distinct identities.")
+        if plan.get("approval_version"):
+            stamp["reports"] = reports_at_start
         if modern and seal.exists():
             require(fresh.is_file(),"Locked retest record missing.")
         flagged = set()
@@ -1191,20 +1366,27 @@ def execute(root, command, *, renew=None):
             require(not (folder/"decision.json").exists(),"Adjudication must follow the blind lock.")
             saved(folder,"readings.json",stamp)
         verdict = load(folder,"readings.json")
+        require(verdict.get("reports")==stamp.get("reports"),
+                "Official specialist set or content changed after lock. Recheck approval and rejection decisions.")
         require(not pending and verdict==stamp, "Locked readings changed.")
         previous = {tag:t["agent"] for tag,t in responses.items()}
         compromised = any(t["exposure"]=="compromised" for t in responses.values())
         issues.update({f"{cycle}:{k}":v for k,v in current_issues.items()})
         scientific.update(f"{cycle}:{k}" for k in flagged)
         if not finished and command in ("lock","status"):
+            required = [k for k in FRESH if k!="figure" or "absent" not in answers.get(k,{})]
             return dict(state="locked",cycle=cycle,issues=issues,previous_strengths=plan["prior"],
+                        lock_id=digest(stamp) if plan.get("approval_version") else None,
                         repeated_rounds=repeated, reopened_issues=reopened_issues(issues, repeated),
                         scientific_required=sorted(scientific), retests_pending=deficient,
-                        fresh_required=list(FRESH) if retest else [],
+                        fresh_required=required if retest else [],
                         evidence=draft.get("evidence"), unmatched=any(c.get("unmatched") for c in draft.get("components",[])),
                         next=f"Write round-{cycle}/decision.json and run regression-finish.")
         require(finished or command=="finish","Decision outstanding.")
         dec = read(folder/"decision.json")
+        if plan.get("approval_version"):
+            require(dec.get("lock_id")==digest(stamp),
+                    "Return the current lock_id from regression-lock or regression-status in decision.json.")
         if strategy and ("final" in plan["position"] or strategy.get("record")):
             require(dec.get("direction")==strategy["choice"], "Check the actual draft against the authorised thesis.")
             fields(dec, ("alignment",), "Trace thesis, evidence, figures, conclusions and companions")
@@ -1268,9 +1450,8 @@ def execute(root, command, *, renew=None):
         if "release" in result:
             checkpoint["release"] = result["release"]
         chain = checkpoint["chain"]
-        if not finished:
-            saved(folder,"verdict.json",checkpoint)
-        require(load(folder,"verdict.json")==checkpoint,"Sealed decision changed.")
+        if finished:
+            require(sealed==checkpoint,"Sealed decision changed.")
         if modern and "first_figure" in draft["evidence"]:
             if "comprehension" in problems:
                 effective_holds["readability"].append("comprehension")
@@ -1282,7 +1463,11 @@ def execute(root, command, *, renew=None):
             result["effective_holds"] = effective_holds
         rows.append(result)
         if state=="repair":
+            if plan.get("approval_version"):
+                for index, issue in enumerate(effective_holds.get("readability", []), 1):
+                    issues[f"{cycle}:retest/{index}"] = str(issue)
             if not finished:
+                saved(folder,"verdict.json",checkpoint)
                 return dict(state=state,cycle=cycle,problems=problems,next="Repair within scope, then regression-open.")
             continue
         require(command in ("status","finish","check"),"This comparison has ended.")
@@ -1290,6 +1475,12 @@ def execute(root, command, *, renew=None):
         outputs = {"REGRESSION.md":report(rows,plan,strategy),
                    "STRENGTHS.md":"# Strengths worth preserving\n\n"+safe(dec["strengths"])+
                    "\n\n**Earlier strengths revisited** — "+safe(dec["prior"])+"\n"}
+        if not finished:
+            # Input and rendering errors must remain correctable before sealing.
+            if plan.get("approval_version"):
+                require(approval_reports(root, plan)[0]==reports_at_start,
+                        "Specialist reports changed during sign-off.")
+            saved(folder,"verdict.json",checkpoint)
         for name,body in outputs.items():
             if command=="finish":
                 publish_once(root/name,body)
@@ -1338,7 +1529,7 @@ def verify_archive(rdir, label):
         return False
     if not (root/"round-0").exists():
         plan = checked_plan(root)
-        if files_at(plan["files"])=={f["id"]:f["hash"] for f in plan["files"]}:
+        if unchanged_packet(root, plan):
             if "position" in plan and label!="reviewed":
                 check_unchanged(root,plan,scientific_direction(root,plan))
             if label!="reviewed" and (plan.get("release_scope") or (rdir/"deep"/"plan.json").exists()):
@@ -1373,7 +1564,7 @@ def run(args):
                     lifecycle.check_permission(args.reports_dir, [Path(f["path"]) for f in plan["files"]],
                                                plan["backup"])
                 result = execute(root,action,renew=getattr(args,"renew_approval",None))
-        print(json.dumps(result,ensure_ascii=False,indent=2))
+        print(json.dumps(result,ensure_ascii=True,indent=2))
         return 0 if action!="check" or result["state"]=="pass" else 1
     except (ValueError, KeyError, TypeError, IndexError, RuntimeError, AttributeError, OSError) as exc:
         print(f"ERROR: {exc}",file=sys.stderr)

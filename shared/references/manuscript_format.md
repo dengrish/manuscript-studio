@@ -89,11 +89,11 @@ For polish, `audit-diff --strict-no-numeric-change` blocks detected numeric drif
 
 ### Renumbering
 
-Keep identifier changes separate from formatting. For an authorised remap, preview `renumber --dry-run --json` with the original `--reports-dir`, draft, supplements and references. Select `--citations`, `--supp-notes` or `--supp-tables` explicitly to limit the scope. Without a family flag all three are selected. Figures and main or Extended Data tables require separate review. Check independent supplement bibliographies and `external_sync_warnings`. External workbooks and graphics require their own authorised updates.
+Use `preflight --strict-crossrefs --json` with the draft and relevant companions. First-appearance order can remain advisory. Inspect `HARD_INVARIANTS.sequential_order_issues` and the warnings even after a successful check.
 
-Check the mapping against the original evidence. Preserve source order and multiplicity even within a range or a “respectively” list. After swapping references 1 and 2, `[1, 2]` must point to the same sources in order as `[2, 1]` in the revision. Ambiguous compound ranges, affected citations inside bibliography entries or colliding fragment IDs can prevent a safe rewrite. Prefer explicit link keys, unique heading targets and single-line destinations. Keep measurements such as `1.5% saline` and confidence intervals intact.
+Automatic renumbering has been removed. For a read-only estimate use `renumber --draft "<draft>" --dry-run --json` with the applicable `--supp` and `--refs` arguments. The default checks numbered citations, Supplementary Notes and Supplementary Tables. Select one family with `--citations`, `--supp-notes` or `--supp-tables`. The output describes hypothetical changes. `inspect` gives original line ranges. A legacy invocation without `--dry-run` fails before manuscript access.
 
-Check wrappers, images, footnotes and data rows, including inherited blank cells. Moving sections or contents entries requires clear ownership. `--no-reorder-sections` skips physical Note/Table and index movement but can still change identifiers. Decline ambiguous remaps. After an authorised write, inspect the diff and rendered links, rerun preflight and confirm a second preview would leave the files unchanged.
+Check the referent, order and multiplicity of each citation including ranges and “respectively” lists. Check for measurements that look like references, local bibliographies, fragment links, table ownership, footnotes and external dependencies. Treat any proposed mapping as uncertain. Report issues to the author and do not automate the edits. Recheck all sources and rendered links after manual corrections.
 
 ### Snapshots and recovery
 
@@ -102,3 +102,5 @@ Follow [permissions and recovery](report_contract.md#permissions-backups-and-rec
 Preview `restore --backup "<backup_dir>" --reports-dir "<run_dir>" --dry-run --json`. A successful preview does not grant write permission. Ordinary restore can overwrite later changes and remove files originally absent. Compare every target with the planned revision first. Stop on any unexpected change.
 
 Transactional writes replace files individually. An interruption can leave a mixed set and a private `.ms-recovery-*` directory. Preserve its `manifest.json` and `journal.jsonl`. Preview that directory as the backup. For journalled recovery inspect `recovery_status` and `blocked_by_divergence` even on exit 0. Restore acts only on `proposed` targets. It skips `original` and `unattempted` targets. A `diverged` or `unattempted-diverged` target blocks the write. Resolve conflicts without discarding intervening work, then recheck all outputs.
+
+For replacement or rollback, keep an independent backup of ownership, ACLs, extended attributes and other special metadata. Recovery checks contents, presence and ordinary POSIX permission bits. An untouched target retains its existing metadata.

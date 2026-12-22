@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""ms_renumber.py — Transactional, bijection-verified sequential renumbering (citations, Supplementary Notes, Supplementary Tables)."""
+"""ms_renumber.py — Read-only numbering diagnostics. No manuscript writer or patch export."""
 
 from __future__ import annotations
 
 import argparse
 import collections
-import os
 import re
 import sys
 from pathlib import Path
@@ -245,7 +244,7 @@ def _parse_ref_entries(refs_text: str, spans: dict[int, tuple[int, int, int, int
         if has_cmt_here and (cur_id is not None or m_raw or _REF_ENTRY_RE.match(ln) or _REF_ENTRY_RE.match(clean_ln)):
             errors.append(
                 f"HTML comment found inside References entries (line {idx + 1} of References block); "
-                "remove or uncomment it before running renumber --citations."
+                "check its ownership before using renumber --citations --dry-run."
             )
             continue
         if cur_id is not None and row.heading_level:
@@ -1796,21 +1795,21 @@ def _scan_external_artifact_refs(
     warnings: list[str] = []
     if changed_cites:
         warnings.append(
-            f"EXTERNAL_SYNC_REQUIRED: Citation numbers changed ({len(changed_cites)} entries: {_format_int_remap(changed_cites)}); "
-            "verify companion files (Reporting Summary, Cover Letter, DEFERRED_BACKLOG.md) for explicit ref. N / Ref. [N] pointers."
+            f"EXTERNAL_SYNC_REQUIRED: Citation numbers would change ({len(changed_cites)} entries: {_format_int_remap(changed_cites)}). "
+            "If applied, verify companion files (Reporting Summary, Cover Letter, DEFERRED_BACKLOG.md) for explicit ref. N / Ref. [N] pointers."
         )
     if changed_tables:
         pairs = ", ".join(f"{k}->{v}" for k, v in sorted(changed_tables.items()))
         artifacts = sorted(found_files)[:8]
         art_note = f" Detected external artifacts: {artifacts}." if artifacts else ""
         warnings.append(
-            f"EXTERNAL_SYNC_REQUIRED: Supplementary Table numbers changed ({pairs}); verify Excel workbooks, "
-            f"numbered CSV/TSV filenames, plotting scripts, and verification harnesses match the new numbering.{art_note}"
+            f"EXTERNAL_SYNC_REQUIRED: Supplementary Table numbers would change ({pairs}). If applied, verify Excel workbooks, "
+            f"numbered CSV/TSV filenames, plotting scripts, and verification harnesses match the proposed numbering.{art_note}"
         )
     if changed_notes:
         pairs = ", ".join(f"{k}->{v}" for k, v in sorted(changed_notes.items()))
         warnings.append(
-            f"EXTERNAL_SYNC_REQUIRED: Supplementary Note numbers changed ({pairs}); verify any external README, "
+            f"EXTERNAL_SYNC_REQUIRED: Supplementary Note numbers would change ({pairs}). If applied, verify any external README, "
             "rebuttal notes, or scripts referencing Supplementary Note numbers stay aligned."
         )
     return warnings
@@ -1841,15 +1840,37 @@ def _format_int_remap(changed: dict[int, int]) -> str:
     return ", ".join(parts)
 
 
+def _locations(before: dict[Path, str], after: dict[Path, str]) -> dict[str, list[list[int]]]:
+    """Original one-based inclusive line ranges to inspect, never replacement text."""
+    from difflib import SequenceMatcher
+    result = {}
+    for path, original in before.items():
+        if original == after[path]:
+            continue
+        lines = original.splitlines(keepends=True)
+        other = after[path].splitlines(keepends=True)
+        result[str(path)] = [
+            [i + 1, j] if i < j else [max(i, 1), max(1, min(i + 1, len(lines)))]
+            for tag, i, j, _, _ in SequenceMatcher(None, lines, other).get_opcodes()
+            if tag != "equal"
+        ]
+    return result
+
+
 def cmd_renumber(args: argparse.Namespace) -> int:
+    if not args.dry_run:
+        print("ERROR: Automatic renumbering has been removed. Use preflight to check numbering "
+              "or renumber --dry-run for a read-only diagnostic. No files were written.",
+              file=sys.stderr)
+        return 1
     try:
-        return _renumber(args)
+        return _preview(args)
     except ValueError as exc:
         print(f"ERROR: Cannot safely renumber: {exc}", file=sys.stderr)
         return 1
 
 
-def _renumber(args: argparse.Namespace) -> int:
+def _preview(args: argparse.Namespace) -> int:
     try:
         draft_path = resolve_path(args.draft, "--draft")
         refs_path = resolve_path(args.refs, "--refs") if args.refs is not None else None
@@ -1867,7 +1888,7 @@ def _renumber(args: argparse.Namespace) -> int:
             target_paths=raw_targets,
             reports_dir=getattr(args, "reports_dir", None),
             global_config=getattr(args, "global_config", None),
-            dry_run=bool(args.dry_run),
+            dry_run=True,
         )
     except Exception as exc:
         print(f"ERROR: Write-lock check failed: {exc}", file=sys.stderr)
@@ -1901,24 +1922,13 @@ def _renumber(args: argparse.Namespace) -> int:
         do_tables = not bool(getattr(args, "no_supp_tables", False))
     no_reorder = bool(getattr(args, "no_reorder_sections", False))
 
-    # Decode and fingerprint a single read. A second read could accidentally
-    # pair stale text with the digest of a newer edit.
-    from ms_transaction import Change, commit, revision
     buffers: dict[Path, str] = {}
-    inputs = {}
-    encodings = {}
-    line_endings = {}
     for path in [draft_path, *supp_paths] + ([refs_path] if refs_path is not None else []):
         if not path.is_file():
             kind = "References" if path == refs_path else ("Draft" if path == draft_path else "Supplement")
             print(f"ERROR: {kind} file not found: {path}", file=sys.stderr)
             return 1
-        raw = path.read_bytes()
-        inputs[path] = revision(path, raw)
-        encodings[path] = "utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8"
-        decoded = raw.decode(encodings[path])
-        line_endings[path] = re.findall(r"\r\n|\r|\n", decoded)
-        buffers[path] = decoded.replace("\r\n", "\n").replace("\r", "\n")
+        buffers[path] = path.read_text(encoding="utf-8-sig")
     original_buffers = dict(buffers)
 
     # Display moves change the first appearance of citations. Finalize them first.
@@ -2203,46 +2213,36 @@ def _renumber(args: argparse.Namespace) -> int:
         draft_path, supp_paths, buffers, changed_tables, changed_notes, changed_cites
     )
 
-    changes = {}
-    for path, content in buffers.items():
-        if content == original_buffers[path]:
-            continue
-        endings = line_endings[path]
-        if len(set(endings)) > 1:
-            if len(endings) != content.count("\n"):
-                print(f"ERROR: Cannot safely preserve mixed line endings after reflow: {path}", file=sys.stderr)
-                return 1
-            by_line = iter(endings)
-            content = re.sub("\n", lambda _: next(by_line), content)
-        elif endings:
-            content = content.replace("\n", endings[0])
-        changes[path] = Change.from_bytes(content.encode(encodings[path]), inputs[path].mode)
-    if not args.dry_run:
-        from ms_transaction import reports_context
-        commit(changes, inputs, reports_dirs=reports_context(raw_targets, getattr(args, "reports_dir", None)))
-
+    notice = ("Read-only estimate. Ambiguous numbers can be measurements or citations. "
+              "Check the original sources and every affected location manually. All mappings, changes and warnings below are hypothetical. No files were written.")
     result: dict[str, Any] = {
-        "dry_run": bool(args.dry_run),
+        "dry_run": True,
+        "read_only": True,
+        "automatic_writes": False,
+        "notice": notice,
+        "inspect": _locations(original_buffers, buffers),
         "citations": cites_result,
         "supp_notes": notes_result,
         "supp_tables": tables_result,
         "external_sync_warnings": external_sync_warnings,
     }
-    mode_tag = "(DRY RUN) " if args.dry_run else ""
-    lines = [f"Renumber {mode_tag}complete on {draft_path.name}."]
+    mode_tag = "(DRY RUN) "
+    lines = [notice, f"Numbering preview {mode_tag}for {draft_path.name}."]
+    for path, spans in result["inspect"].items():
+        lines.append(f"  Inspect original lines in {path}: {spans}")
     if cites_result is not None:
         if cites_result["status"] == "already_sequential":
             lines.append(f"  Citations: already_sequential ({len(mapping)} entries, 0 changes).")
         elif cites_result["status"] == "normalized":
-            lines.append(f"  Citations: normalized ({len(mapping)} entries, 0 ID changes).")
+            lines.append(f"  Citations would be normalized ({len(mapping)} entries, 0 ID changes).")
         elif changed_cites:
             lines.append(
-                f"  Citations remapped: {len(changed_cites)}/{len(mapping)} entries changed ({_format_int_remap(changed_cites)})."
+                f"  Citations to inspect: {len(changed_cites)}/{len(mapping)} entries would change ({_format_int_remap(changed_cites)})."
             )
         else:
-            lines.append(f"  Citations: reordered bibliography ({len(mapping)} entries, 0 ID changes).")
+            lines.append(f"  Citations would require bibliography reordering ({len(mapping)} entries, 0 ID changes).")
         if updated_supps:
-            lines.append(f"  Updated shared-bib supplements: {updated_supps}")
+            lines.append(f"  Shared-bib supplements to inspect: {updated_supps}")
         if skipped_indep_supps:
             lines.append(f"  Skipped independent-bib supplements: {skipped_indep_supps}")
         if skipped_optout_supps:
@@ -2252,17 +2252,17 @@ def _renumber(args: argparse.Namespace) -> int:
     if notes_result is not None:
         if changed_notes:
             pairs = ", ".join(f"{k}->{v}" for k, v in sorted(changed_notes.items()))
-            lines.append(f"  Supplementary Notes remapped ({pairs}); files={notes_result['updated_files']}.")
+            lines.append(f"  Supplementary Notes would change ({pairs}) in files={notes_result['updated_files']}.")
         elif notes_result.get("reordered_sections"):
-            lines.append(f"  Supplementary Notes: reordered sections (0 ID changes); files={notes_result['updated_files']}.")
+            lines.append(f"  Supplementary Notes would need reordering (0 ID changes) in files={notes_result['updated_files']}.")
         else:
             lines.append(f"  Supplementary Notes: {notes_result['status']} (0 changes).")
     if tables_result is not None:
         if changed_tables:
             pairs = ", ".join(f"{k}->{v}" for k, v in sorted(changed_tables.items()))
-            lines.append(f"  Supplementary Tables remapped ({pairs}); files={tables_result['updated_files']}.")
+            lines.append(f"  Supplementary Tables would change ({pairs}) in files={tables_result['updated_files']}.")
         elif tables_result.get("reordered_sections"):
-            lines.append(f"  Supplementary Tables: reordered sections (0 ID changes); files={tables_result['updated_files']}.")
+            lines.append(f"  Supplementary Tables would need reordering (0 ID changes) in files={tables_result['updated_files']}.")
         else:
             lines.append(f"  Supplementary Tables: {tables_result['status']} (0 changes).")
     for ew in external_sync_warnings:

@@ -20,6 +20,8 @@ class Release(unittest.TestCase):
 
         class Workflow(deep.Workflow):
             def complete(self):
+                if not applied:
+                    self.with_protected_statement()
                 self.plan(20)
                 if not moves:
                     for row in self.rows:

@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from test_manuscript_studio import run_cli
+from test_manuscript_studio import preview_fixture, run_cli
 
 PROSE = "# Study\n\nSee [2] then [1].[^n]\n\n"
 BIB = "## References\n\n1. Alpha.\n2. Beta.\n"
@@ -31,7 +31,7 @@ class BibliographyOwnership(unittest.TestCase):
 
     def renumber(self, *, reject=""):
         before = self.snapshot()
-        result = run_cli("renumber", *self.args, "--citations")
+        result = preview_fixture("renumber", *self.args, "--citations")
         if reject:
             self.assertEqual(result.returncode, 1, result.stdout)
             self.assertIn(reject, result.stderr)
@@ -39,7 +39,7 @@ class BibliographyOwnership(unittest.TestCase):
             return
         self.assertEqual(result.returncode, 0, result.stderr)
         once = self.snapshot()
-        again = run_cli("renumber", *self.args, "--citations")
+        again = preview_fixture("renumber", *self.args, "--citations")
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertEqual(once, self.snapshot())
         self.preflight()

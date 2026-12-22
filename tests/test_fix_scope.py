@@ -83,28 +83,31 @@ class ScopeTests(unittest.TestCase):
         self.addCleanup(c.doCleanups)
         main=c.home/"paper.template.md"
         c.main=main
-        main.write_text("# Example\n\nThe rate was {{rate}}.\n", encoding="utf-8")
+        main.write_text("# Example\n\n## Abstract\n\nThe rate was {{rate}}.\n", encoding="utf-8")
+        compiled=c.home/"paper.md"
+        compiled.write_text(main.read_text().replace("{{rate}}","12"), encoding="utf-8")
         values=c.home/"numbers.json"
         values.write_text('{"rate": 12}', encoding="utf-8")
         output=c.home/"output.pdf"
         output.write_bytes(b"%PDF\xff\xfe")
         snap=c.home/"template-snap"
-        c.call("snapshot","--files",main,values,output,"--out",snap,"--json")
+        c.call("snapshot","--files",main,values,output,compiled,"--out",snap,"--json")
         args=["--before",snap,"--draft",main,"--workers",8,"--editor","editor"]
         self.assertIn("--companion",c.call("regression-plan",*args,fail=True))
-        c.call("regression-plan",*args,"--companion",values,"--reader-companion",output)
+        c.call("regression-plan",*args,"--companion",values,"--companion",compiled,"--reader-companion",output)
+        compiled.write_text(main.read_text().replace("{{rate}}","13"), encoding="utf-8")
         values.write_text('{"rate": 13}', encoding="utf-8")
         c.key()
         c.call("regression-open")
         c.folder=c.root/"round-0"
         c.draft=regression.rg.load(c.folder,"draft.json")
-        self.assertEqual(c.draft["evidence"]["companions"],["F2","F3"])
+        self.assertEqual(c.draft["evidence"]["companions"],["F2","F3","F4"])
         self.assertEqual(c.draft["evidence"]["figure"],[])
         c.lock()
         data=c.decide()
         self.assertIn("companion",c.call("regression-finish",fail=True))
         data["companions"]={k:dict(comparison="Read both versions",evidence="Checked the source")
-                            for k in ("F2","F3")}
+                            for k in ("F2","F3","F4")}
         regression.write(c.decision,data)
         self.assertEqual(c.call("regression-finish")["state"],"pass")
         c.call("regression-check")

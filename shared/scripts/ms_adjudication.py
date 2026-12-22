@@ -60,6 +60,56 @@ def check_corrections(obj, valid, name):
             and all(text(v) for v in obj.values()), f"{name}: explain each exception using a referenced ID.")
 
 
+def copied_claims(value, claims):
+    """Find complete normalized statements, including those embedded in longer prose.
+
+    An occurrence flags a required link. Reviewers assess paraphrases,
+    duplicate statements, quotation, correction and changes of context.
+    """
+    from ms_core import visible_link_text
+    from ms_position import scientific_key
+
+    def tokens(s):
+        return scientific_key(visible_link_text(s))
+
+    words = tokens(value)
+    starts = collections.defaultdict(list)
+    for i, word in enumerate(words):
+        starts[word].append(i)
+    found = set()
+    for cid, row in claims.items():
+        if not text(row.get("statement")):
+            continue
+        pattern = tokens(row["statement"])
+        if not pattern:
+            continue
+        # scientific_key folds a sentence-initial capital. Treat a new
+        # sentence embedded in a paragraph the same way, keeping pH and X.
+        first = pattern[0]
+        heads = {first}
+        if len(first) > 1 and first.isalpha() and first.islower():
+            heads.add(first.title())
+        if any(words[i+1:i+len(pattern)] == pattern[1:] for h in heads for i in starts.get(h, ())):
+            found.add(cid)
+    return found
+
+
+def check_claim_links(value, claims, ids, label):
+    missing = copied_claims(value, claims).difference(ids)
+    require(not missing, f"{label}: cite the repeated assertion {sorted(missing)}. "
+            "Identify corrective quotations separately where allowed.")
+
+
+def _check_source(value, frozen, label):
+    """External passages and derivations need not use the internal block syntax."""
+    placeholder = re.fullmatch(r"[\s?.-]*(?:tbd|todo|unknown|n/?a|pending|unavailable|missing|none)?[\s?.-]*",
+                               value, re.I)
+    require(not placeholder, f"{label}: give an inspected source or a derivation, or withhold the claim.")
+    if frozen is not None:
+        cited = set(re.findall(r"(?<!\w)F\d+\.\d+-\d+(?!\w)", value))
+        require(cited.issubset(frozen), f"{label}: unknown frozen blocks {sorted(cited.difference(frozen))}.")
+
+
 def transfer_coverage(plan, rows, placements):
     """A transfer must account for each scientific source and every assertion in it."""
     sources = collections.defaultdict(set)
@@ -126,6 +176,8 @@ def validate_claims(plan, matrix, received, cards, placements):
             for value in values:
                 fields(value, ("entity","comparator","endpoint","value","unit","denominator",
                                "direction","source"), cid+" quantitative basis")
+                if plan.get("dispatch_version", 0) >= 4 and row["use"] == "supported":
+                    _check_source(value["source"], plan["blocks"], cid + " quantitative source")
     if plan.get("schema",1) >= 7:
         require(not dependency_cycle({k:v["depends"] for k,v in rows.items()}),
                 "Cyclic scientific claim prerequisites.")
@@ -142,7 +194,7 @@ def validate_claims(plan, matrix, received, cards, placements):
     return rows
 
 
-def validate_candidates(candidates, claims):
+def validate_candidates(candidates, claims, *, dispatch_version=0):
     exact(candidates, CANDIDATES, "Paper comparison")
     alternatives = set()
     for name in CANDIDATES:
@@ -150,6 +202,9 @@ def validate_candidates(candidates, claims):
         fields(row, ("argument", "sequence", "tradeoff", "opening"), name)
         refs(row.get("claims"), claims, name + " claims", optional=not claims)
         check_corrections(row.get("corrections", {}), row["claims"], name + " corrections")
+        if dispatch_version >= 4:
+            for field in ("argument", "sequence", "tradeoff", "opening"):
+                check_claim_links(row[field], claims, row["claims"], name + " " + field)
         alternatives.add(tuple(" ".join(row[k].split()).casefold()
                                for k in ("argument", "sequence", "opening")))
     require(len(alternatives) == 4, "Develop four distinct arguments or presentations.")
@@ -279,7 +334,17 @@ def balanced_checks(plan, cards, claims, readers, openings):
             assign("challenge:" + cid, 3, [tag])
     for key in ["claims", "hierarchy", "illustration", *plan["skills"]]:
         assign(key, 3)
-    for key in [*sorted(cards), *("comprehension:"+t for t in readers),
+    order = sorted(cards)
+    if plan.get("dispatch_version", 0) >= 4:
+        # Assign in proportion to each stream's size. An alphabetical block of
+        # EXT cards used to reserve nearly every seat before the first LIT card.
+        from fractions import Fraction
+        streams = [[k for k in order if k.startswith(prefix)] for prefix in ("EXT-", "LIT-")]
+        paired = sorted((Fraction(i, len(stream)), k)
+                        for stream in streams for i,k in enumerate(stream))
+        slots = iter(k for _,k in paired)
+        order = [next(slots) if k.startswith(("EXT-", "LIT-")) else k for k in order]
+    for key in [*order, *("comprehension:"+t for t in readers),
                 *("advance:"+t for t in readers), *("opening:"+t for t in openings)]:
         assign(key, 2)
     for key in plan["blocks"]:
@@ -287,11 +352,13 @@ def balanced_checks(plan, cards, claims, readers, openings):
     return work
 
 
-def check(key, row, *, dispatch_version=0):
+def check(key, row, *, dispatch_version=0, frozen=None):
     require("recused" not in row and "direct_review" not in row,
             f"{key}: reserve recused and direct_review for derived holds.")
     if key.startswith(("claim:", "challenge:")):
         fields(row, ("source", "test", "result"), key)
+        if dispatch_version >= 4 and row["verdict"] == "pass":
+            _check_source(row["source"], frozen, key)
     if row["verdict"] != "pass":
         return
     if key.startswith(("competition", "abstracts", "clarity:", "position")) or key == "shorter":
@@ -310,6 +377,10 @@ def check(key, row, *, dispatch_version=0):
         if dispatch_version >= 3 and row["choice"] == "hybrid":
             exact(row.get("parts"), alternatives, "shorter hybrid parts")
             fields(row["parts"], alternatives, "shorter hybrid parts")
+        if dispatch_version >= 4 and row["choice"] != "original":
+            require(row.get("preserved") is True,
+                    "shorter: do not prefer a version that changes the inference or caveat.")
+            fields(row, ("fidelity",), "shorter comparison")
         return
     exact(row.get("readbacks"), CANDIDATES, key)
     fields(row["readbacks"], CANDIDATES, key)
@@ -452,7 +523,7 @@ def claim_uses(matrix, pitches, candidates, presentation, ledger):
     return uses
 
 
-def render_claims(matrix, decisions, received, uses=None):
+def render_claims(matrix, decisions, received, uses=None, *, dispatch_version=0):
     lines = ["# Scientific claim checks", "",
              "A pass affirms the recorded assessment, which can include a correction or a null result.",
              "Consult the source and read the qualifications before acting.", ""]
@@ -475,6 +546,11 @@ def render_claims(matrix, decisions, received, uses=None):
             for value in row["quantities"]:
                 lines += [" · ".join(f"{k} {safe(value[k])}" for k in (
                     "entity","comparator","endpoint","value","unit","denominator","direction","source")), ""]
+            if dispatch_version >= 4:
+                from ms_literature import source_line
+                for use, records in row.get("source_checks", {}).items():
+                    for ref in records:
+                        lines += [f"**Source for {safe(use)}** · " + source_line(ref, received), ""]
         for field in ("scope", "basis", "counterevidence", "disposition"):
             lines.extend([f"**{field.title()}** {safe(row[field])}", ""])
         lines += ["Blocks " + ", ".join(row["blocks"]) + " · Tasks " + ", ".join(
@@ -506,6 +582,20 @@ def competition_choice(row, candidates, blocked):
         missing.update(blocked.intersection(item["claims"]) - item.get("corrections", {}).keys())
     if pick == "hybrid":
         pick += " (" + ", ".join(sorted(parts)) + ")"
+    return pick + (" (withheld claims " + ", ".join(sorted(missing)) + ")" if missing else "")
+
+
+def shorter_choice(row, candidates, blocked):
+    """The shorter reading compares the minimal architecture with the original."""
+    if row["verdict"] != "pass":
+        return row["verdict"]
+    pick = row["choice"]
+    parts = ("original", "minimal") if pick == "hybrid" else (
+        "minimal" if pick == "shorter" else "original",)
+    missing = set()
+    for part in parts:
+        item = candidates[part]
+        missing.update(blocked.intersection(item["claims"]) - item.get("corrections", {}).keys())
     return pick + (" (withheld claims " + ", ".join(sorted(missing)) + ")" if missing else "")
 
 

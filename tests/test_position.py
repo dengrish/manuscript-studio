@@ -333,13 +333,20 @@ class NewResult(unittest.TestCase):
     def test_unchanged_auxiliary_null_and_falsifier(self):
         self.tested.update(outcome="NULL",central=False,effect="unchanged")
         self.persist()
-        self.assertEqual(self.t.call("position-check")["material"],[])
+        original = self.t.call("position-check")
+        self.assertEqual(original["material"],[])
         self.tested.update(outcome="NOT_RUN",verified=True)
         self.persist()
         self.t.call("position-check",fail=True)
         self.tested.update(verified=False)
         self.persist()
         self.t.call("position-check",fail=True)
+        self.assertIn("supersession",self.t.call("position-check","--renew-approval","Confirmed omitted test",fail=True))
+        record = review.read(self.path)
+        record["supersession"] = dict(previous=original["preedit"], author="Fixture author",
+                approval="Agreed to correct a placeholder.", reinstatements={},
+                results={"EXP-01":"The log mistakenly described an unrun test as a null."})
+        deep.save(self.path, record)
         self.assertEqual(self.t.call("position-check","--renew-approval","Confirmed omitted test")["choice"],"incumbent")
 
     def test_changed_synthesis_and_auditor_independence(self):

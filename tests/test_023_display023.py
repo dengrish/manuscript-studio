@@ -1,10 +1,10 @@
-"""Public renumber command. Check individual evidence associations after a swap."""
+"""Inspect hypothetical numbering on synthetic fixtures. Check individual evidence associations after a swap."""
 import itertools
 from pathlib import Path
 import tempfile
 import unittest
 
-from test_manuscript_studio import run_cli
+from test_manuscript_studio import preview_fixture, run_cli
 
 NOTES = "See Supplementary Note 2 before Supplementary Note 1."
 TABLES = "See Supplementary Table 2 before Supplementary Table 1."
@@ -23,7 +23,7 @@ class DisplayIdentities(unittest.TestCase):
             b.write_text("# Supplement\n\n" + supplement, encoding="utf-8")
             paths = ["--draft", str(a), "--supp", str(b), "--json"]
             before = [p.read_bytes() for p in (a, b)]
-            result = run_cli("renumber", *paths, *flags)
+            result = preview_fixture("renumber", *paths, *flags)
             after = [p.read_bytes() for p in (a, b)]
             if refused:
                 self.assertEqual(result.returncode, 1, result.stdout)
@@ -33,7 +33,7 @@ class DisplayIdentities(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             check = run_cli("preflight", *paths, "--strict-crossrefs")
             self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
-            again = run_cli("renumber", *paths, *flags)
+            again = preview_fixture("renumber", *paths, *flags)
             self.assertEqual(again.returncode, 0, again.stderr)
             self.assertEqual([p.read_bytes() for p in (a, b)], after)
             return tuple(p.read_text(encoding="utf-8") for p in (a, b))

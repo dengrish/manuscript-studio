@@ -102,7 +102,7 @@ def briefs(finalists, claims):
         require(len(versions)==len(finalists) and () not in versions, f"Develop distinct {key} alternatives.")
 
 
-def validate(package, claims, schema=6, *, historical=False):
+def validate(package, claims, schema=6, *, historical=False, copied_claims=False):
     screen, finalists = package.get("screen"), package.get("finalists")
     exact(screen, LENSES, "Screen every scientific direction")
     briefs(finalists, claims)
@@ -121,6 +121,12 @@ def validate(package, claims, schema=6, *, historical=False):
             matches = statements.get(scientific_key(option["thesis"]), set())
             require(not matches or support.intersection(matches),
                     name+": cite the repeated thesis claim "+", ".join(sorted(matches))+".")
+            if copied_claims:
+                from ms_adjudication import check_claim_links
+                for field in ("thesis", "abstract"):
+                    check_claim_links(option[field], claims, support, name+" "+field)
+                require(isinstance(option.get("roles"), list),
+                        name+": list the hierarchy roles used by this interpretation, or [].")
     for name, item in screen.items():
         fields(item, ("reason",), name)
         if schema>=7:
@@ -184,10 +190,23 @@ def check_comparisons(finalists, checks, panel=False, keys=None):
     return sorted(permitted) if checks else []
 
 
-def eligible(package, decisions, schema=6):
+def eligible(package, decisions, schema=6, *, hierarchy=None, presentation=None):
     keys = [t for t in CHECKS if t in decisions]
     available = check_comparisons(package["finalists"], [decisions[t] for t in keys],
                                   panel=schema>=7, keys=keys)
+    if hierarchy is not None:
+        from ms_adjudication import copied_claims
+        accounts = {role: dict(statement=item["account"]) for role,item in hierarchy["roles"].items()
+                    if "account" in item}
+        for name, pitch in package["finalists"].items():
+            roles = pitch.get("roles")
+            refs(roles, accounts, name+" interpretation roles", optional=True)
+            used = set(roles)
+            for field in ("thesis", "abstract"):
+                used.update(copied_claims(pitch[field], accounts))
+            if used and (decisions["hierarchy"]["verdict"] != "pass" or any(
+                    not set(presentation["role_claims"][role]) <= set(pitch["claims"]) for role in used)):
+                available = [k for k in available if k != name]
     return [k for k in available if all(
         decisions["claim:"+cid]["verdict"]=="pass" and
         decisions.get("challenge:"+cid, {"verdict":"pass"})["verdict"]=="pass"
@@ -304,7 +323,7 @@ def outcomes(log):
     return dict(markers)
 
 
-def reconsider(base, markers, record, excluded, *, historical=False):
+def reconsider(base, markers, record, excluded, *, historical=False, claims=None):
     """Check what changed at Gate 2. A new interpretation must earn fresh scrutiny."""
     require(set(base["experiments"]) <= markers.keys(), "Account for every approved experiment, including NOT_RUN.")
     impact = record.get("results")
@@ -384,6 +403,10 @@ def reconsider(base, markers, record, excluded, *, historical=False):
     briefs(options, supported | (set(base["claims"])-retired))
     if graph is not None:
         for name, option in options.items():
+            if claims is not None:
+                from ms_adjudication import check_claim_links
+                for field in ("thesis", "abstract"):
+                    check_claim_links(option[field], claims, set(option["claims"]), name+" "+field)
             bindings = option.get("support")
             exact(bindings, option["claims"], name+" evidence mapping")
             fields(bindings, option["claims"], name+" state the supported proposition for each source")

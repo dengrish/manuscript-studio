@@ -7,7 +7,7 @@ Thin CLI dispatcher backed by focused modules in this directory:
   - ms_core.py       : I/O, single-pass Markdown scanner, span masking, YAML frontmatter
   - ms_reports.py    : init-run, hash, validate, inventory, compare-runs, snapshot, restore, archive-round, config
   - ms_manuscript.py : strictly read-only preflight & audit-diff (incl. sequential order checks)
-  - ms_renumber.py   : transactional sequential renumbering (citations, Supplementary Notes, Supplementary Tables)
+  - ms_renumber.py   : read-only numbering diagnostics (citations, Supplementary Notes, Supplementary Tables)
 """
 
 from __future__ import annotations
@@ -57,8 +57,22 @@ def _add_preflight_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--strict-crossrefs", action="store_true", help="Promote advisory display-item cross-reference & panel mismatches to hard blockers.")
 
 
+class _SingleDraft(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error("Supply --draft only once. Use --supp for each supplement.")
+        setattr(namespace, self.dest, values)
+
+
+class _Parser(argparse.ArgumentParser):
+    def add_argument(self, *args, **kwargs):
+        if "--draft" in args:
+            kwargs["action"] = _SingleDraft
+        return super().add_argument(*args, **kwargs)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Deterministic tooling for manuscript-studio.")
+    p = _Parser(description="Deterministic tooling for manuscript-studio.")
     sub = p.add_subparsers(dest="command", required=True)
 
     ms_review.register(sub)
@@ -111,7 +125,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_cmp.set_defaults(func=cmd_compare_runs)
 
     p_snap = sub.add_parser("snapshot", help="Create SHA-256-verified pre-edit snapshot.")
-    p_snap.add_argument("--files", nargs="+", required=True)
+    p_snap.add_argument("--files", nargs="+", action="extend", required=True,
+                        help="All planned paths. Repeated lists are combined.")
     p_snap.add_argument("--out", required=True)
     p_snap.add_argument("--reports-dir", help="Retain a reports directory for local write-lock checks on restore.")
     p_snap.add_argument("--overwrite", action="store_true", help="Overwrite an existing snapshot at --out.")
@@ -149,22 +164,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_ren = sub.add_parser(
         "renumber",
-        help="Transactional bijection-verified sequential renumbering of citations, Supplementary Notes, and Supplementary Tables (all three by default; Main/Extended Data/Supplementary Figures and Main/Extended Data Tables stay read-only via preflight).",
+        help="Read-only estimate for citations, Supplementary Notes and Supplementary Tables. Requires --dry-run. Automatic writes have been removed. Check Main/Extended Data/Supplementary Figures and Main/Extended Data Tables via preflight.",
     )
     p_ren.add_argument("--draft", required=True)
     p_ren.add_argument("--supp", action="append", default=[])
     p_ren.add_argument("--refs")
-    p_ren.add_argument("--reports-dir", help="Optional manuscript_reports dir for local write-lock check.")
+    p_ren.add_argument("--reports-dir", help="Legacy configuration option. Read-only previews do not require permission to write.")
     p_ren.add_argument("--global-config", help="Optional override path for global studio_config.json.")
-    p_ren.add_argument("--citations", action="store_true", help="Renumber numbered citations (if no family flag is given, citations + supp-notes + supp-tables all run by default).")
-    p_ren.add_argument("--supp-notes", action="store_true", help="Renumber and reorder Supplementary Notes (enabled by default when no family flag is given).")
-    p_ren.add_argument("--supp-tables", action="store_true", help="Renumber and reorder Supplementary Tables (enabled by default when no family flag is given).")
+    p_ren.add_argument("--citations", action="store_true", help="Inspect numbered citations (if no family flag is given, citations + supp-notes + supp-tables all run by default).")
+    p_ren.add_argument("--supp-notes", action="store_true", help="Inspect label and section order for Supplementary Notes (enabled by default when no family flag is given).")
+    p_ren.add_argument("--supp-tables", action="store_true", help="Inspect label and section order for Supplementary Tables (enabled by default when no family flag is given).")
     p_ren.add_argument("--no-citations", action="store_true", help="Skip numbered citations in default mode.")
     p_ren.add_argument("--no-supp-notes", action="store_true", help="Skip Supplementary Notes in default mode.")
     p_ren.add_argument("--no-supp-tables", action="store_true", help="Skip Supplementary Tables in default mode.")
-    p_ren.add_argument("--no-reorder-sections", action="store_true", help="Rewrite Supplementary Note/Table labels without physically reordering blocks or TOC/index rows.")
-    p_ren.add_argument("--no-supp-citations", action="store_true", help="Skip rewriting numbered citations inside --supp files (e.g., author-year Supplements containing numeric brackets).")
-    p_ren.add_argument("--dry-run", action="store_true")
+    p_ren.add_argument("--no-reorder-sections", action="store_true", help="Estimate label changes with fixed section and index order.")
+    p_ren.add_argument("--no-supp-citations", action="store_true", help="Skip checking numbered citations inside --supp files (e.g., author-year Supplements containing numeric brackets).")
+    p_ren.add_argument("--dry-run", action="store_true", help="Required. Report tentative numbering and locations only.")
     p_ren.add_argument("--json", action="store_true")
     p_ren.set_defaults(func=cmd_renumber)
 

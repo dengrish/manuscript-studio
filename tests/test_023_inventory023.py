@@ -106,11 +106,13 @@ class Inventory(unittest.TestCase):
         f.parse(f.text.replace("approved", "rejected"))
         inv = self.inv("--manuscript", self.d, expected=1)
         self.assertEqual(set(inv["invalid_reports"]), {copy.name, f.file.name})
-        self.assertEqual(inv["totals"]["approved"], 1)
+        self.assertEqual(inv["totals"]["approved"], 0)
+        self.assertEqual(inv["blocked_ids"], ["SCR-01"])
         self.assertFalse(inv["dependencies"])
         self.assertEqual(inv["dangling_dependencies"][0]["missing_id"], "CUT-01")
         cmp = self.cli("compare-runs", "--run", f.r, "--strict", expected=1)
-        self.assertEqual(cmp["runs"][0]["active_card_count"], 1)
+        self.assertEqual(cmp["runs"][0]["active_card_count"], 0)
+        self.assertEqual(cmp["runs"][0]["blocked_ids"], ["SCR-01"])
 
     def test_external_unavailable_changed_and_current(self):
         f = self.records

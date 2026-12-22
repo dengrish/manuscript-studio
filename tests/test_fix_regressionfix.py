@@ -85,7 +85,8 @@ class ReleaseChecks(unittest.TestCase):
     def test_conflicting_components_require_coverage_from_assigned_section_reader(self):
         c = self.fixture(reg.Comparison)
         c.plan("--workers",3)
-        c.main.write_text("## Introduction\n\nThe rate was 3 in 20.\n\n## Results\n\nA worked example.\n", encoding="utf-8")
+        c.main.write_text(c.old.replace("A worked example.","TEMP").replace(
+            "The rate was 3 in 20.","A worked example.").replace("TEMP","The rate was 3 in 20."), encoding="utf-8")
         c.key()
         c.call("regression-open")
         c.folder=c.root/"round-0"
@@ -158,6 +159,7 @@ class ReleaseChecks(unittest.TestCase):
         c = self.fixture(reg.Comparison)
         c.plan()
         c.fig.unlink()
+        c.main.write_text(c.old.replace("**Figure 1. Matched groups.**", ""))
         c.key()
         self.assertIn("figure_changes",c.call("regression-open",fail=True))
         key = rg.read(c.root/"key-0.json")
@@ -316,7 +318,8 @@ class ReleaseChecks(unittest.TestCase):
         backup=c.home/"snap"
         c.call("snapshot","--files",c.main,c.supp,c.fig,"--out",backup,"--json")
         c.plan("--before",backup)
-        c.main.write_text(c.old.replace("31%, B got 24%","24%, B got 31%"), encoding="utf-8")
+        c.main.write_text(c.old.replace("31%, B got 24%","24%, B got 31%").replace(
+            "**Figure 1. Matched groups.**",""), encoding="utf-8")
         c.key()
         key = rg.read(c.root/"key-0.json")
         key["figure_changes"]={"F3":dict(approval="Agreed",reason="Retired plot retained on disk.",replacement=None)}

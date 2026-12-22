@@ -12,6 +12,8 @@ import sys
 import tempfile
 
 import ms_adjudication as audit
+import ms_literature as lit
+import ms_objections as objections
 import ms_clarity
 import ms_position as position
 import ms_transfers
@@ -318,6 +320,9 @@ def brief_inputs(job, files, cards=None):
                                       "Report the prior-work gap and hold the hierarchy.")
         if ingest:
             job["ingest_after_lock"] = "literature" in job
+            if job["ingest_after_lock"]:
+                job["literature"] += (" Mark each entry phase first or directed. Lock the initial search "
+                                      "account before receiving external material.")
             job["ingest"] = ("Release inputs only for ingestion. Check suggestions against "
                              "authorised evidence and report any grounding gap. Ingestion alone "
                              "does not establish priority.")
@@ -328,8 +333,15 @@ def brief_inputs(job, files, cards=None):
         if "hierarchy" in verify:
             job["hierarchy_inputs"] = ("After independent readings, check hierarchy.json against "
                                        "presentation.json role_claims, claims.json, the source material "
-                                       "and the sealed Wave 5 search evidence.")
-    final_first = job["wave"] == 8 and (ingest or "hierarchy" in verify or "ms-novelty" in job["skills"])
+                                       "and the sealed Wave 5 search evidence. Give search_resolutions "
+                                       "(effect consistent, unrelated or hold, and reason) by task:index "
+                                       "for searches outside the designated Wave 5 jobs.")
+        if any(key.startswith("objection:") for key in verify):
+            job["objections_after_lock"] = ("After blind readings, check each assigned objection against "
+                                           "its original inbox finding and the disposition in claims.json. "
+                                           "Pass with source, test, result and reason or hold with reason.")
+    final_first = job["wave"] == 8 and (ingest or "hierarchy" in verify or "ms-novelty" in job["skills"]
+                                            or "objections_after_lock" in job)
     if (job.get("ingest_after_lock") or "whole_read" in job or "opening_read" in job
             or job.get("read_first") or final_first):
         job["inputs_after_lock"] = list(job["inputs"])
@@ -339,16 +351,22 @@ def create(a, deep):
     require(a.workers >= 1 and a.parallel >= 1, "Worker and parallel counts must be positive.")
     require(nonempty(a.venue), "A target venue is required.")
     require(not deep.exists(), "Use review-status to resume an existing review.")
+    meta = read(deep.parent / "run_meta.json")
+    require(meta.get("label") not in REPORTS, "Use an unlabelled run for coordinated review.")
+    comparison = deep.parent / "regression"
+    require(not comparison.exists() and not comparison.is_symlink(),
+            "Use a fresh run, separate from a revision comparison.")
     require(not list(deep.parent.glob("*.md")), "Start in an empty run. Keep earlier reports separate.")
     files, seen, identities = [], set(), set()
     archives = a.archive
     if not archives and not a.no_archive:
         archives = []
         draft = Path(a.draft)
+        require(not draft.is_symlink(), "Linked draft. Specify --archive or --no-archive explicitly.")
         for name in ("SHELVED_RESULTS.md", "CUT_FINDINGS.md"):
             candidate = draft.parent / name
             if candidate.is_symlink() or candidate.exists():
-                require(not draft.is_symlink() and not candidate.is_symlink()
+                require(not candidate.is_symlink()
                         and candidate.stat().st_nlink <= 1,
                         f"Linked draft or archive at {candidate}. Select archives explicitly "
                         "with --archive or exclude them with --no-archive.")
@@ -396,7 +414,7 @@ def create(a, deep):
         if prior:
             job["prior_exposure"] = list(prior)
         prior.append(job["id"])
-    plan = dict(schema=7, dispatch_version=3, allocation=counts, run=deep.parent.name,
+    plan = dict(schema=7, dispatch_version=4, allocation=counts, run=deep.parent.name,
                 created=now(), venue=a.venue, workers=a.workers,
                 parallel=min(a.parallel, a.workers), archive_excluded=a.no_archive, shorter_version=True,
                 skills=sorted(skills), sources=files, blocks=items,
@@ -427,6 +445,8 @@ def load_plan(deep, live=True):
     require(sha256_file(path) == read_text_utf8(deep/"plan.sha256").strip(), "Plan changed.")
     plan = read(path)
     require(plan["run"] == deep.parent.name and plan["schema"] in (1, 2, 3, 4, 5, 6, 7), "Wrong run or schema.")
+    require(type(plan.get("dispatch_version", 0)) is int and plan.get("dispatch_version", 0) in (0, 2, 3, 4),
+            "Unknown review dispatch version. Use the matching plugin.")
     if live:
         for f in plan["sources"]:
             src = Path(f["path"])
@@ -523,7 +543,7 @@ def check_result(job, data, agents, gate, private=None, *, historical=False,
         story.validate_reader(job, data)
     contribution.validate_reader(job, data, private)
     if dispatch_version >= 3 and (job.get("literature") or "searches" in data or "search_access" in data):
-        contribution.validate_search(job, data)
+        contribution.validate_search(job, data, dispatch_version=dispatch_version)
     checks = data.get("findings")
     require(isinstance(checks, list), f"{tag}: findings must be an array, possibly empty")
     for f in checks:
@@ -531,6 +551,8 @@ def check_result(job, data, agents, gate, private=None, *, historical=False,
                 f"{tag}: findings require a claim, source, test and outcome")
         require(f.get("verdict") in ("keep","fix","test","hold","dispute"),
                 f"{tag}: invalid finding verdict")
+        if dispatch_version >= 4 and f["verdict"] in ("hold", "dispute"):
+            objections.validate_finding(f, tag)
     if job["wave"] == 8:
         require(data["exposure"] in ("informed", "compromised"),
                 f"{tag}: the final check must review draft findings or disclose compromised access")
@@ -702,10 +724,12 @@ def shorter_version_digest(deep):
     return sha256_file(path)
 
 
-def checks_for(plan, cards, claims=None):
+def checks_for(plan, cards, claims=None, *, routes=None):
     if plan["schema"] >= 2:
         if plan["schema"] >= 5:
-            return audit.balanced_checks(plan, cards, claims, story.readers(plan), contribution.openings(plan))
+            work = audit.balanced_checks(plan, cards, claims, story.readers(plan), contribution.openings(plan))
+            objections.assign(work, routes or {})
+            return work
         work = audit.assignments(plan, cards, claims)
         seats = sorted(work, key=lambda tag: len(work[tag]))
         for i, reader in enumerate(story.readers(plan)):
@@ -734,14 +758,24 @@ def reading_load(plan, work):
         if "clarity" in modes:
             units[tag] = sum(load[t.split(":", 1)[1]]["units"]
                              for t in targets if t.startswith("clarity:"))
-    return dict(main_words=plan["main_words"], main_bytes=plan["sources"][0]["size"],
+    writers = {job["id"]: job["section_units"] for job in plan["jobs"] if job["wave"] == 7}
+    groups = collections.defaultdict(list)
+    for job in plan["jobs"]:
+        if job["wave"] in (2, 3, 4, 5):
+            groups[job["wave"],tuple(job["focus"]),job["lens"]].append(job["id"])
+    repeated = [v for v in groups.values() if len(v)>1]
+    return dict(writing_units=writers, main_words=plan["main_words"], main_bytes=plan["sources"][0]["size"],
+                repeated_focus_and_lens=repeated,
+                repeated_assignments=sum(len(v)-1 for v in repeated),
+                reused_seats=[j["id"] for j in plan["jobs"] if j.get("prior_exposure")],
+                verification_tasks={tag:len(keys) for tag,keys in work.items()},
                 display_sections=sum(r["display"] for r in load.values()),
                 clarity_units=units, overlapping_reads=overlaps,
-                heavy_sections=[tag for tag, size in units.items() if size > 8],
+                heavy_sections=[tag for tag, size in {**writers, **units}.items() if size > 8],
                 check_context="Allow for full text, figures, prompts and response space before dispatch.")
 
 
-def adjudications(receipt, targets, received, private, *, dispatch_version=0):
+def adjudications(receipt, targets, received, private, *, dispatch_version=0, frozen=None):
     tag = receipt["id"]
     checks = receipt.get("checks")
     require(isinstance(checks, dict), f"{tag}: missing checks")
@@ -754,7 +788,8 @@ def adjudications(receipt, targets, received, private, *, dispatch_version=0):
     for key, check in checks.items():
         require(isinstance(check,dict) and check.get("verdict") in ("pass","drop","hold")
                 and nonempty(check.get("reason")), f"{tag}: invalid check for {key}")
-        audit.check(key, check, dispatch_version=dispatch_version)
+        audit.check(key, check, dispatch_version=dispatch_version, frozen=frozen)
+        objections.check(key, check, frozen)
         contribution.check(key, check, received, private)
         if key.startswith("comprehension:"):
             story.validate_check(key, check, received[key.split(":")[1]])
@@ -782,6 +817,7 @@ def gates(deep, plan, advance=False, *, preview=False):
     received, agents, prior, cards, decisions = {}, {}, {}, {}, {}
     dispatch_version = plan.get("dispatch_version", 0)
     wave = 1
+    routes = {}
     claims = None
     allowed = {j["id"]+".json" for j in plan["jobs"]}
     if dispatch_version >= 3:
@@ -834,21 +870,26 @@ def gates(deep, plan, advance=False, *, preview=False):
                 require((deep/"claims.json").is_file(), "Write the scientific claim matrix in claims.json.")
                 matrix = read(deep/"claims.json")
                 claims = audit.validate_claims(plan, matrix, received, cards, ledger)
+                if dispatch_version >= 4:
+                    routes = objections.proposals(matrix, received)
                 candidates = read(deep/"architectures.json")
-                audit.validate_candidates(candidates, claims)
+                audit.validate_candidates(candidates, claims, dispatch_version=dispatch_version)
                 if plan["schema"] >= 6:
                     pitches = read(deep/"theses.json")
                     position.validate(pitches,claims,plan["schema"],
-                                      historical=completed and dispatch_version<3)
+                                      historical=completed and dispatch_version<3,
+                                      copied_claims=dispatch_version >= 4)
                     prior["theses"] = digest(pitches)
                 prior.update(claims=digest(matrix), architectures=digest(candidates))
                 if plan["schema"] >= 4:
                     proposals = read(deep/"presentation.json")
                     contribution.validate_proposals(proposals, claims, private, plan["schema"],
-                                                    historical=historical)
+                                                    historical=historical, dispatch_version=dispatch_version)
                     if dispatch_version >= 3:
-                        contribution.validate_role_claims(hierarchy, proposals, claims)
-                        contribution.validate_sources(hierarchy, claims, cards, received)
+                        contribution.validate_role_claims(hierarchy, proposals, claims,
+                                                          dispatch_version=dispatch_version)
+                        contribution.validate_sources(hierarchy, claims, cards, received,
+                                                      dispatch_version=dispatch_version)
                     prior["presentation"] = digest(proposals)
             else:
                 path = deep/"claims.md"
@@ -867,11 +908,11 @@ def gates(deep, plan, advance=False, *, preview=False):
             prior["placements"] = digest(ledger)
             prior["drafts"] = {s:sha256_file(deep/"drafts"/REPORTS[s]) for s in plan["skills"]}
         if wave == 8:
-            for tag, targets in checks_for(plan, cards, claims).items():
+            for tag, targets in checks_for(plan, cards, claims, routes=routes).items():
                 require(decisions.keys().isdisjoint(targets) and len(targets) == len(set(targets)),
                         f"{tag}: duplicate adjudication target. A second reading needs its own ID.")
                 decisions.update(adjudications(received[tag], targets, received, private,
-                                               dispatch_version=dispatch_version))
+                                               dispatch_version=dispatch_version, frozen=plan["blocks"]))
             if plan["schema"] >= 5:
                 for key, row in comparisons.items():
                     check = decisions["clarity:"+key]
@@ -882,9 +923,13 @@ def gates(deep, plan, advance=False, *, preview=False):
                 require(not blockers, "Final wave remains unsealed. Mandatory coverage missing: "
                         + ", ".join(blockers) + ". Preserve dissent and resolve coverage before approval.")
             if plan["schema"] >= 6:
+                if dispatch_version >= 4 and plan["schema"] >= 7:
+                    source_holds = lit.validate_reconciliation(plan, hierarchy, claims, received, decisions,
+                                                               central=proposals["role_claims"].get("central", ()))
+                    objections.reconcile(claims, routes, received, decisions, source_holds)
                 if plan["schema"]>=7:
                     audit.propagate_claims(claims, decisions)
-                position.eligible(pitches, decisions, plan["schema"])
+                eligible_theses(deep, plan, decisions)
             if "abstracts:challenge" in decisions and not any(
                     decisions[k].get("recused") for k in ("abstracts","abstracts:challenge")):
                 require(decisions["abstracts"]["order"] != decisions["abstracts:challenge"]["order"],
@@ -942,17 +987,27 @@ def blocking_checks(plan, decisions, *, partial=False):
     return blocked
 
 
+def eligible_theses(deep, plan, decisions):
+    roles = {}
+    if plan.get("dispatch_version", 0) >= 4:
+        roles = dict(hierarchy=read(deep/"hierarchy.json"), presentation=read(deep/"presentation.json"))
+    return position.eligible(read(deep/"theses.json"), decisions, plan["schema"], **roles)
+
+
 def status(deep, plan):
     dispatch_version = plan.get("dispatch_version", 0)
-    if dispatch_version < 3:
+    if dispatch_version < 4:
         if (deep/"final.json").exists():
             return close(deep, plan, check_only=True, historical=True)
         return dict(run=plan["run"], state="historical-incomplete", historical_only=True, next_batch=[],
                     errors=["No historical final seal. Preserve the old assignments and start a fresh review."])
     wave, received, cards, decisions = gates(deep, plan)
     group = [j for j in plan["jobs"] if j["wave"] == wave]
-    claims = read(deep/"claims.json")["claims"] if wave == 8 and plan["schema"] >= 2 else None
-    assigned = checks_for(plan, cards, claims) if wave == 8 else {}
+    matrix = read(deep/"claims.json") if wave >= 8 and plan["schema"] >= 2 else {}
+    claims = matrix.get("claims")
+    assigned = checks_for(plan, cards, claims, routes=matrix.get("objections")) if wave == 8 else {}
+    inspected = dict(received)
+    invalid = []
     private = reference(deep, plan, wave) if group else None
     gate = gate_id(deep, wave, plan, private) if group else None
     pending = []
@@ -966,6 +1021,7 @@ def status(deep, plan):
         tag = job["id"]
         path = deep/"inbox"/(tag+".json")
         if path.exists() or path.is_symlink():
+            receipt = None
             try:
                 receipt = read(path)
                 check_result(job, receipt, agents, gate, private,
@@ -974,7 +1030,7 @@ def status(deep, plan):
                     position.hypothesis(job,receipt,plan["blocks"])
                 if wave == 8:
                     checks = adjudications(receipt, assigned[tag], received, private,
-                                           dispatch_version=dispatch_version)
+                                           dispatch_version=dispatch_version, frozen=plan["blocks"])
                     if plan["schema"] >= 6:
                         for target in position.CHECKS:
                             if target in checks:
@@ -986,12 +1042,19 @@ def status(deep, plan):
                             action = ("independent coverage needed" if checks[target].get("recused")
                                       else "resolve scientific objection")
                             recheck.append(dict(job=tag, target=target, action=action))
+                inspected[tag] = receipt
                 continue
             except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError) as exc:
                 errors.append(f"{tag}: {exc}")
                 recheck.append(dict(job=tag, action="inspect invalid unsealed receipt"))
+                # A malformed or stale return already used a slot. Do not redispatch it.
+                agent = receipt.get("agent") if isinstance(receipt, dict) else None
+                invalid.append(dict(job=tag, recorded_agent=agent if nonempty(agent) else None))
+                continue
         item = dict(job, gate=gate, verify=assigned.get(tag, []))
         if dispatch_version >= 3:
+            if job.get("literature") and job.get("prior_exposure"):
+                item["known_priority_exposure"] = "Directed checks only. Record the independent search gap."
             access = prior_access(job, received)
             if access:
                 item["known_access"] = sorted(access)
@@ -1033,22 +1096,29 @@ def status(deep, plan):
     if plan["schema"] >= 6:
         strategy["position_due"] = {7:"theses.json",9:"strategy.json"}.get(wave) if state!="closed" else None
         if wave==9:
-            strategy["eligible_theses"] = position.eligible(read(deep/"theses.json"), decisions, plan["schema"])
+            strategy["eligible_theses"] = eligible_theses(deep, plan, decisions)
     return dict(run=plan["run"], state=state, archived=archived,
                 contribution_file_due=due.get(wave), **strategy,
                 comprehension=storytelling(deep, plan, received, decisions) if wave == 9 else None,
                 wave=wave if group else None, workers=plan["workers"],
-                distinct_recorded=len(set(agents)-{0}), parallel=plan["parallel"],
+                distinct_recorded=len((set(agents.values()) | {item["recorded_agent"] for item in invalid})
+                                      - {None, "coordinator"}), parallel=plan["parallel"],
+                invalid_returns=invalid,
+                objections={ref: dict(claim=row["claim"], outcome=row["outcome"], verdict=row["verdict"],
+                                      named_claims=sorted(objections.references(row, claims)))
+                            for ref, row in objections.findings(inspected).items()},
+                unresolved_objections=objections.open_items(decisions) if wave == 9 else None,
                 jobs=len(plan["jobs"]), sealed=len(received), pending_this_wave=len(pending),
                 priorities_due=wave == 9 and plan["schema"] >= 5 and not (deep/"final.json").exists(),
-                reading_load=plan.get("reading_load"), coordinator_only=True,
+                reading_load=reading_load(plan,assigned) if wave==8 else plan.get("reading_load"), coordinator_only=True,
                 verification_load={tag:len(keys) for tag,keys in assigned.items()},
+                no_named_targets=[tag for tag, keys in assigned.items() if not keys],
                 errors=errors, recheck=recheck, withhold=[k for k in cards if k in decisions and decisions[k]["verdict"] != "pass"],
                 next_batch=pending[:plan["parallel"]])
 
 
 def checked_reports(deep, plan):
-    require(plan.get("dispatch_version", 0) >= 3, "Historical plan. Use review-finish --check "
+    require(plan.get("dispatch_version", 0) >= 4, "Historical plan. Use review-finish --check "
             "for a sealed record or start a fresh review for current approval.")
     wave, results, original, decisions = gates(deep, plan)
     require(wave==9, "Complete all eight waves before synthesis.")
@@ -1109,7 +1179,8 @@ def publish_summary(deep, plan, results, ledger, decisions, cards, priorities=()
             for cid in sorted(ineligible):
                 for block in matrix["claims"][cid]["blocks"]:
                     withheld_sources[block].append(cid)
-        emit(deep/"claims.md", audit.render_claims(matrix, decisions, results, uses))
+        emit(deep/"claims.md", audit.render_claims(matrix, decisions, results, uses,
+                                                    dispatch_version=plan.get("dispatch_version", 0)))
         emit(deep/"COMPETITION.md", audit.render_competition(candidates, decisions, ineligible))
         choices = [audit.competition_choice(d, candidates, ineligible)
                    for k,d in decisions.items() if k.startswith("competition")]
@@ -1117,7 +1188,8 @@ def publish_summary(deep, plan, results, ledger, decisions, cards, priorities=()
                       + " / ".join(choices), ""]
     if "shorter" in decisions:
         check = decisions["shorter"]
-        choice = check["choice"] if check["verdict"]=="pass" else check["verdict"]
+        choice = (audit.shorter_choice(check, candidates, ineligible) if plan.get("dispatch_version", 0) >= 4 and plan["schema"] >= 2
+                  else check["choice"] if check["verdict"] == "pass" else check["verdict"])
         lines[7:7] = ["## A shorter, stronger paper", "",
                       f"[Read the proposed version](SHORTER.md) · Independent assessment — **{choice}**",
                       "", safe(check["reason"]), ""]
@@ -1148,7 +1220,8 @@ def publish_summary(deep, plan, results, ledger, decisions, cards, priorities=()
                     warnings.append("illustration (" + ", ".join(missing) + ")")
                 if warnings:
                     lines[7:7] = ["**Withheld evidence in proposed presentations** — " + ", ".join(warnings), ""]
-            headline = contribution.brief(hierarchy, decisions, outcome, matrix["claims"])
+            headline = contribution.brief(hierarchy, decisions, outcome, matrix["claims"],
+                                          dispatch_version=plan.get("dispatch_version", 0))
             lines[7:7] = ["[Contribution, recall, proposed abstracts and illustration](CONTRIBUTION.md). "
                           "A clear reading can repeat a disputed claim.", ""]
         lines[7:7] = ["## Whole-manuscript comprehension", "",
@@ -1164,11 +1237,30 @@ def publish_summary(deep, plan, results, ledger, decisions, cards, priorities=()
                           audit.safe(brief["reason"]), ""]
     if plan["schema"]>=7:
         pitches = read(deep/"theses.json")
-        eligible = position.eligible(pitches,decisions,plan["schema"])
+        eligible = eligible_theses(deep, plan, decisions)
         last = priorities.index("",2)
         lines[7:7] = ["## Editorial safeguards", "", *priorities[last+1:]]
-        author = position.decision_brief(brief,pitches,eligible,priorities[2:last+1],outcome,decisions)
-        lines[2:2] = [*author[:2], *headline, *author[2:]]
+        priorities_for_author = list(priorities[2:last+1])
+        if plan.get("dispatch_version",0)>=4:
+            report_names = {prefix:REPORTS[skill] for skill,prefix in SKILL_PREFIX_MAP.items()}
+            for i, item in enumerate(read(deep/"priorities.json")["top"]):
+                key = item["id"]
+                source = next(tag for tag,row in results.items() if key in row.get("checks",{}))
+                target = cards[key]["fields"]["Target"]
+                claims = [cid for cid,claim in matrix["claims"].items() if key in claim["cards"]]
+                note = " · [Claims](claims.md) " + ", ".join(claims) if claims else ""
+                priorities_for_author[i] += (f" · {report_names[key.split('-')[0]]} · {safe(target)}"
+                                              f" · [Check](inbox/{source}.json)" + note)
+            priorities_for_author += ["Review only. Check current author dispositions in the specialist reports "
+                                      "and run the revision checks before release.", ""]
+        author = position.decision_brief(brief,pitches,eligible,priorities_for_author,outcome,decisions)
+        issues = objections.render(results, decisions, matrix.get("objections", {}))
+        notice = []
+        if issues:
+            n = len(objections.open_items(decisions))
+            notice = [f"**{n} unresolved scientific objections** · [Findings and dispositions](#scientific-objections)", ""]
+            lines[7:7] = issues
+        lines[2:2] = [*author[:2], *notice, *headline, *author[2:]]
     else:
         lines[7:7] = [*headline, *priorities]
     for row in ledger:
@@ -1410,7 +1502,7 @@ def historical_record(deep, plan):
     """Read-only digest verification. No current eligibility, authorisation or advice."""
     record = read(deep/"final.json")
     version = plan.get("dispatch_version", 0)
-    require(version in (0, 2), "Unknown historical dispatch version.")
+    require(version in (0, 2, 3), "Unknown historical dispatch version.")
     folder = report_folder(deep.parent, plan)
     sha = sha256_file(deep/"plan.json")
     require(record["plan"] == sha and verify_wave_chain(deep, plan, sha) == record["wave8"],
@@ -1427,8 +1519,8 @@ def historical_record(deep, plan):
         path = folder/REPORTS[skill]
         require(path.is_file() and not path.is_symlink(), f"Missing or linked report: {path}")
         text = read_text_utf8(path)
-        if version == 2:
-            # 0.22 excluded only live Status fields. Do not retry mismatched
+        if version in (2, 3):
+            # 0.22 and 0.23 excluded only live Status fields. Do not retry mismatched
             # digests using the older, broader exclusion.
             lines = text.splitlines(keepends=True)
             parsed = parse_report(path, _text=text)
@@ -1445,6 +1537,8 @@ def historical_record(deep, plan):
               "Review dispositions and unsealed decision metadata separately."]
     if folder != deep.parent and not (folder/"manifest.json").is_file():
         limits.append("Archive predates manifests. Only the sealed report set was checked in that round.")
+    if version == 3:
+        limits.append("Dispatch 3 predates mandatory scientific objection handoff. Recheck unresolved findings.")
     if not version:
         limits.append("Old seals excluded all Status-like lines, including fenced examples.")
     return dict(run=plan["run"], state="historical", historical_only=True, archived=folder!=deep.parent,
@@ -1453,7 +1547,7 @@ def historical_record(deep, plan):
 
 
 def close(deep, plan, check_only, *, historical=False):
-    if historical and check_only and plan.get("dispatch_version", 0) < 3:
+    if historical and check_only and plan.get("dispatch_version", 0) < 4:
         return historical_record(deep, plan)
     check_only = check_only or (deep/"final.json").exists()
     folder = report_folder(deep.parent, plan)
@@ -1466,6 +1560,7 @@ def close(deep, plan, check_only, *, historical=False):
                         for skill in plan["skills"]}
     require(snapshot == report_snapshot(deep.parent, plan), "Reports changed during verification.")
     sealed = dict(reports=approved_content, plan=sha256_file(deep/"plan.json"),
+                  unresolved_objections=objections.open_items(decisions),
                   wave8=sha256_file(deep/"wave-8.json"))
     generated = {}
     priorities = []
@@ -1477,7 +1572,7 @@ def close(deep, plan, check_only, *, historical=False):
     if plan["schema"] >= 6:
         pitches = read(deep/"theses.json")
         strategy = read(deep/"strategy.json")
-        options = position.eligible(pitches, decisions, plan["schema"])
+        options = eligible_theses(deep, plan, decisions)
         position.advise(strategy, options)
         if plan["schema"]>=7:
             position.decision_brief(strategy,pitches,options,[],storytelling(deep,plan,results,decisions),decisions)
@@ -1525,6 +1620,9 @@ def close(deep, plan, check_only, *, historical=False):
                 direction=sealed.get("direction"),eligible_theses=sealed.get("eligible"),
                 clarity=ms_clarity.counts(plan,decisions) if "sections" in plan else None,
                 placement_summary=stats,exposure=collections.Counter(r["exposure"] for r in results.values()),
+                unresolved_objections=sealed["unresolved_objections"],
+                scientific_reasons={k:v["reason"] for k,v in decisions.items()
+                                    if k.startswith(("claim:", "challenge:")) and v["verdict"] != "pass"},
                 unresolved=[k for k,v in decisions.items() if v["verdict"]=="hold"],
                 dropped=[k for k,v in decisions.items() if v["verdict"]=="drop"])
 
@@ -1672,7 +1770,11 @@ def run(args):
         cmd=args.command
         if cmd=="review-plan":
             plan=create(args,deep)
+            from ms_regression import suggested, FRESH
             result=dict(plan=str(deep/"plan.json"),workers=plan["workers"],parallel=plan["parallel"],
+                        separate_revision_estimate=dict(comparison_readers=suggested(plan["workers"]),
+                            fresh_retests_per_round=len(FRESH), independent_auditors_per_round=1,
+                            authorised=False),
                         assignments=plan["allocation"],skills=plan["skills"],blocks=len(plan["blocks"]),
                         reading_load=plan["reading_load"],
                         sections=plan["sections"], whole_readers=story.readers(plan),
@@ -1689,7 +1791,7 @@ def run(args):
             if not archived:
                 plan = load_plan(deep,live=cmd!="review-receipts")
             if cmd=="review-advance":
-                require(plan.get("dispatch_version", 0) >= 3, "Preserve the historical plan and start a fresh review.")
+                require(plan.get("dispatch_version", 0) >= 4, "Preserve the historical plan and start a fresh review.")
                 gates(deep,plan,advance=True)
                 result=status(deep,plan)
             elif cmd=="review-status":
@@ -1708,7 +1810,7 @@ def run(args):
                     except OSError:
                         changed.append(item["id"])
                 result.update(archived=True, changed_or_missing_sources=changed)
-        print(json.dumps(result, indent=2, ensure_ascii=False))
+        print(json.dumps(result, indent=2, ensure_ascii=True))
         return 0
     except (ValueError, KeyError, TypeError, IndexError, RuntimeError, AttributeError, OSError) as exc:
         print(f"ERROR: {exc}",file=sys.stderr)
