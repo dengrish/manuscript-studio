@@ -149,6 +149,7 @@ class ReleaseChecks(unittest.TestCase):
         reg.write(c.folder/"readers.json",answers)
         c.locked=c.call("regression-lock")
         c.decide()
+        w.defer_all()
         self.assertEqual(c.call("regression-finish")["state"],"pass")
         fig.write_text("<svg/>", encoding="utf-8")
         c.call("archive-round","--json","--label","converged",fail=True)
@@ -199,7 +200,7 @@ class ReleaseChecks(unittest.TestCase):
         reg.write(w.r/"regression"/"unchanged.json",record)
         self.assertIn("retired", w.call("archive-round","--json","--label","converged",fail=True))
         arch = w.call("archive-round","--json","--label","reviewed")
-        self.assertEqual(decision,w.call("position-check"))
+        self.assertEqual(dict(decision,state="archived"),w.call("position-check"))
         (Path(arch["archive_dir"])/"EXPERIMENT_LOG.md").write_text("Altered", encoding="utf-8")
         w.call("position-check",fail=True)
 
@@ -210,7 +211,7 @@ class ReleaseChecks(unittest.TestCase):
         decision = s.t.call("position-check")
         self.assertNotIn("unchanged_gate", decision)
         s.t.call("archive-round","--json","--label","converged")
-        self.assertEqual(decision, s.t.call("position-check"))
+        self.assertEqual(dict(decision,state="archived"), s.t.call("position-check"))
 
     def test_material_unchanged_release_requires_current_evidence_and_visible_anchor(self):
         s = self.fixture(pos.NewResult)
@@ -227,7 +228,7 @@ class ReleaseChecks(unittest.TestCase):
             s.t.call("archive-round","--json","--label","converged",fail=True)
         reg.write(s.t.root/"unchanged.json",record)
         s.t.call("archive-round","--json","--label","converged")
-        self.assertEqual(decision,s.t.call("position-check"))
+        self.assertEqual(dict(decision,state="archived"),s.t.call("position-check"))
 
 
     def test_schema_six_replay_then_new_comparison_requires_reviewed_dependency_map(self):

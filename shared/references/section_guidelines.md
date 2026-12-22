@@ -1,6 +1,6 @@
 # Section-by-Section Scientific Manuscript Guidelines
 
-Authoritative structural and presentation rubrics for `/ms-structure`, `/ms-figures`, and `/ms-synthesize` (synthesizing Mensh & Kording, Swales CARS, Gopen & Swan, Schimel, Sainani, and Rougier).
+Structural and presentation guidance for `/ms-structure`, `/ms-figures`, and `/ms-synthesize` (synthesizing Mensh & Kording, Swales CARS, Gopen & Swan, Schimel, Sainani, and Rougier).
 
 ---
 
@@ -17,7 +17,7 @@ Before auditing individual sections, verify that the manuscript tells **one cohe
 ## 1. Title, Headings, Subheadings & Figure Titles
 
 - **Manuscript Title:** Name the core discovery, method, or resource specifically within the venue's character/word cap (see `venue_guides.md`). Avoid vague filler (`"A comprehensive study of..."`, `"Novel insights into..."`), colons separating redundant halves, and unexplained acronyms.
-- **Results Section Headings & Subheadings:** Write **declarative claim-based headings** that state *what was found*, not generic topic labels (`"Analysis of host range"` -> `"Receptor-binding protein divergence predicts cross-genus host range"`). Reading the Title + Results subheadings alone should trace the paper's full logical arc. Keep grammatical parallelism and respect venue character limits (e.g., `<= 40` chars for flagship *Nature*, `<= 60` chars for *Nature* Sister/*Methods*; see [venue_guides.md](venue_guides.md) §1).
+- **Results Section Headings & Subheadings:** Write **declarative claim-based headings** that state *what was found*, not generic topic labels (`"Analysis of host range"` -> `"Receptor-binding protein divergence predicts cross-genus host range"`). Reading the Title + Results subheadings alone should trace the paper's full logical arc. Respect any verified venue limits. Check the rendered headings and consult [the cap guidance](venue_guides.md#applying-verified-limits).
 - **Figure Titles:** One concise, bold declarative sentence (`**Fig. 1 | ...**`) faithful to *all* panels in the figure and bounded by the evidence ceiling (no causal verbs for correlational panels; no degraded or truncated Extended Data titles). Separate the title cleanly from methodological panel descriptions.
 
 ---
@@ -26,7 +26,7 @@ Before auditing individual sections, verify that the manuscript tells **one cohe
 
 - Let a reader identify what became possible, how the authors achieved it and which evidence supports it. Compare contribution-first, discovery-first and practical problem–solution openings under [the contribution protocol](contribution.md). Retain the original when it works better.
 - Context, gap, approach, evidence and consequence can appear in whichever order communicates the contribution most faithfully. Use only the numbers needed to establish scope and importance. A single decisive comparison may be enough. Keep essential qualifiers. Follow verified venue requirements without inventing a sentence template or a quota of findings.
-- Must stand completely alone: define non-universal acronyms at first use inside the Abstract (and redefine them at first use in the Main Text), avoid undefined pipeline jargon, and stay strictly within the venue word cap.
+- Define non-universal acronyms in both the abstract and the body. Assess the entire rendered opening, including structured subsections, validation and limitations. A short excerpt can omit contrary evidence. If an unheaded introduction follows the abstract, confirm the boundary before applying a word cap. See [the abstract delimiter](manuscript_format.md#2-title-section-hierarchy--abstract-delimiter).
 
 ---
 
@@ -76,14 +76,14 @@ Figure legends exist to **decode visual encodings cleanly and reproducibly**, no
 4. **Dispersion & plot anatomy:** Define every center and error bar (`mean ± SD`, `SEM`, `median` and `IQR`, `95% CI`) and box/violin anatomy (center line, box bounds, whiskers, points).
 5. **Statistical tests:** Exact test name, two-sided vs. one-sided specification, multiple-testing correction, and primary `*P*`-values or precision floors.
 6. **Provenance & discipline:** Include `Source data` pointer (*Nature* Portfolio), scale bars for imaging, and hypothesis-generating disclaimers on structural model confidence (`pLDDT`/`PAE`/`ipTM`). Avoid 1-use acronyms inside `<300w` Main legends (keep universal acronyms like `DNA`, `CI`, `IQR`, `FDR`, `AUROC`, plotted axis labels, and terms used `>=2` times in that legend).
-7. **Visual & Source-Data Parity:** Every plotted value, axis label, unit, spelling variety, and legend series must match the actual rendered image (or figure placeholder spec) and Source Data table 1-to-1.
+7. **Visual and source-data parity.** Trace plotted quantities, transformations, axis labels, units and legends to the correct data and rendered panel. For a placeholder, check the header, title, panel definitions and draft legend against the specification. Leave the visual check pending until the actual figure is available.
 
 ---
 
 ## 7. Main & Supplementary Tables
 
-- **Table vs. Figure vs. Prose Triage:** Use a **Main Table** for compact, exact multi-attribute lookups (cohort inventories, compact multi-baseline scorecards, structured taxonomy/feature definitions); use a **Figure** whenever distributions, scaling curves, or visual comparisons communicate the pattern faster; route dense `>6`-column or `>15`-row data dumps to `Supplementary Tables` / `Extended Data Tables`.
-- **Logical Ordering & Numerical Hygiene:** Order rows by effect size, performance rank, workflow stage, or biological grouping—never arbitrary alphabetical or script-output order. Put units in column headers, use consistent significant figures per column, avoid raw internal script IDs (`exp042`), and apply bolding/highlighting symmetrically across compared rows.
+- **Table vs. Figure vs. Prose Triage:** Use a **Main Table** for compact, exact multi-attribute lookups (cohort inventories, compact multi-baseline scorecards, structured taxonomy/feature definitions); use a **Figure** whenever distributions, scaling curves, or visual comparisons communicate the pattern faster; consider Supplementary or Extended Data tables where a detailed breakdown would obscure the comparison. Keep the decisive evidence accessible.
+- **Ordering and precision.** Choose an order suited to the comparison or lookup. Preserve paired rows, previously ranked data and inherited entries in blank cells. Check units, column alignment, precision and symmetric highlighting in the rendered table. Follow [the Markdown table rules](manuscript_format.md#6-tables-code-math--template-integrity).
 - **Standalone Decoding:** Pair every table with a crisp bold title (`**Table 1 | ...**`), exact `n`/denominators, and self-contained footnotes defining every abbreviation, symbol (`*`, `†`, `—`), and statistical test.
 
 ---
@@ -99,7 +99,7 @@ Figure legends exist to **decode visual encodings cleanly and reproducibly**, no
 
 ## 9. Supplements (`SUPPLEMENTARY*.md`, Extended Data & Source Data)
 
-- Open `SUPPLEMENTARY*.md` with a clean **Supplementary Guide / Table of Contents** listing every Supplementary Note, Supplementary Figure, and Supplementary Table in exact order of first citation in the Main Text.
+- Use an explicit **Supplementary Guide / Table of Contents** where helpful. Distinguish the index from data tables. Check first-appearance order under the actual venue rules. Never sort scientific rows to make numbering sequential.
 - Every Supplementary Note/Table/Figure must be **explicitly cited** in Main Text or Methods (no orphan supplements), and every Main-Text pointer must resolve to an existing Supplementary item covering that exact comparator.
 - Ensure every Supplementary Note is self-contained (explicit cohort/subset definition, full precision matching `numbers.json`, exact statistical test, and clear column headers/units in tables).
 - Keep non-submitted cut results out of `SUPPLEMENTARY*.md`—route them strictly to `SHELVED_RESULTS.md`.
@@ -109,5 +109,5 @@ Figure legends exist to **decode visual encodings cleanly and reproducibly**, no
 ## 10. Venue Companion Frontmatter & Cover Letter Alignment
 
 When the target venue requires companion structural pieces or a `COVER_LETTER.md` is present, audit them against the **Vertical Story Spine** (§0):
-- **Venue Companion Frontmatter & Required Subsections:** Verify all required venue pieces and exact length caps against [venue_guides.md](venue_guides.md) §1.
+- **Venue Companion Frontmatter & Required Subsections:** Verify each requirement against current instructions for the article type. The [venue examples](venue_guides.md) are provisional.
 - **Cover Letter (`COVER_LETTER.md`):** Pitches the exact same headline advance and venue fit as the Title/Abstract, bounded honestly by the Results controls without overclaiming.

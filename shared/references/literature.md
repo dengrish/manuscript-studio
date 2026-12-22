@@ -30,3 +30,65 @@ Use relevant **installed literature-search integrations first** for literature t
 Inside the assigned report or worker receipt, record the **search date, integration or index actually used, public query families, scope or date filters, access limits and fallback**. Record failed routes briefly. For each close source give the claim ID, stable link or identifier, version and date, passage locator, what overlaps, what differs and what remains uncertain. Distinguish an abstract-only check from a full-text check. Keep these records within the existing report contract.
 
 Apply four checks before recommending insertion. Verify existence, exact bibliographic identity, a resolvable source and direct support for the proposed wording. For priority claims inspect the relevant dated version. If the decisive passage is inaccessible, record the lead and the missing check. Keep the affected citation pending and out of the bibliography until verified. A negative search result cannot establish that the work is first.
+
+## Search evidence for coordinated reviews
+
+New plans with `dispatch_version` 3 use the records below. Standalone reviewers give the same provenance in their own report. The CLI checks disclosure and links. The host controls access and verifies that the reader really inspected the source and recorded an independent account.
+
+### Worker receipt
+
+Reserve stable IDs such as `C1` before Wave 5. Split assertions that could need different verdicts. Give the reader only the IDs, permitted public concepts, scope and exclusions. Save a separate first account before releasing the private comparison, expected answer or external review. Keep any later interpretation in the local findings. After independent assessments, reuse verified identifiers and locators, checking the version and reopening the decisive passage for adjudication.
+
+Every assignment marked `literature` returns `search_access` and a nonempty `searches` list, including blocked attempts. Report `after-lock` if the private comparison was withheld until the first account was saved. Earlier access requires `exposed` with `exposure` set to `compromised`. Also follow any `known_access` and mixed ingestion instructions in [deep review](deep_review.md). Other specialists doing a directed source check may use `source-only` outside Wave 5. These records may support the wording of a citation. They cannot establish an independent priority comparison. Keep searches out of blind reading and reconstruction.
+
+This synthetic example is a fragment of a worker receipt.
+
+~~~json
+{
+  "search_access": "after-lock",
+  "searches": [{
+    "claim": "C1", "query": "paired comparisons", "date": "2025-01-03",
+    "route": "Local demonstration index", "scope": "All indexed years",
+    "limits": "Conference abstracts excluded", "fallback": "None needed",
+    "outcome": "passage", "account": "The authors pooled the two fault types.",
+    "source": "MOCK:1", "version": "v1", "published": "2024", "locator": "Section 2"
+  }]
+}
+~~~
+
+Use the first nine fields through `account` in every record. Keep `query` to a safe public query family. Give the actual route, filters, date in YYYY-MM-DD format and limits. For a blocked attempt state why a query or route was unavailable, withholding sensitive terms. Record a successful fallback with its actual result and explain the failed route in `fallback`. Use one record per source or distinct search result. Add only the fields for its outcome.
+
+| Outcome | Additional fields | Permitted interpretation |
+|---|---|---|
+| `blocked` | None | Unresolved. No safe query, route, access or usable search. |
+| `no-match` | `control` | No equivalent located in the stated scope. Describe the coverage check, such as recovering a known paper or checking a broader query before interpreting an empty result. |
+| `metadata` | `source` | Bibliographic lead only. |
+| `abstract` | `source`, `version`, `published`, `locator` | Cite only wording directly supported by the inspected abstract. Priority remains open. |
+| `passage` | Same as abstract | Inspect the relevant evidence in the primary work, including any needed methods, figure, supplement or theorem. |
+
+Use a stable identifier or link in `source`, the public date of the inspected version in `published` (YYYY, YYYY-MM or YYYY-MM-DD) and a precise locator. A result snippet, abbreviated preview or automated support label is insufficient. Verify the actual text and check for corrections. If the decisive version cannot be checked, report the lead and its limits.
+
+### Coordinator and verifier
+
+In [the hierarchy](contribution.md#before-structural-proposals) give each searched claim a `prior_work` entry. Also cover every central claim. Use one-based references such as `W5-0001:1` for the first search in that receipt. The `checks` list is exactly the set of Wave 5 job IDs credited in these records. Include an eligible `ms-novelty` job. If none can be credited, explain `prior_gap`, keep only eligible checks (possibly `[]`) and hold the hierarchy. Ingestion alone and compromised readings earn no credit.
+
+* `verified` needs at least one independently inspected `passage` for this claim. Explain what the prior work established, what this paper adds and which inference changes. For each blocked, incomplete or excluded record on the claim, supply `resolutions` keyed by that record. Explain how the credited evidence covers the missing comparison. A passage on a different claim cannot close it.
+* `no-match` needs completed negative records for the claim, without unresolved leads or contrary passage evidence. Report only the bounded negative result. At Wave 8, a hierarchy pass requires `priority_scope` of `no-match` if any central comparison has that status, otherwise `verified`. Neither value licenses an unrestricted claim of priority.
+* `gap` uses `records: []` and explains the missing evidence in `reason`. A missing or unresolved central comparison or a declared `prior_gap` requires a hierarchy hold. Other gaps stay with the affected claim. Unrelated structural advice can proceed.
+
+For example, after a second eligible reader recovers the missing passage, the relevant hierarchy fields could read as follows.
+
+~~~json
+{
+  "checks": ["W5-0002"],
+  "prior_work": {
+    "C1": {
+      "status": "verified", "records": ["W5-0002:1"],
+      "reason": "The earlier study pooled the fault types. Separate estimates change the stopping decision.",
+      "resolutions": {"W5-0001:1": "The second reader opened the methods that the first could only identify by title."}
+    }
+  }
+}
+~~~
+
+In [the claim register](adjudication.md#claim-register) mark priority assertions with `"literature":"priority"` and source-dependent facts with `"literature":"source"`. Withhold a priority assertion without a verified comparison. A supported source-dependent assertion needs direct record references under `source_checks.claim`. Link each citation insertion or replacement to its own claim and records, for example `"source_checks":{"claim":["W5-0001:1"],"LIT-01":["W5-0001:1"]}`. Use eligible abstract or passage records for that same claim, available by Wave 7. Omit unsupported citation proposals, record gaps and retain only supported wording. Verify these classifications manually, including the match between each referenced passage and the actual recommendation.

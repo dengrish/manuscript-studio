@@ -81,7 +81,11 @@ def scientific_key(value):
                 token = "0"
             elif token.isalpha() and len(token) > 1 and (capitals or (not key and token.istitle())):
                 token = token.lower()
-        elif (token not in "+-*/%^~|()[]{}·′″" and unicodedata.category(token) not in ("Sm", "So", "Mn")
+        elif token in ("'", "’") and key and (len(key[-1])==1 or re.match(r"['’]*\s*\(", value[match.end():])):
+            token = "′"
+        elif token=="!" and key and (len(key[-1])==1 or key[-1].isdigit()):
+            pass  # n!, 12! and (n+1)! differ from n, 12 and (n+1). Ignore ordinary exclamations.
+        elif (token not in "+-*/%^~|()[]{}·′″‰‱" and unicodedata.category(token) not in ("Sm", "So", "Mn")
               and not (token == "." and value[match.end():match.end()+1].isdigit())):
             continue
         key.append(token)
@@ -98,10 +102,25 @@ def briefs(finalists, claims):
         require(len(versions)==len(finalists) and () not in versions, f"Develop distinct {key} alternatives.")
 
 
-def validate(package, claims, schema=6):
+def validate(package, claims, schema=6, *, historical=False):
     screen, finalists = package.get("screen"), package.get("finalists")
     exact(screen, LENSES, "Screen every scientific direction")
     briefs(finalists, claims)
+    if schema>=7 and not historical:
+        blocked = adverse_closure(claims, {cid for cid,claim in claims.items() if claim.get("use")=="withhold"})
+        statements = {}
+        for cid,claim in claims.items():
+            if text(claim.get("statement")):
+                statements.setdefault(scientific_key(claim["statement"]),set()).add(cid)
+        for name,option in finalists.items():
+            support = set(option["claims"])
+            require(not blocked.intersection(support),
+                    name+": withheld claims or prerequisites cannot support a scientific thesis.")
+            # A verbatim assertion must cite its own record. Interpreting a new
+            # formulation, or choosing among duplicate records, still needs review.
+            matches = statements.get(scientific_key(option["thesis"]), set())
+            require(not matches or support.intersection(matches),
+                    name+": cite the repeated thesis claim "+", ".join(sorted(matches))+".")
     for name, item in screen.items():
         fields(item, ("reason",), name)
         if schema>=7:
@@ -180,12 +199,18 @@ def advise(data, permitted):
     require(data.get("choice") in ["hold", *permitted], "Recommend an independently supported thesis or hold.")
 
 
-def decision_brief(strategy, package, permitted, priorities, outcome, decisions):
-    """Reuse the reviewed decisions and ranked cards without starting a second report."""
+def alternatives(strategy, finalists):
+    """Apply the same challenge to the original and the reopened recommendation."""
     fields(strategy, ("test","risk","rival_reason"), "Author decision brief")
     pick, rival = strategy["choice"], strategy.get("rival")
-    options = set(package["finalists"]) - {pick}
+    options = set(finalists) - {pick}
     require((rival in options) if options else rival=="none", "Identify the strongest alternative or none.")
+    return pick, rival
+
+
+def decision_brief(strategy, package, permitted, priorities, outcome, decisions):
+    """Reuse the reviewed decisions and ranked cards without starting a second report."""
+    pick, rival = alternatives(strategy, package["finalists"])
     def thesis(key):
         if key not in package["finalists"]:
             return "Withhold the decision" if key=="hold" else "None"
@@ -198,12 +223,12 @@ def decision_brief(strategy, package, permitted, priorities, outcome, decisions)
             *priorities,
             "**Decisive test** — "+safe(strategy["test"]), "",
             "**Open risk** — "+safe(strategy["risk"])+
-            f" · {pending} held checks · comprehension {outcome['verdict']}.", "",
+            f" · {pending} held check{'s' if pending!=1 else ''} · comprehension {outcome['verdict']}.", "",
             "[Scientific alternatives](POSITIONING.md) · [Evidence](claims.md) · "
             "[Placement](PLACEMENT.md) · [Reader tests](COMPREHENSION.md)", ""]
 
 
-def render(package, advice, decisions, receipts, permitted):
+def render(package, advice, decisions, receipts, permitted, *, ineligible=()):
     """The author sees alternatives, dissent, burdens of proof and the price of changing direction."""
     pitches = package["finalists"]
     sources = [(tag,r) for tag,r in receipts.items() if tag.startswith("W6-")]
@@ -220,7 +245,13 @@ def render(package, advice, decisions, receipts, permitted):
              "## Scientific directions", ""]
     for lens in LENSES:
         item = package["screen"][lens]
-        lines.extend(["### "+lens.capitalize(), "", item["status"]+
+        lines.extend(["### "+lens.capitalize(), ""])
+        stale = sorted(cid for cid in item.get("claims", ()) if cid in ineligible or any(
+            decisions.get(role+cid, {}).get("verdict", "pass")!="pass" for role in ("claim:", "challenge:")))
+        if stale:
+            lines.extend(["**Recheck this screening rationale.** The final review withheld "+
+                          ", ".join(stale)+". The original reason below predates that finding.", ""])
+        lines.extend([item["status"]+
                       (" into "+item["into"] if item["status"]=="merge" else "")+" — "+safe(item["reason"]), ""])
         for tag, r in sources:
             idea = r["hypotheses"].get(lens)
@@ -242,7 +273,8 @@ def render(package, advice, decisions, receipts, permitted):
         if reading["verdict"]=="pass":
             if reading.get("focus"):
                 lines += [PERSPECTIVES[key].capitalize()+" — "+safe(reading["focus"]), ""]
-            lines += ["Preference — "+reading["choice"]+". "+safe(reading["screen"])+" "+safe(reading["bias"]), ""]
+            preference = "Abstained from choosing (the support check passed)" if reading["choice"]=="hold" else reading["choice"]
+            lines += ["Preference — "+preference+". "+safe(reading["screen"])+" "+safe(reading["bias"]), ""]
             for k in reading["order"]:
                 rating = reading["ratings"][k]
                 lines += ["### "+k+(" · supported" if rating["supported"] else " · challenged"), "",
@@ -272,7 +304,7 @@ def outcomes(log):
     return dict(markers)
 
 
-def reconsider(base, markers, record, excluded):
+def reconsider(base, markers, record, excluded, *, historical=False):
     """Check what changed at Gate 2. A new interpretation must earn fresh scrutiny."""
     require(set(base["experiments"]) <= markers.keys(), "Account for every approved experiment, including NOT_RUN.")
     impact = record.get("results")
@@ -324,6 +356,16 @@ def reconsider(base, markers, record, excluded):
             if row["central"] and graph and (outcome=="NULL" or not row["verified"]):
                 require((adverse or not links) and planned<=adverse,
                         tag+": a central null or missing check requires reassessment.")
+            if "retention_basis" in row:
+                # Not running an optional extension supplies no evidence. The claim
+                # can stand only on the already reviewed, independent narrower basis.
+                keep = row["retention_basis"]
+                require(outcome=="NOT_RUN" and tag in base.get("optional", ()) and not row["central"]
+                        and isinstance(keep,dict) and keep and keep.keys() <= planned.intersection(base["claims"])
+                        and all(links[cid]=="unresolved" for cid in keep),
+                        tag+": retain only independently verified targets of an optional, noncentral unrun check.")
+                fields(keep, keep, tag+" independent prior support")
+                adverse.difference_update(keep)
             if adverse:
                 material.add(tag)
                 invalid.update(adverse)
@@ -362,9 +404,11 @@ def reconsider(base, markers, record, excluded):
         require(name==name.strip() and name not in excluded | auditors and name not in agents,
                 "Use independent new reviewers at Gate 2.")
         agents.append(name)
-    available = check_comparisons(options, checks)
+    available = check_comparisons(options, checks, panel=not historical)
     advice = record["strategy"]
     advise(advice,available)
+    if not historical:
+        alternatives(advice, options)
     require(record.get("selected") in available and record.get("authority")=="author",
             "Obtain explicit author approval for a supported Gate 2 direction or stop before editing.")
     result = dict(choice=record["selected"], reviewers=sorted(auditors)+agents, material=sorted(material))

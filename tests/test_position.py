@@ -201,6 +201,7 @@ class ScientificReview(unittest.TestCase):
         data=t.decide()
         t.call("regression-finish",fail=True)
         reg.write(t.decision,dict(data,direction="hidden",alignment="Checked the matched control and limits."))
+        w.defer_all()
         final=t.call("regression-finish")
         self.assertEqual(final["state"],"pass")
         report=Path(final["report"]).read_text(encoding="utf-8")
@@ -338,7 +339,8 @@ class NewResult(unittest.TestCase):
         self.t.call("position-check",fail=True)
         self.tested.update(verified=False)
         self.persist()
-        self.assertEqual(self.t.call("position-check")["choice"],"incumbent")
+        self.t.call("position-check",fail=True)
+        self.assertEqual(self.t.call("position-check","--renew-approval","Confirmed omitted test")["choice"],"incumbent")
 
     def test_changed_synthesis_and_auditor_independence(self):
         self.updated()

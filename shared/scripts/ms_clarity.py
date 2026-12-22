@@ -7,15 +7,16 @@ import html
 from pathlib import Path
 import re
 
-from ms_core import (extract_figure_placeholders, mask_spans, read_text_utf8,
-                     scan_markdown, unmask_spans)
+from ms_core import (_placeholder_events, collect_link_ref_labels, extract_figure_placeholders, mask_spans,
+                     read_text_utf8, scan_markdown, unmask_spans, visible_link_text)
+from ms_manuscript import _is_end_abstract, opening_abstract, section_label
 
 _DISPLAY = re.compile(
     r"^(?:(?:Supplementary|Supplemental|Extended Data)\s+)?"
     r"(?:Fig(?:ure)?\.?|Table|Box|Note|Algorithm)\s+[A-Z]?\d+[A-Za-z]?\b", re.I
 )
 _LABEL = re.compile(
-    r"^(?:abstract|summary|introduction|results|discussion|conclusion[s]?|methods|"
+    r"^(?:abstract|structured abstract|summary|introduction|results|discussion|conclusion[s]?|methods|"
     r"online methods|materials and methods|references|supplementary information)$", re.I
 )
 
@@ -25,14 +26,17 @@ def relevant(lines):
     # The scanner owns the reference level for both ATX and Setext headings.
     # This fallback is only for unnumbered, unheaded journal-style labels.
     plain_references = False
-    figures, build, legends = extract_figure_placeholders(lines, "manuscript")
-    # Never hide the remainder of the manuscript behind an unclosed marker.
-    if figures and figures[-1].get("unclosed"):
-        build = {n for n in build if n <= figures[-1]["start_line"]}
+    _, build, legends = extract_figure_placeholders(lines, "manuscript")
     for line in lines:
-        if line.lineno in build and line.lineno not in legends:
+        # Only paired markers establish a build region. An unmatched directive
+        # is still production metadata, but never suppress adjacent evidence.
+        markers, adjacent = _placeholder_events(line)
+        if markers:
+            if not (adjacent or line.display_spans):
+                continue
+        elif line.lineno in build and line.lineno not in legends:
             continue
-        if line.in_frontmatter or line.in_comment or line.in_refs:
+        if line.in_frontmatter or line.in_comment or line.in_refs or line.in_definition:
             continue
         if not line.is_opaque:
             label = line.prose_text.strip("*_ :\t")
@@ -45,9 +49,21 @@ def relevant(lines):
             yield line
 
 
+def caption(label):
+    """A heading naming only the item is navigation, not a substantive caption."""
+    label = label.strip("*_ :\t")
+    display = _DISPLAY.match(label)
+    return bool(display and label[display.end():].strip("*_ .:|—–-\t"))
+
+
+def listing(line):
+    """Expose code content for reading only. Never parse it as manuscript prose."""
+    return line.is_listing and not line.is_fence_delimiter and bool(line.text.strip())
+
+
 def readable(line):
-    """Math belongs to the reader even though it is opaque to Markdown edits."""
-    return (line.in_math or not line.is_opaque) and bool(line.prose_text.strip())
+    """Math and listings can be read even though they are opaque to Markdown edits."""
+    return listing(line) or ((line.in_math or not line.is_opaque) and bool(line.numeric_text.strip()))
 
 
 def sections(files):
@@ -57,39 +73,49 @@ def sections(files):
         if src["role"] not in ("main", "supplement"):
             continue
         lines, _, _ = scan_markdown(read_text_utf8(Path(src["path"])))
+        definitions = collect_link_ref_labels(lines)
+        opening = opening_abstract(lines)
+        if not opening:
+            # A delimiter still separates an unlabelled opening from its body.
+            opening = next(((1, ln.lineno-1) for ln in lines if _is_end_abstract(ln)), None)
         headings = {}
         bodies = set()
         for line in relevant(lines):
             if not readable(line):
                 continue
             n = line.lineno
-            if line.in_math:
-                # Never interpret a TeX row as a section, reference or display label.
-                if not headings:
-                    headings[n] = "Opening text"
+            # A delimiter may leave the introduction without a heading.
+            # Do not let its lines serve as anchors for the preceding abstract.
+            after = opening and n > opening[1] and (not headings or next(reversed(headings)) <= opening[1])
+            if line.in_math or listing(line):
+                if not headings or after:
+                    headings[n] = "Introduction" if after else "Opening text"
                 bodies.add(n)
                 continue
             text = line.prose_text.strip()
-            if not _visible_text(line).strip():
-                continue  # An image with no alt text needs a visual review.
+            visible = visible_text(line, definitions).strip()
+            if not visible:
+                continue  # Images need a separate visual review.
             if re.fullmatch(r"=+|-+", text):
                 continue  # Setext titles are already labelled by the scanner.
-            label = (line.heading_text or text).strip("*_ ").rstrip(":").strip()
+            heading = section_label(line, definitions)
+            label = (heading or visible).strip("*_ ").rstrip(":").strip()
             display = _DISPLAY.match(label)
-            caption = display and label[display.end():].strip("*_ .:|—–-\t")
-            if line.heading_level:
-                headings[n] = line.heading_text
-            elif _LABEL.fullmatch(label):
-                headings[n] = label
+            if heading:
+                headings[n] = heading
             elif display and (text.startswith(("**", "__")) or
                               re.match(r"\s*[.|:—–-]", label[display.end():])):
                 headings[n] = label.split("|", 1)[0].strip()[:100]
-            elif not headings:
-                headings[n] = "Opening text"
-            if n not in headings or headings[n] == "Opening text" or caption:
+            else:
+                if not headings or after:
+                    headings[n] = "Introduction" if after else "Opening text"
+                bodies.add(n)
+            if caption(label):
                 bodies.add(n)
         starts = sorted(headings)
         for start, stop in zip(starts, starts[1:]+[len(lines)+1]):
+            if opening and opening[0] <= start <= opening[1]:
+                stop = min(stop, opening[1]+1)
             content = [n for n in range(start, stop) if n in bodies]
             if not content:  # navigation-only parents belong in the structure review
                 continue
@@ -101,43 +127,69 @@ def sections(files):
     return indices
 
 
-def _visible_text(line):
-    """Keep a Markdown link's visible label, never its URL or tooltip."""
-    text = line.prose_text
-    if line.in_math or "[" not in text:
-        return text
-    masked, values = mask_spans(text, mask_urls=False)
-    for i, value in enumerate(values):
-        if value.startswith(("[", "![")):
-            # Use the shared scanner to find balanced links. Inline code and
-            # math also appear in values, with their own delimiters intact.
-            label = re.split(r"\]\(|\]\[", value.lstrip("!")[1:], maxsplit=1)
-            if len(label) == 2:
-                values[i] = label[0]
-    return unmask_spans(masked, values)
+def visible_text(line, definitions=None):
+    """Project a scanned line onto the text of its resolved links."""
+    if line.in_math or listing(line):
+        return line.prose_text
+    return visible_link_text(line.numeric_text, definitions)
 
 
-def _visible_anchor(lines, body, original):
-    """Require one contiguous visible occurrence, including every quoted line.
+def _anchor_view(line, definitions):
+    """Same-length projection so a match in a URL cannot borrow a nearby label."""
+    if line.in_math or listing(line):
+        return line.text
+    raw = line.text
+    if line.protected_spans or line.starts_in_comment or "<!--" in raw:
+        masked, saved = mask_spans(raw, mask_links=False, mask_urls=False, mask_math=False,
+                                   mask_code=False, mask_comments=True,
+                                   starts_in_comment=line.starts_in_comment,
+                                   protected_spans=line.protected_spans)
+        raw = unmask_spans(masked, [" " * len(item) for item in saved])
+    view = visible_link_text(raw, definitions, padded=True)
+    if line.display_spans:
+        chars = list(view)
+        for start, end in line.display_spans:
+            chars[start:end] = line.text[start:end]
+        return "".join(chars)
+    return view
 
-    Keep the raw excerpt test separate. Removing a comment can join two words
-    that never occur together in the source. Never credit a delimiter alone.
+
+def _visible_anchor(lines, body, original, definitions):
+    """Check a single exact source occurrence and the text it makes visible.
+
+    Each nonblank quoted line must contribute visible content. The quote
+    may include link syntax, but never anchor the review on hidden metadata,
+    a delimiter alone or a single arbitrary word inside a longer line.
     """
+    raw = "\n".join(line.text for line in lines)
     excerpt = original.strip()
     parts = excerpt.splitlines()
-    for i, line in enumerate(lines):
-        if line.lineno not in body or parts[0] not in line.prose_text:
-            continue
-        span = lines[i:i+len(parts)]
-        if excerpt not in "\n".join(x.text for x in span):
-            continue
-        visible = [_visible_text(x) if x.lineno in body else "" for x in span]
-        if excerpt not in "\n".join(visible):
-            continue
-        for part, current in zip(parts, visible):
-            piece = part.strip()
-            if piece and piece != "$$" and (piece == current.strip() or len(piece.split()) > 1):
+    views = {}
+    start = raw.find(excerpt)
+    index = line_start = 0
+    while start >= 0:
+        while start > line_start + len(lines[index].text):
+            line_start += len(lines[index].text) + 1
+            index += 1
+        offset = start - line_start
+        meaningful = False
+        for line, part in zip(lines[index:index+len(parts)], parts):
+            if part.strip() and not line.is_fence_delimiter:
+                if line.lineno not in body or part not in line.clean_text:
+                    break
+                if line.lineno not in views:
+                    views[line.lineno] = _anchor_view(line, definitions)
+                view = views[line.lineno]
+                piece = view[offset:offset+len(part)].strip()
+                if not piece:
+                    break
+                if piece != "$$" and (piece == view.strip() or len(piece.split()) > 1):
+                    meaningful = True
+            offset = 0
+        else:
+            if meaningful:
                 return True
+        start = raw.find(excerpt, start+1)
     return False
 
 
@@ -149,6 +201,7 @@ def validate(plan, rows):
         raise ValueError(f"Check clarity coverage. Missing {sorted(missing)}, unexpected {sorted(extra)}.")
     sources = {f["id"]: scan_markdown(read_text_utf8(Path(f["path"])))[0] for f in plan["sources"]
                if f["role"] in ("main", "supplement")}
+    definitions = {key: collect_link_ref_labels(lines) for key, lines in sources.items()}
     for key, section in plan["sections"].items():
         row = rows[key]
         keep = plan.get("schema", 1) >= 5 and isinstance(row, dict) and "keep" in row
@@ -160,7 +213,7 @@ def validate(plan, rows):
         if row["original"] not in "\n".join(line.text for line in lines):
             raise ValueError(f"{key}: original must be an exact excerpt of this section.")
         if plan.get("schema", 1) >= 5:
-            if not _visible_anchor(lines, set(section["content"]), row["original"]):
+            if not _visible_anchor(lines, set(section["content"]), row["original"], definitions[section["source"]]):
                 raise ValueError(f"{key}: anchor the assessment in visible section content.")
         if keep:
             if "rewrite" in row or "obstacle" in row:

@@ -6,13 +6,19 @@
 
 **Modular scientific manuscript review, analysis, and synthesis plugin for Markdown manuscripts — compatible with Google Antigravity, Claude Code, and OpenAI Codex.**
 
-## Manuscript Studio 0.22.0
+## Manuscript Studio 0.23.0
 
 `/ms-studio` and `/ms-review` use the same deep review. Choose the **number of distinct review workers**. If you omit it, Studio asks before dispatching anyone. Independent adjudicators count toward that total. The host manages actual agents. The coordinator and any later writing or release work are accounted for separately. A run can be read-only or proceed to a gated revision.
 
 Start with the author decision brief in `deep/SUMMARY.md`. It names the proposed paper, strongest rival, up to five verified changes, decisive test and unresolved risks. The same [claim register](shared/references/adjudication.md) supports competing theses, sections, abstracts, placements and the final audit. A refuted premise also retires the conclusions that depend on it.
 
-In 0.21, a 200-worker review reserves six independent scientific comparisons within the original budget. For approved revisions, match passages by evidence and purpose across moves and splits, check the meaning of reported values, and lock fresh reader accounts before grading. Worsened comprehension or unsupported conclusions prevent comparative sign-off.
+### What changed in 0.23.0
+
+- **Author decisions travel with the evidence.** The brief shows which claims support the proposed headline and what remains disputed. For priority claims, record which installed search integration or fallback was actually used, what it reached and which gaps remain.
+- **Check the draft before sending it to the last readers.** Wave 7 checks source identity, card controls and dependencies. Wave 8 records verifier assignments. Approval covers scientific prose and prior-art tables as well as recommendations. Moving a result requires a disposition for each approved move and a check of its destination.
+- **Keep one comparison open per set of inputs in a reports root.** Use `inventory` to find outstanding work and `regression-status` to resume. To retire an incomplete comparison explicitly, use `regression-abandon --reports-dir <run> --reason "<reason>"`. This preserves the record without granting approval.
+- **Check actual changes.** Preview identifier edits, then inspect the rendered manuscript against a snapshot. The audit checks signs, units, labels and source occurrences. Ambiguous references can require manual resolution.
+- **Upgrading?** Read the [migration guide](shared/references/migration.md). An old review can verify as historical while lacking the evidence required for a new approval. Keep it intact. Start new work in a separate run.
 
 - **Are we writing the right paper?** Every review includes a [scientific repositioning challenge](shared/references/positioning.md). Six directions compete, including a reconstruction from the evidence alone where possible. Develop the credible alternatives into full scientific briefs and compare them blind. `deep/POSITIONING.md` gives the author a recommendation, alternatives, costs and objections. Material experimental findings reopen the choice before writing. A pivot requires explicit approval.
 - **Did the actual revision improve the paper?** Every changed synthesis draft gets a [comparative regression review](shared/references/regression.md). Independent readers compare both versions under neutral labels, look for lost strengths and check the whole paper and its sections. An independent auditor resolves objections across twelve dimensions. Up to two targeted repair cycles preserve scientific corrections. If improvement remains unclear, Studio withholds sign-off. Review-only runs stay unchanged.
@@ -56,7 +62,7 @@ In 0.21, a 200-worker review reserves six independent scientific comparisons wit
 |---|---|---|
 | **`/ms-studio`** | Default orchestrator | Runs one eight-wave review with `--workers N` and optional `--parallel P`. Asks for the worker total if missing. Stops after review when locked or given `--review-only`. Otherwise uses one gated synthesis. |
 | **`/ms-review`** | Read-only orchestrator | Freezes the selected files, coordinates the same eight waves, checks each report and records recommendations, unresolved disputes, placements and prior work. Supports resumable runs, specialist presets and `--external` material. |
-| **`/ms-format`** | Mechanical normalizer | Normalizes headings, `<!-- END-ABSTRACT -->`, bold pipe-delimited captions, explicit display prefixes, and `References` to [manuscript_format.md](shared/references/manuscript_format.md). Zero prose/citation/number changes; enforces write locks, `snapshot`, `audit-diff --strict-no-numeric-change` (auto-rollback), diff audit, and `--dry-run`. |
+| **`/ms-format`** | Mechanical normalizer | Normalizes headings, `<!-- END-ABSTRACT -->`, bold pipe-delimited captions, explicit display prefixes, and `References` to [manuscript_format.md](shared/references/manuscript_format.md). Preserve prose, citations and values. Check locks, use `snapshot` and `audit-diff --strict-format`, inspect the diff and preview recovery before restoring. |
 | **`/ms-synthesize`** | Single executing writer | Synthesizes active `<run_dir>` reports in causality order: `SYNTHESIS_PLAN.md` (Gate 1) → `snapshot` → Stage 1 compute/tool fixes + diagnostics (`EXPERIMENT_LOG.md`, Gate 2) → cuts (`SHELVED_RESULTS.md`) → structural/literature/peer-review/placeholder edits → `scidedense` + `/sciwrite` + `/humanizer` polish → `renumber`, `audit-diff`, independent checks, blind comparison and targeted repairs, `IMPLEMENTATION_LOG.md`, and `archive-round`. Also supports zero-report polish-only mode (see below). |
 | **`/ms-evolve`** | Optional plugin updater | Strictly read-only on manuscript files; sole skill allowed to edit `manuscript-studio`. Triages `<run_dir>/skill_feedback/*.md` (and legacy flat `manuscript_reports/skill_feedback/*.md`) or user feedback, applying approved patches under `unittest` + diff-audit gates. |
 
@@ -77,7 +83,7 @@ Keep fresh readings and literature discovery separate. Search public concepts on
 /ms-prune
 ~~~
 
-Name the exact manuscript and version, target venue, permitted sources and any excluded inputs. On a first run, start with review only. For a large project the work can resume from its named run folder. A 200-worker review schedules 200 distinct reviewers over eight waves. Smaller budgets than eight reuse earlier workers and reserve a fresh independent verifier. With one worker the coordinator handles the first seven waves. Eight workers suffice to schedule the separate first impressions, two complete readings and independent adjudication. Smaller reviews still run. Any missing required reading leaves storytelling unresolved. If the host cannot dispatch the requested workforce, the review reports the gap.
+Name the exact manuscript and version, target venue, permitted sources and any excluded inputs. On a first run, start with review only. For a large project the work can resume from its named run folder. A 200-worker review schedules 200 distinct reviewers over eight waves. Smaller budgets than eight reuse earlier workers and reserve a fresh independent verifier. With one worker the coordinator handles the first seven waves, leaving priority claims without an independent search. Eight workers suffice to schedule the separate first impressions, two complete readings and independent adjudication. Smaller reviews still run. Any missing required reading leaves storytelling unresolved. If the host cannot dispatch the requested workforce, the review reports the gap.
 
 Read the decision brief, `deep/SUMMARY.md`, the transfer matrix in `deep/PLACEMENT.md`, `deep/claims.md`, `deep/COMPETITION.md` and `deep/placements.json`. Inspect the verified specialist cards before approving revisions. Studio keeps previous results when supported, brings overlooked evidence back into the article when warranted and archives displaced findings verbatim. Check the receipt for each move. Read-only runs stop before formatting or editing.
 
@@ -102,7 +108,7 @@ Pure Python 3.9+ stdlib (`report_tools.py` over `ms_review.py`, `ms_regression.p
 - `compare-runs --reports-root <dir>` (`--run`, `--active-only`, `--strict`) — Cross-model triage comparing Antigravity/Claude/Codex runs for consensus (`>=2` runs) and run-unique `HIGH` findings.
 - `snapshot` / `restore` — Permission-preserving SHA-256 backups with per-file atomic replacement and [recoverable multi-file changes](shared/references/manuscript_format.md#scope-of-the-checks) (enforcing path containment and write locks unless `--dry-run`).
 - `preflight` / `audit-diff` (use `--strict-format` for formatting only) — Read-only verification separating blocking **`HARD_INVARIANTS`** from advisory `[WARN]` checks (see [manuscript_format.md](shared/references/manuscript_format.md) §7), plus venue telemetry, `PLACEHOLDER_STATUS`, human-only `STYLE_DIAGNOSTICS`, and numeric (`vanished` vs. `still_present_dedup`) / `{{template}}` conservation across `draft.md`, Supplements, and `SHELVED_RESULTS.md`.
-- `renumber` — Transactional, bijection-verified sequential renumbering of numbered citations (range-collapsed summaries), Supplementary Notes, and Supplementary Tables (all three by default; `--citations`/`--supp-notes`/`--supp-tables`/`--no-*`/`--dry-run`; write-lock gate per [manuscript_format.md](shared/references/manuscript_format.md) §7). Figures and Main/ED Tables remain read-only via `preflight`.
+- `renumber` — Transactional, bijection-verified sequential renumbering of numbered citations (source order preserved), Supplementary Notes, and Supplementary Tables (all three by default; `--citations`/`--supp-notes`/`--supp-tables`/`--no-*`/`--dry-run`; write-lock gate per [manuscript_format.md](shared/references/manuscript_format.md) §7). Figures and Main/ED Tables remain read-only via `preflight`.
 - `archive-round` — Collision-safe archiving into `<run_dir>/history/round_<timestamp>/` (`--label`, `--keep-file`, `--only`).
 - `config show|check|set` — Global (`<plugin_dir>/studio_config.json`) and per-manuscript (`manuscript_reports/studio_config.json`) fail-closed write locks (`--allow-manuscript-edits`, `--allow-plugin-edits`, `--read-only`, `--allow-all`).
 
@@ -137,7 +143,7 @@ python3 ~/.gemini/config/plugins/manuscript-studio/shared/scripts/install.py --t
 # Check link health across all runtimes (read-only; exits 0 when healthy):
 python3 ~/.gemini/config/plugins/manuscript-studio/shared/scripts/install.py --target all --status
 ```
-*(Install pre-validates every destination atomically before modifying disk and protects live third-party symlinks unless `--force` is passed.)*
+*(The installer checks destinations before linking. It preserves live third-party links unless you explicitly pass `--force`. Check status after installation or interruption.)*
 
 - **Google Antigravity:** Discovers `plugin.json` + `skills/` automatically from `~/.gemini/config/plugins/manuscript-studio` (reload plugins if needed).
 - **Claude Code:** Works natively either via `claude --plugin-dir ~/.gemini/config/plugins/manuscript-studio` (reads `.claude-plugin/plugin.json` + `skills/`, exposing namespaced commands like `/manuscript-studio:ms-studio`) OR globally via `install.py --target claude` (`~/.claude/skills/ms-*` symlinks, exposing `/ms-studio` directly).

@@ -1,20 +1,49 @@
 """Schema 5+ transfer proofs. Verify scoped changes against the approved snapshot."""
+from collections import Counter
+from html import unescape
 from pathlib import Path
 import re
 
 from ms_adjudication import require, text
 from ms_clarity import _DISPLAY, _LABEL, relevant
-from ms_core import _destination_end, load_snapshot_manifest, read_text_utf8, scan_markdown, sha256_file
+from ms_core import (collect_link_ref_labels, snapshot_targets, load_snapshot_manifest, visible_link_text,
+                     read_text_utf8, scan_markdown, sha256_file)
 
 
 def _words(value):
     return " ".join(value.split())
 
 
+def _rendered(value):
+    """Fold soft wraps and paired emphasis without erasing identifier underscores."""
+    value = _words(value)
+    for _ in range(3):
+        value = re.sub(r"(?<![\w\\])([*]{1,3}|_{1,3}|\x60+|~~)(?=\S)(.+?)(?<=\S)\1(?!\w)", r"\2", value)
+    # The scanner replaces each protected tag with a space, including
+    # closing </em> immediately before sentence punctuation.
+    return re.sub(r" +([.,:!?;])(?= |$)", r"\1", _words(unescape(value)))
+
+
+def visible_quote(quote):
+    """Project quoted Markdown onto the same visible surface as its surrounding prose."""
+    return " ".join(visible_paragraphs(quote))
+
+
+def _literal(quote):
+    """A quotation starting with 'stable' cannot be supplied by 'unstable'."""
+    return re.compile((r"(?<!\w)" if re.match(r"\w", quote) else "") + re.escape(quote)
+                      + (r"(?!\w)" if re.search(r"\w$", quote) else ""))
+
+
+def _multiword(value):
+    return sum(bool(re.search(r"\w", word)) for word in value.split()) >= 2
+
+
 def check_anchors(row):
-    claim, caveat = row.get("claim_anchor"), row.get("qualifier")
-    require(text(claim) and text(caveat) and len(claim.split()) >= 2 and len(caveat.split()) >= 2
-            and _words(claim) not in _words(caveat) and _words(caveat) not in _words(claim),
+    claim, caveat = (visible_quote(row[k]) if text(row.get(k)) else ""
+                     for k in ("claim_anchor", "qualifier"))
+    require(_multiword(claim) and _multiword(caveat)
+            and claim not in caveat and caveat not in claim,
             "Specify separate main claim and qualifier quotes for protected evidence.")
 
 
@@ -34,40 +63,46 @@ def _level(line):
     return 0
 
 
-def _without_link_targets(raw):
-    """Keep the text of inline links, excluding destinations and their optional titles."""
-    parts, start = [], 0
-    for target in re.finditer(r"\]\(", raw):
-        if target.start() < start:
-            continue
-        end = _destination_end(raw, target.start()+1)
-        if end > 0:
-            parts.append(raw[start:target.start()+1])
-            start = end
-    return "".join(parts) + raw[start:]
+def visible_paragraphs(main, *, lines=None, scanned=None):
+    """Resolve references in the document before filtering by one-based line number."""
+    from ms_clarity import visible_text
+    from ms_manuscript import _gfm_tables
 
-
-def visible_paragraphs(main):
-    """Normalize soft wraps, keeping separate headings, list items and table rows apart."""
-    lines = scan_markdown(main)[0]
-    active = {l.lineno for l in relevant(lines) if not l.is_opaque}
+    doc = scanned if scanned is not None else scan_markdown(main)[0]
+    definitions = collect_link_ref_labels(doc)
+    tables, _ = _gfm_tables(doc)
+    active = {l.lineno for l in relevant(doc) if not l.is_opaque}
+    if lines is not None:
+        active.intersection_update(lines)
     parts, current = [], []
-    for line in lines:
-        value = _without_link_targets(line.prose_text).strip() if line.lineno in active else ""
-        alone = (_level(line) or value.startswith("|") or value.endswith("|")
+
+    def finish():
+        joined = " ".join(current)
+        # A reference key or label itself may straddle a soft wrap.
+        parts.append(_rendered(visible_link_text(joined, definitions) if len(current) > 1 else joined))
+        current.clear()
+
+    for line in doc:
+        value = visible_text(line, definitions).strip() if line.lineno in active else ""
+        # The scanner masks the destination of a wrapping inline link.
+        # Recover just its visible label, leaving the URL and title hidden.
+        if value.endswith("]") and any(line.text.startswith("](", a-1) and b == len(line.text)
+                                       for a, b in line.protected_spans if a):
+            value = re.sub(r"\[([^\[\]]+)\]$", r"\1", value)
+        # GFM permits tables without either outer pipe, even short rows.
+        alone = (_level(line) or line.lineno in tables or value.startswith("|") or value.endswith("|")
                  or re.fullmatch(r"=+|-+|(?:[*_-]\s*){3,}", value))
         start = (re.match(r"(?:[-+*]|[0-9]{1,9}[.)])(?:\s|$)|>", value)
-                 or re.match(r"\s*<(?:li|p|h[1-6])\b", line.clean_text, re.I))
+                 or re.match(r"\s*<(?:li|p|tr|h[1-6])\b", line.clean_text, re.I))
         if current and (not value or alone or start):
-            parts.append(_words(" ".join(current)))
-            current.clear()
+            finish()
         if value:
             if alone:
-                parts.append(_words(value))
+                parts.append(_rendered(value))
             else:
                 current.append(value)
     if current:
-        parts.append(_words(" ".join(current)))
+        finish()
     return parts
 
 
@@ -78,11 +113,27 @@ def protection_status(rows, main):
     for row in rows:
         if row["protected"]:
             check_anchors(row)
-            claim, caveat = (_words(row[k]) for k in ("claim_anchor","qualifier"))
-            hits = [p for p in paragraphs if claim in p]
-            if not hits or not all(caveat in p for p in hits):
+            claim, caveat = (_literal(visible_quote(row[k])) for k in ("claim_anchor","qualifier"))
+            hits = [p for p in paragraphs if claim.search(p)]
+            if not hits or not all(caveat.search(p) for p in hits):
                 missing[row["ids"][0]] = "unqualified" if hits else "absent"
     return missing
+
+
+def transfer_paths(plan):
+    """The same destination set is audited at implementation and sealed on release."""
+    paths = {t: [Path(f["path"]) for f in plan["sources"] if f["role"] == t]
+             for t in ("main", "supplement", "archive")}
+    home = paths["main"][0].parent
+    if not paths["archive"] and not plan["archive_excluded"]:
+        paths["archive"] = [home / "SHELVED_RESULTS.md"]
+    if not paths["supplement"]:
+        paths["supplement"] = [home / "SUPPLEMENTARY.md"]
+    try:
+        snapshot_targets([path for tier in paths.values() for path in tier])
+    except ValueError as exc:
+        raise ValueError(f"Invalid transfer path or alias: {exc}") from exc
+    return paths
 
 
 def destination(plan, row):
@@ -110,7 +161,6 @@ def snapshot(folder, plan):
     old = {}
     for entry in load_snapshot_manifest(root)["files"]:
         path = Path(entry["original_path"])
-        require(path not in old, "Repeated snapshot entry.")
         if path not in frozen:
             if not entry["existed"]:
                 old[path] = ""
@@ -124,29 +174,56 @@ def snapshot(folder, plan):
     return old
 
 
-def _visible_lines(lines):
-    active = {line.lineno for line in relevant(lines)}
-    # A transfer may be code or an equation. A required qualification must be prose.
-    return [line.prose_text if line.lineno in active else "" for line in lines]
+def _live_lines(body, heading=None):
+    """Return pairs of exact Markdown and projected visible text in an approved scope."""
+    from ms_clarity import readable, visible_text
 
-
-def section(body, heading):
     lines = scan_markdown(body)[0]
-    visible = _visible_lines(lines)
-    if heading == "@opening":
-        start = -1
-    else:
-        starts = [i for i,line in enumerate(lines) if _level(line) and visible[i].strip()==heading]
+    active = {line.lineno for line in relevant(lines)}
+    definitions = collect_link_ref_labels(lines)
+    start = -1
+    if heading not in (None, "@opening"):
+        starts = [i for i,line in enumerate(lines) if line.lineno in active and _level(line)
+                  and line.clean_text.strip()==heading]
         require(len(starts)==1, "Specify a unique destination heading.")
         start = starts[0]
     level = _level(lines[start]) if start >= 0 else 0
     kept = []
-    for i in range(start+1, len(lines)):
-        depth = _level(lines[i])
-        if depth and (not level or depth <= level):
+    for line in lines[start+1:]:
+        depth = _level(line)
+        if heading and depth and (not level or depth <= level):
             break
-        kept.append(visible[i])
-    return "\n".join(kept)
+        if line.lineno not in active or not readable(line):
+            kept.append(("", ""))
+        else:
+            # A transfer may be a literal listing or equation. A required
+            # qualification must still be visible in ordinary prose.
+            value = line.prose_text if line.is_opaque else visible_text(line, definitions)
+            kept.append((line.clean_text, _rendered(value)))
+    return kept
+
+
+def section(body, heading):
+    return "\n".join(raw for raw, _ in _live_lines(body, heading))
+
+
+def _change_lines(terms, lines, prior, card):
+    """Require one genuinely new displayed line. A new URL alone adds no evidence."""
+    after = "\n".join(raw for raw, _ in lines)
+    displayed = "\n".join(value for _, value in lines)
+    old = {value for _, value in prior}
+    novel = {value for raw, value in lines if raw in terms and value not in old
+             and _multiword(value)}
+    for term in terms:
+        # Keep complete lines with markup, including reference-style links.
+        # Fragments must be present in raw and reader-visible text.
+        if any(term == raw and value for raw, value in lines):
+            continue
+        shown = visible_quote(term)
+        require(shown and term in after and _literal(shown).search(_words(displayed)),
+                f"{card}: anchor missing from visible text in approved section")
+    require(novel, f"{card}: include a new complete destination line in the approved section")
+    return after, novel
 
 
 def _block(original, key):
@@ -154,13 +231,17 @@ def _block(original, key):
     return _words(" ".join(original.splitlines()[a-1:b]))
 
 
-def verify(plan, row, rec, old, inspect=None):
+def verify(plan, row, rec, old, inspect=None, used=None):
     card = row["card"]
     dst = destination(plan,row)
     require(dst in old and dst.is_file() and not dst.is_symlink(), f"{card}: unsnapshotted or linked destination")
     files = {s["id"]:Path(s["path"]) for s in plan["sources"]}
     role = plan["blocks"][row["ids"][0]]["tier"]
     action = rec.get("source_action")
+    if "source_review" in rec:
+        review = rec["source_review"]
+        require(isinstance(review, dict) and review.keys() <= set(row["ids"])
+                and all(text(v) for v in review.values()), f"{card}: check source_review block IDs")
     if role=="archive":
         require(action=="restored", f"{card}: leave the original archive intact")
     else:
@@ -170,8 +251,22 @@ def verify(plan, row, rec, old, inspect=None):
             require(path in old and path.is_file() and not path.is_symlink(), f"{card}: missing source snapshot")
             block = _block(old[path], key)
             live = read_text_utf8(path)
+            # A formatting-only change to the original cannot prove removal.
             remaining = _words(live).count(block)
-            require(remaining < _words(old[path]).count(block), f"{card}: source still present at {key}")
+            # Multiple identical blocks cannot all cite one physical deletion.
+            token = ("source", path, block)
+            required = 1 if used is None else used.get(token, 0) + 1
+            if used is not None:
+                used[token] = required
+            require(remaining + required <= _words(old[path]).count(block),
+                    f"{card}: source still present at {key}")
+            visible = visible_quote(block)
+            if visible:
+                previous = " ".join(visible_paragraphs(old[path])).count(visible)
+                if previous:
+                    current = " ".join(visible_paragraphs(live)).count(visible)
+                    require(current + required <= previous, f"{card}: source still present at {key}")
+                    remaining = max(current, remaining)
             if remaining:
                 review = rec.get("source_review")
                 require(isinstance(review, dict) and text(review.get(key)),
@@ -182,9 +277,10 @@ def verify(plan, row, rec, old, inspect=None):
                         f"{key} has {remaining} matching copies left. Verify the source review: {review[key]}")
             if action=="summarized":
                 summary = rec.get("summary")
-                require(text(summary) and len(summary.split()) >= 2
-                        and any(_words(summary) in p for p in visible_paragraphs(live))
-                        and not any(_words(summary) in p for p in visible_paragraphs(old[path])),
+                quote = visible_quote(summary) if text(summary) else ""
+                require(_multiword(quote)
+                        and any(_literal(quote).search(p) for p in visible_paragraphs(live))
+                        and not any(_literal(quote).search(p) for p in visible_paragraphs(old[path])),
                         f"{card}: verify the new visible source summary")
     if row["protected"]:
         main = read_text_utf8(files["F1"])
@@ -192,19 +288,18 @@ def verify(plan, row, rec, old, inspect=None):
                 f"{card}: retain the reviewed qualifier with its claim")
     if row["to"]=="archive":
         return [read_text_utf8(dst)[len(old[dst]):]]
-    after = section(read_text_utf8(dst),row["heading"])
-    terms = rec["anchors"]
-    changed = {_words(line) for line in after.splitlines()}
-    previous = {_words(line) for line in _visible_lines(scan_markdown(old[dst])[0])}
-    require(all(t in after for t in terms) and any(
-            _words(t) in changed and _words(t) not in previous and len(t.split()) >= 2 for t in terms),
-            f"{card}: include a new complete destination line in the approved section")
+    after, novel = _change_lines(rec["anchors"], _live_lines(read_text_utf8(dst), row["heading"]),
+                                 _live_lines(old[dst]), card)
+    if used is not None:
+        token = ("destination", dst, row["heading"], frozenset(novel))
+        require(token not in used, f"{card}: destination evidence already used by {used.get(token)}")
+        used[token] = card
     return [after]
 
 
 def implementation_checks(cards, receipts):
     """Trace through ordinary cards too. Only transfer cards have implementation receipts."""
-    from ms_reports import parse_dependencies
+    from ms_reports import parse_dependencies, card_status
 
     check_log = {}
     for card, rec in receipts.items():
@@ -217,6 +312,8 @@ def implementation_checks(cards, receipts):
                 continue
             seen.add(key)
             require(key in cards, f"{card}: missing prerequisite {key}")
+            if "Status" in cards[key]["fields"]:
+                require(card_status(cards[key]["fields"])!="rejected", f"{card}: rejected prerequisite {key}")
             if key in receipts:
                 require(receipts[key]["state"]=="applied",
                         f"{card}: prerequisite {key} has a {receipts[key]['state']} receipt")
@@ -243,34 +340,108 @@ def check_retired(claims, retired, applied, schema=7):
                 f"asserting retired claim {cid}. Defer the move or re-review its scientific basis.")
 
 
-def archive_records(appendix):
+def archive_records(appendix, prefix=""):
     """Recognize visible record headers but retain the raw, possibly literal, archived body."""
+    from ms_clarity import visible_text
+
     blocks, restored = {}, set()
-    lines = scan_markdown(appendix)[0]
+    # The first appended record could still be inside a fenced example
+    # or comment opened in the old archive. Never rescan it in isolation.
+    lines = scan_markdown(prefix + appendix)[0]
+    definitions = collect_link_ref_labels(lines)
     card, start = None, None
+    offset = 0
     for i, line in enumerate(lines):
-        if line.is_opaque:
+        appended = offset >= len(prefix)
+        offset += len(line.raw)
+        if not appended or line.is_opaque:
             continue
-        value = _without_link_targets(line.prose_text).strip()
+        value = visible_text(line, definitions).strip()
         match = re.match(r"##[ \t]+\[(CUT-[0-9]{2,4})\]", value)
         if match:
+            require(match[1] not in blocks, f'{match[1]}: duplicate archive disposition')
             if start is not None:
                 blocks[card].append("".join(item.raw for item in lines[start:i]))
             card, start = match[1], None
             blocks.setdefault(card, [])
         elif card and start is None and value=="### Verbatim Shelved Content":
             start = i+1
-        restored.update(re.findall(r"\bRestored \[(CUT-[0-9]{2,4})\] to (main|supplement)\b", value))
+        for entry in re.findall(r"^(?:[-*+] +)?Restored \[(CUT-[0-9]{2,4})\] to (main|supplement)\b", value):
+            require(entry not in restored, f"{entry[0]}: duplicate archive restoration")
+            restored.add(entry)
     if start is not None:
         blocks[card].append("".join(item.raw for item in lines[start:]))
     return blocks, restored
 
 
-def check_withheld(plan, rows, receipts, paths, records, old):
+def _check_roles(card, row, rec, claims, verified, files, live, paragraphs, inspect, prerequisites):
+    """Trace exceptions to visible prose. Semantic fidelity still needs the diff auditor."""
+    sources = set(row["ids"])
+    excluded = set(row.get("excluded_claims", {}))
+    applied = {card, *prerequisites}
+    roles = {cid: sorted({key for key in applied for role in ("context", "corrections")
+                          if key in claim.get(role, {})})
+             for cid, claim in claims.items()}
+    roles = {cid: keys for cid, keys in roles.items() if keys}
+    retained = rec.get("retained_claims", {})
+    qualifiers = rec.get("claim_qualifiers", {})
+    require(isinstance(retained, dict) and retained.keys() <= excluded,
+            f"{card}: key retained_claims by excluded claim ID")
+    require(isinstance(qualifiers, dict) and qualifiers.keys() <= roles.keys()
+            and all(text(v) for v in qualifiers.values()),
+            f"{card}: key claim_qualifiers by contextual or corrective claim ID")
+    for block, reason in row.get("context_blocks", {}).items():
+        inspect.setdefault(card, []).append(f"Check context-only block {block}: {reason}")
+    for cid in sorted(excluded | set(roles)):
+        claim = claims[cid]
+        statement = visible_quote(claim["statement"])
+        scope = "excluded" if cid in excluded else ", ".join(
+            f"{role} on {key}" for role in ("context", "corrections") for key in roles[cid]
+            if key in claim.get(role, {}))
+        inspect.setdefault(card, []).append(f"Trace {cid} ({scope}) in both live tiers and check paraphrases.")
+        if cid in excluded:
+            # The matrix can summarize a claim. A changed formulation then needs
+            # an explicit locator at the source, particularly for prerequisites.
+            origins = {b.split(".")[0] for b in sources.intersection(claim["blocks"])}
+            inspect[card].append(f"Check {cid} at {', '.join(sorted(origins))}: {row['excluded_claims'][cid]}")
+            locators = retained.get(cid, {})
+            require(isinstance(locators, dict) and locators.keys() <= origins
+                    and all(text(v) for v in locators.values()), f"{card}: check retained_claims[{cid}] source IDs")
+            for origin in sorted(origins):
+                if files[origin] not in live or (cid not in verified and origin not in locators):
+                    continue
+                quote = visible_quote(locators[origin]) if origin in locators else statement
+                current = paragraphs(files[origin])[1]
+                require(_multiword(quote) and any(_literal(quote).search(p) for p in current),
+                        f"{card}: {cid} must remain at {origin}. Cite visible text in retained_claims[{cid}][{origin}].")
+        if not statement:
+            continue
+        match = _literal(statement)
+        for path in live:
+            previous, current = paragraphs(path)
+            copies = Counter(p for p in current if match.search(p)) - Counter(previous)
+            if not copies:
+                continue
+            if cid in excluded:
+                # A changed surrounding paragraph at the original location is
+                # normal when the rest of the block moved.
+                if (path in {files[k] for k in origins} and
+                        sum(len(match.findall(p)) for p in current) <= sum(len(match.findall(p)) for p in previous)):
+                    continue
+                raise ValueError(f"{card}: new copy of excluded claim {cid} in {path}")
+            qualifier = visible_quote(qualifiers.get(cid, ""))
+            require(_multiword(qualifier) and qualifier not in statement and statement not in qualifier
+                    and all(_literal(qualifier).search(p) for p in copies),
+                    f"{card}: {cid} in {path} needs a separate visible qualifier in every new paragraph. "
+                    f"Supply claim_qualifiers[{cid}] and check its meaning.")
+
+
+def check_withheld(plan, rows, receipts, paths, records, old, *, claims=None, verified=(), log_checks=None):
     """Check negative receipts for direct contradictions. Refer ambiguous edits for diff audit."""
     files = {f["id"]:Path(f["path"]) for f in plan["sources"]}
     frozen = {Path(f["path"]):f for f in plan["sources"]}
-    pairs = {}
+    pairs, shown = {}, {}
+    live_paths = paths["main"] + paths["supplement"]
 
     def versions(path):
         if path not in pairs:
@@ -289,27 +460,62 @@ def check_withheld(plan, rows, receipts, paths, records, old):
                 original = read_text_utf8(path)
             require(path.is_file() or (src is None and not path.exists()), f"Missing transfer file: {path}")
             live = read_text_utf8(path) if path.is_file() else ""
-            pairs[path] = original, _words(original), _words(live)
+            pairs[path] = original, _words(original), _words(live), live
         return pairs[path]
 
+    def paragraphs(path):
+        if path not in shown:
+            original, _, _, live = versions(path)
+            shown[path] = visible_paragraphs(original), visible_paragraphs(live)
+        return shown[path]
+
     inspect = {}
+    applied = {card for card, rec in receipts.items() if rec["state"] == "applied"}
+    for prerequisites in (log_checks or {}).values():
+        applied.update(prerequisites)
     for card, row in rows.items():
         # A proposed move that failed independent review has no positive receipt.
         state = receipts[card]["state"] if card in receipts else "withheld"
         if state == "applied":
+            if claims is not None:
+                _check_roles(card, row, receipts[card], claims, verified, files, live_paths,
+                             paragraphs, inspect, (log_checks or {}).get(card, ()))
             continue
         require(not any(card in blocks or any(key==card for key, _ in restored)
                         for blocks, restored in records),
                 f"{card}: {state} receipt contradicts a new archive entry")
         for key in row["ids"]:
             path = files[key.split(".")[0]]
-            original, before, now = versions(path)
+            original, before, now, _ = versions(path)
             block = _block(original, key)
             changed = now.count(block) < before.count(block)
-            for dst in paths[row["to"]]:
-                _, prior, current = versions(dst)
-                if current.count(block) > prior.count(block):
-                    require(not changed and plan["blocks"][key]["tier"]!="archive",
+            visible = visible_quote(block)
+            # A disputed mixed block need not move in its entirety. Follow
+            # literal registered claims as well, except where another applied
+            # card independently addresses the same claim.
+            held = {}
+            for cid, claim in (claims or {}).items():
+                if key not in claim["blocks"] or applied.intersection(claim["cards"]):
+                    continue
+                statement = visible_quote(claim["statement"])
+                if _multiword(statement) and _literal(statement).search(visible):
+                    held[cid] = _literal(statement)
+            for dst in live_paths + paths["archive"]:
+                if dst == path:
+                    continue
+                _, prior, current, _ = versions(dst)
+                copied = current.count(block) > prior.count(block)
+                if visible and not copied and dst in live_paths:
+                    before_parts, after_parts = paragraphs(dst)
+                    copied = " ".join(after_parts).count(visible) > " ".join(before_parts).count(visible)
+                    for cid, pattern in held.items():
+                        if (sum(len(pattern.findall(p)) for p in after_parts) >
+                                sum(len(pattern.findall(p)) for p in before_parts)):
+                            require(state != "withheld" and cid in verified and plan["blocks"][key]["tier"]!="archive",
+                                    f"{card}: {state} receipt contradicts transfer of {cid} to {dst}")
+                            inspect.setdefault(card, []).append(f"Check new copy of {cid} in {dst}")
+                if copied:
+                    require(state != "withheld" and not changed and plan["blocks"][key]["tier"]!="archive",
                             f"{card}: {state} receipt contradicts transfer of {key} to {dst}")
                     inspect.setdefault(card, []).append(f"New copy of retained {key} in {dst}")
             if changed:

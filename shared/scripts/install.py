@@ -10,6 +10,8 @@ import secrets
 import sys
 from pathlib import Path
 
+from ms_core import resolve_path
+
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 SKILLS_DIR = PLUGIN_ROOT / "skills"
 
@@ -63,20 +65,67 @@ def _create_symlink(src: Path, dst: Path) -> None:
         raise
 
 
+def _replace_link(src: Path, dst: Path) -> None:
+    """Stage before touching the old link and retain it across publication."""
+    token = secrets.token_hex(10)
+    staged = dst.with_name(f".{dst.name}.tmp.{token}")
+    prior = dst.with_name(f".{dst.name}.previous.{token}")
+    _create_symlink(src, staged)
+    try:
+        if not dst.is_symlink():
+            raise RuntimeError(f"Destination is no longer a symlink: {dst}")
+        if os.name != "nt":
+            os.replace(staged, dst)
+            return
+        # Windows cannot replace a directory symlink in place. Rename
+        # the link (including its original relative target) next door
+        # so rollback need not create another symlink or touch the target.
+        try:
+            dst.rename(prior)
+            os.replace(staged, dst)
+        except BaseException as failure:
+            # Even the initial rename can be interrupted after completing.
+            if not prior.is_symlink():
+                raise
+            try:
+                if dst.exists() or dst.is_symlink():
+                    raise FileExistsError(f"Destination reappeared: {dst}")
+                prior.rename(dst)
+            except OSError as recovery:
+                raise RuntimeError(
+                    f"Cannot update {dst} ({failure}) or restore it ({recovery}). "
+                    f"Original link retained at {prior}."
+                ) from failure
+            raise
+        prior.unlink()
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def _same_location(a: Path, b: Path) -> bool:
+    # Mac volumes can resolve two different spellings to the same inode.
+    try:
+        ia, ib = a.stat(), b.stat()
+        if not ia.st_ino or not ib.st_ino:
+            return a.resolve(strict=True) == b.resolve(strict=True)
+        return os.path.samestat(ia, ib)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
 def _inspect_link(src: Path, dst: Path) -> tuple[str, str]:
     """Return (state, detail) without mutating disk.
 
     States: 'ok', 'missing', 'broken_symlink', 'other_symlink', 'non_symlink'.
     """
-    src_res = src.resolve()
     if dst.is_symlink():
         if not dst.exists():
             return "broken_symlink", f"broken symlink: {dst} -> {os.readlink(dst)}"
-        if Path(os.path.realpath(dst)) == src_res:
+        if _same_location(dst, src):
             return "ok", f"ok (already linked): {dst} -> {src}"
         return "other_symlink", f"live third-party symlink: {dst} -> {os.readlink(dst)}"
     if dst.exists():
-        if dst.resolve() == src_res:
+        if _same_location(dst, src):
             return "ok", f"ok (already installed in place): {dst}"
         return "non_symlink", f"existing non-symlink path: {dst}"
     return "missing", f"missing: {dst}"
@@ -101,13 +150,18 @@ def _check_parent_chain(dst: Path) -> str | None:
 def _unique_plan(plan: list[tuple[str, Path, Path]]) -> list[tuple[str, Path, Path]]:
     """Deduplicate aliased directories, keeping different leaf links distinct."""
     unique: list[tuple[str, Path, Path]] = []
-    destinations: dict[Path, Path] = {}
+    destinations: dict[tuple, Path] = {}
     for name, src, dst in plan:
-        key = dst.parent.resolve() / dst.name
+        try:
+            info = dst.parent.stat()
+            key = ((info.st_dev, info.st_ino, dst.name) if info.st_ino
+                   else (dst.parent.resolve(), dst.name))
+        except (FileNotFoundError, NotADirectoryError):
+            key = (dst.parent.resolve(), dst.name)
         source = src.resolve()
         if key in destinations:
-            if source != destinations[key]:
-                raise RuntimeError(f"Conflicting sources for {key}: {destinations[key]} and {source}.")
+            if source != destinations[key] and not _same_location(source, destinations[key]):
+                raise RuntimeError(f"Conflicting sources for {dst}: {destinations[key]} and {source}.")
             continue
         destinations[key] = source
         unique.append((name, src, dst))
@@ -124,7 +178,7 @@ def _retired_links(plan: list[tuple[str, Path, Path]]) -> list[tuple[str, Path, 
             folders.setdefault(dst.parent, name)
             current.add(dst.name)
     for folder, name in folders.items():
-        if not folder.is_dir() or folder.resolve() == SKILLS_DIR.resolve():
+        if not folder.is_dir() or _same_location(folder, SKILLS_DIR):
             continue
         for dst in sorted(folder.glob("ms-*")):
             if dst.name in current or not dst.is_symlink():
@@ -132,7 +186,7 @@ def _retired_links(plan: list[tuple[str, Path, Path]]) -> list[tuple[str, Path, 
             src = SKILLS_DIR / dst.name
             target = folder / os.readlink(dst)
             # Do not follow a third party's indirect symlink, rename or alias.
-            if target.name == dst.name and target.parent.resolve() == SKILLS_DIR.resolve():
+            if target.name == dst.name and _same_location(target.parent, SKILLS_DIR):
                 retired.append((name, src, dst))
     return retired
 
@@ -173,9 +227,9 @@ def _plan_uninstall(plan: list[tuple[str, Path, Path]]) -> list[tuple[str, str, 
     ops: list[tuple[str, str, Path, Path, str]] = []
     plan = _unique_plan(plan)
     for name, src, dst in plan:
-        if dst.name == src.name and dst.parent.resolve() == src.parent.resolve():
+        if dst.name == src.name and _same_location(dst.parent, src.parent):
             continue  # In-place checkout, even if a source skill is itself a link.
-        if dst.is_symlink() and dst.exists() and Path(os.path.realpath(dst)) == src.resolve():
+        if dst.is_symlink() and dst.exists() and _same_location(dst, src):
             ops.append((name, "unlink", src, dst, f"removed: {dst}"))
     for name, src, dst in _retired_links(plan):
         ops.append((name, "unlink", src, dst, f"removed retired skill link: {dst}"))
@@ -217,10 +271,10 @@ def main(argv: list[str] | None = None) -> int:
                     kind = "is a broken symlink" if p == raw_home else "has a broken symlink ancestor"
                     print(f"ERROR: --home {kind}: {p}", file=sys.stderr)
                     return 1
-            home = raw_home.resolve()
         else:
-            home = Path.home()
-    except (OSError, RuntimeError) as exc:
+            raw_home = Path.home()
+        home = resolve_path(raw_home, "home")
+    except (OSError, RuntimeError, ValueError) as exc:
         print(f"ERROR: Invalid --home path '{args.home}': {exc}", file=sys.stderr)
         return 1
     skills = _discover_skills()
@@ -269,15 +323,7 @@ def main(argv: list[str] | None = None) -> int:
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     _create_symlink(src, dst)
                 elif op == "replace":
-                    tmp_link = dst.with_name(f".{dst.name}.tmp.{secrets.token_hex(10)}")
-                    _create_symlink(src, tmp_link)
-                    try:
-                        if os.name == "nt":
-                            dst.unlink()
-                        os.replace(tmp_link, dst)
-                    except BaseException:
-                        tmp_link.unlink(missing_ok=True)
-                        raise
+                    _replace_link(src, dst)
                 elif op == "unlink":
                     dst.unlink()
             actions.append(f"[{name}] {msg}")

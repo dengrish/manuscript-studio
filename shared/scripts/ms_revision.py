@@ -2,37 +2,105 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from decimal import Decimal
 from pathlib import Path
 import re
 
 import ms_comprehension as story
 import ms_contribution as advance
+import ms_manuscript as article
 from ms_adjudication import exact, fields, refs, require, text
 from ms_clarity import sections
-from ms_core import read_text_utf8, scan_markdown
-from ms_manuscript import _VALUE, _extract_numeric_tokens, meaning_change_records, number_contexts, numeric_view
-from ms_transfers import protection_status, visible_paragraphs
+from ms_core import collect_link_ref_labels, read_text_utf8, scan_markdown, visible_link_text
+from ms_manuscript import _extract_numeric_tokens, meaning_change_records, numeric_view
+from ms_transfers import _literal, _rendered, protection_status, visible_paragraphs, visible_quote
 
 SIDES = ("previous","current")
 FRESH = (*advance.OPENINGS, "whole1", "whole2")
 
 
+def _interpolate(source, ledger):
+    """Check a plain scalar-substitution build. Never execute a template or custom formatter."""
+    tokens = article._extract_template_placeholders(source)
+    if not tokens:
+        return source
+    require(ledger is not None, "A Markdown render needs the tracked numbers.json bindings.")
+    # A key with indistinguishable literal and active uses needs an independent build check.
+    raw = Counter(article.TEMPLATE_TOKEN_RE.findall(source))
+    require(all(raw[t] == n for t, n in tokens.items()),
+            "Ambiguous literal/template occurrences in the proposed Markdown render.")
+    values = {}
+    for token, (key, kind, value) in article._format_bindings(ledger, set(tokens)).items():
+        spec = token[2:-2][len(key):].removeprefix(":")
+        # A supplied width or precision must not be able to allocate an arbitrary buffer.
+        require(len(spec) <= 32 and all(len(n) <= 3 for n in re.findall(r"\d+", spec)),
+                "Unsupported field width in the proposed Markdown render.")
+        if kind is Decimal:
+            value = Decimal(value)
+            require(abs(value.adjusted()) <= 8192, "Unsupported scale in the proposed Markdown render.")
+        values[token] = format(value, spec)
+    return article.TEMPLATE_TOKEN_RE.sub(lambda m: values.get(m[0], m[0]), source)
+
+
+def render_map(files, key="path"):
+    """Match tracked Markdown renders to their exact template and bindings on one side."""
+    present = [f for f in files if f.get(key) and Path(f[key]).is_file()]
+    companions = [f for f in present if f["role"] == "companion"]
+    renders = [f for f in companions if Path(f["path"]).suffix.casefold() in (".md", ".markdown")]
+    ledgers = [f for f in companions if Path(f["path"]).name.casefold() == "numbers.json"]
+    matched = {}
+    for row in present:
+        path = Path(row["path"])
+        if (row["role"] not in ("main", "supplement") or not renders
+                or not path.name.casefold().endswith(".template.md")):
+            continue
+        target = path.with_suffix("").with_suffix(".md")
+        named = [f for f in renders if Path(f["path"]) == target]
+        nearby = [f for f in ledgers if Path(f["path"]).parent == path.parent] or ledgers
+        ledger = Path(nearby[0][key]) if len(nearby) == 1 else None
+        try:
+            expected = _interpolate(read_text_utf8(Path(row[key])), ledger)
+        except (ValueError, ArithmeticError) as error:
+            if named:
+                raise ValueError(f"{row['id']}: cannot verify the Markdown render. {error}") from error
+            continue  # An unrelated companion does not qualify as a render.
+        matches = [f["id"] for f in named or renders if read_text_utf8(Path(f[key])) == expected]
+        require(not named or matches, f"{row['id']}: stale Markdown render. Rebuild from the tracked template and bindings.")
+        require(len(matches) <= 1 and (not matches or matches[0] not in matched.values()),
+                "Ambiguous Markdown render. Use one distinct named companion per template.")
+        if matches:
+            matched[row["id"]] = matches[0]
+    return matched
+
+
 def inventory(files, key):
     """Use both unique body anchors and headings. Leave ambiguous counterparts explicit."""
     prose = [dict(f,path=f[key]) for f in files if f["role"] in ("main","supplement") and f[key] and Path(f[key]).is_file()]
-    docs = {f["id"]: scan_markdown(read_text_utf8(Path(f["path"])))[0] for f in prose}
+    raw = {f["id"]: read_text_utf8(Path(f["path"])) for f in prose}
+    docs = {tag: scan_markdown(source)[0] for tag, source in raw.items()}
+    definitions = {tag: collect_link_ref_labels(lines) for tag,lines in docs.items()}
     items = {}
     for start, unit in sections(prose).items():
         source = docs[unit["source"]]
-        body = [" ".join(source[i-1].prose_text.casefold().split()) for i in unit["content"]]
+        body = []
+        for i in unit["content"]:
+            line = source[i-1]
+            value = (line.text if line.is_listing else
+                     visible_link_text(line.numeric_text, definitions[unit["source"]]))
+            body.append(" ".join(value.casefold().split()))
+        # Match a moved paragraph even if it was reflowed. Keep the line anchors
+        # as well for a split, a merged paragraph or a fenced listing.
+        paragraphs = visible_paragraphs(raw[unit["source"]], lines=set(unit["content"]), scanned=source)
         heading = " ".join(unit["title"].casefold().split())
         anchors = {("body"," ".join(body))}
         anchors.update(("line",line) for line in body if len(line.split()) >= 5)
+        anchors.update(("line",p.casefold()) for p in paragraphs if len(p.split()) >= 5)
         if heading!="opening text":
             anchors.add(("heading",heading))
         items[f"{start}-{unit['end']}"] = anchors
     for f in files:
-        if f["role"] in ("figure","companion") and f[key] and Path(f[key]).is_file():
+        asset = f["role"] == "figure" or (f["role"] == "companion" and f.get("reader") is True)
+        if asset and f[key] and Path(f[key]).is_file():
             items[f["id"]] = {("asset",f["id"])}
     return items
 
@@ -89,17 +157,77 @@ def counterparts(sides, overrides):
     return groups
 
 
-def material(plan, bundle, retired):
-    """Keep only cues and exact audit obligations in the private checkpoint."""
+def _reader_prose(files, key):
+    """Align the same manuscript components on both sides, including additions/removals."""
+    renders = render_map(files, key)
+    paths = {f["id"]: f.get(key) for f in files}
     prose = {}
-    for side, key in zip(SIDES,("old","path")):
-        prose[side] = [read_text_utf8(Path(f[key])) for f in plan["files"]
-                       if f["role"] in ("main","supplement") and f[key] and Path(f[key]).is_file()]
-    main = read_text_utf8(Path(plan["files"][0]["path"]))
-    missing = protection_status(bundle.get("protected",[]), main)
-    records = meaning_change_records(*prose.values())
+    for f in files:
+        if f["role"] in ("main", "supplement"):
+            tag = renders.get(f["id"], f["id"])
+            path = paths[tag]
+            prose[tag] = read_text_utf8(Path(path)) if path and Path(path).is_file() else ""
+    return prose
+
+
+def _locations(blocks, needle, *, quote=None):
+    """Match full operands and check the literal spelling at the same occurrence."""
+    if not needle or "\x00" in needle:
+        return
+    left = r"(?<!\w)" if quote and needle[0].isalnum() else ""
+    right = r"(?!\w)" if quote and needle[-1].isalnum() else ""
+    pattern = re.compile(left + "(?=" + re.escape(needle) + right + ")")
+    for number, (block, literals, placeholders, raw) in enumerate(blocks):
+        if needle not in block:
+            continue
+        check_spelling = quote and (needle != quote or raw != block)
+        if check_spelling:
+            # One projected form keeps the source emphasis and the other folds
+            # it. A hidden 1e-3 cannot borrow the spelling of a visible 1 × 10⁻³.
+            ends = set()
+            for line in {raw, _rendered(raw)}:
+                start = line.find(quote)
+                while start >= 0:
+                    ends.add(len(numeric_view(line[:start+len(quote)])))
+                    start = line.find(quote, start+1)
+        for m in pattern.finditer(block):
+            start, end = m.start(), m.start()+len(needle)
+            if check_spelling and end not in ends:
+                continue
+            if any(a < start < b or a < end < b for _,a,b in (*literals, *placeholders)):
+                continue
+            yield number, start, end
+
+
+def _blocks(source):
+    raw = article.numeric_blocks(source, normalize=False)
+    return [(line, list(article.numeric_occurrences(line)),
+             [(m[0],m.start(),m.end()) for m in article.TEMPLATE_TOKEN_RE.finditer(line)],
+             " ".join(original.split()))
+            for line, original in zip(article.numeric_blocks(source), raw)]
+
+
+def material(plan, bundle, retired):
+    """Freeze each cue with its file and exact occurrence, even across repeated operands."""
+    old, new = [_reader_prose(plan["files"], key) for key in ("old", "path")]
+    missing = protection_status(bundle.get("protected",[]), next(iter(new.values())))
+    records = meaning_change_records(list(old.values()), list(new.values()))
     tasks = {"change-"+str(i):v for i,v in enumerate(records,1)}
     operands = {tag:records[description] for tag,description in tasks.items()}
+    for side, prose in (("before",old), ("after",new)):
+        ids = list(prose)
+        indexed = {}
+        for record in operands.values():
+            for source in record[side+"_sources"]:
+                tag = ids[source["doc"]]
+                if tag not in indexed:
+                    indexed[tag] = _blocks(prose[tag])
+                blocks = indexed[tag]
+                block, start, end = source["block"], source["start"], source["end"]
+                excerpt = blocks[block][0][start:end]
+                matches = list(_locations(blocks, excerpt))
+                require((block,start,end) in matches, f"{tag}: ambiguous automatic number boundary.")
+                source.update(file=tag, excerpt=excerpt, occurrence=matches.index((block,start,end))+1)
     for cid, values in bundle.get("quantities",{}).items():
         for i, item in enumerate(values,1):
             tasks[f"{cid}.{i}"] = item
@@ -108,62 +236,78 @@ def material(plan, bundle, retired):
 
 
 def _numeric_quotation(source, quote):
-    """Match a visible excerpt without allowing a cut through a signed number or percentage."""
-    source = re.sub(r"(!?\[[^\]]*\])\([^)]+\)", r"\1", source)
-    source = re.sub(r"https?://\S+", " ", source)
-    if quote not in source:
+    """Check a logged measurement in the same context as an audit quotation."""
+    try:
+        _quoted_span(source, {"file":"log", "quote":quote}, "Source", False, {})
+    except ValueError:
         return False
-    # Compare token boundaries after exposing markup (e.g. − **12** is a single value).
-    visible, needle = numeric_view(source), numeric_view(quote)
-    if not needle:
-        return False
-    interior = {i for m in re.finditer(_VALUE, visible, re.I) for i in range(m.start()+1, m.end())}
-    # Do not let a fragment of an identifier (or group name) stand in for the value or entity.
-    pattern = (r"(?<!\w)" if needle[0].isalnum() else "") + re.escape(needle)
-    if needle[-1].isalnum():
-        pattern += r"(?!\w)"
-    return any(m.start() not in interior and m.end() not in interior
-               for m in re.finditer(pattern, visible))
+    return True
 
 
-def _verify_numeric(tag, row, evidence, documents):
+def _quoted_span(source, item, tag, automatic, index):
+    """Select a complete measured span in the full document. Never retokenize a bare digit."""
+    quote = item["quote"]
+    file = getattr(source, "file", item["file"])
+    markdown = getattr(source, "markdown", source)
+    if file not in index:
+        index[file] = _blocks(markdown)
+    blocks = index[file]
+    quote = " ".join(quote.split())
+    places = list(_locations(blocks, numeric_view(quote), quote=quote))
+    require(places, tag+": include a measured value in the visible revised comparison.")
+    selected = item.get("occurrence", 1 if len(places) == 1 else None)
+    require(type(selected) is int and 1 <= selected <= len(places),
+            tag+": give a unique revised comparison or a one-based occurrence of the quote.")
+    block, start, end = places[selected-1]
+    _, literals, placeholders, _ = blocks[block]
+    found = {(file,block,a,b): value for value,a,b in literals if start <= a and b <= end}
+    placeholder = automatic and any(start <= a and b <= end for _,a,b in placeholders)
+    require(found or placeholder, tag+": include a measured value in the quotation.")
+    return found, (file,block,start,end)
+
+
+def _verify_numeric(tag, row, evidence, documents, index):
     quotations = row.get("quotes", [row])
     require(isinstance(quotations, list) and quotations and
             ("quotes" not in row or not {"quote","file"}.intersection(row)),
             tag+": supply file and quote or a nonempty quotes list.")
-    excerpts, values = [], Counter()
+    original = evidence["numeric"][tag]
+    automatic = not isinstance(original, dict)
+    positions, values, visual = [], {}, Counter()
     for item in quotations:
         fields(item, ("file","quote"), tag+" check the revised comparison")
         if documents is None:  # Prior sealed round, whose text may since have been revised.
             continue
-        source, quote = documents.get(item["file"]), item["quote"]
+        source = documents.get(item["file"])
         require(source is not None, tag+": unknown or missing revised source.")
         if isinstance(source,str):
-            require(_numeric_quotation(source, quote),
-                    tag+": locate the complete numeric quotation in visible revised text.")
+            found, position = _quoted_span(source, item, tag, automatic, index)
+            values.update(found)
+            positions.append(position)
         else:
             fields(item, ("visual_check",), tag+" rendered figure")
-        found = _extract_numeric_tokens(quote)
-        require(found, tag+": include a measured value in the quotation.")
-        values.update(found)
-        excerpts.append(quote)
+            found = _extract_numeric_tokens(item["quote"])
+            require(found, tag+": include a measured value in the quotation.")
+            visual.update(found)
     if documents is None:
         return
-    original = evidence["numeric"][tag]
-    if isinstance(original,dict):
+    if not automatic:
         if row["status"]=="preserved":
             expected = _extract_numeric_tokens(original["value"])
-            require(expected and not (expected-values),
+            require(expected and not (expected-Counter(values.values())-visual),
                     tag+": cited text omits the original value. Justify and approve a correction.")
         return
-    # The warning remains a human-readable string. Its revised operands are immutable
-    # obligations, including which group now has which value for a possible swap.
     operands = evidence.get("numeric_operands",{}).get(tag)
-    require(operands, tag+": legacy alert without operands. Reopen this comparison from its snapshot.")
-    cues = number_contexts(excerpts)
-    for cue in operands["after"]:
-        require(cues[tuple(cue[:-1])][cue[-1]] > 0,
-                tag+": quote the revised comparison including "+str(cue)+".")
+    require(operands and operands.get("after_sources") and len(operands["after_sources"]) == len(operands["after"]),
+            tag+": legacy alert without revised source locations. Reopen this comparison from its snapshot.")
+    for cue, target in zip(operands["after"], operands["after_sources"]):
+        file = target["file"]
+        locations = list(_locations(index.get(file, []), target["excerpt"]))
+        n = target["occurrence"]
+        message = tag+": quote the revised comparison in "+file+" including "+str(cue)+"."
+        require(0 < n <= len(locations), message)
+        block, start, end = locations[n-1]
+        require(any(f == file and b == block and a <= start and end <= z for f,b,a,z in positions), message)
     if row["status"]=="preserved":
         fields(row, ("false_positive",), tag+" explain why the automatic cue is a false alarm")
 
@@ -175,6 +319,7 @@ def audit(decision, evidence, unmatched, documents=None):
         fields(decision, ("counterparts",), "Explain the unresolved counterparts, additions and removals")
     checks = decision.get("numeric",{})
     exact(checks, evidence["numeric"], "Reconcile every consequential value and automatic alert")
+    index = {}
     for tag, row in checks.items():
         fields(row, ("evidence","meaning","location"), tag)
         state = row.get("status")
@@ -183,8 +328,18 @@ def audit(decision, evidence, unmatched, documents=None):
             problems.append(tag)
         if state in ("corrected","withdrawn"):
             fields(row, ("approval",), tag+" change authority")
-        if state in ("preserved","corrected"):
-            _verify_numeric(tag, row, evidence, documents)
+        # A declaration that the old result was withdrawn cannot erase the
+        # surviving revised operands. Genuine removals have no such obligation.
+        original = evidence["numeric"][tag]
+        live_alert = documents is not None and not isinstance(original,dict)
+        if state=="withdrawn" and documents and isinstance(original,dict) and original.get("source_quote"):
+            statement = visible_quote(original["source_quote"])
+            if len(statement.split()) >= 2:
+                pattern = _literal(statement)
+                require(not any(isinstance(source,str) and pattern.search(source) for source in documents.values()),
+                        tag+": the logged result is still visible. Check it as preserved or corrected.")
+        if state in ("preserved","corrected") or (state=="withdrawn" and live_alert):
+            _verify_numeric(tag, row, evidence, documents, index)
     absent = [k for k,v in evidence["protected"].items() if v=="absent"]
     for k,state in evidence["protected"].items():
         if state=="unqualified":
@@ -200,9 +355,31 @@ def audit(decision, evidence, unmatched, documents=None):
     return problems
 
 
+class _VisibleSource(str):
+    """Keep verbatim Markdown for contextual number scans, separate from visible prose anchors."""
+    def __new__(cls, tag, markdown):
+        obj = super().__new__(cls, "\n\n".join(visible_paragraphs(markdown)))
+        obj.file = tag
+        obj.markdown = markdown
+        return obj
+
+
 def visible_sources(files):
-    return {f["id"]:("\n\n".join(visible_paragraphs(read_text_utf8(Path(f["path"]))))
-                        if f["role"]!="figure" else True) for f in files if f["role"]!="companion" and Path(f["path"]).is_file()}
+    """Keep ledger data private. Only content-verified Markdown renders can stand in for templates."""
+    renders = render_map(files)
+    sources = {}
+    for f in files:
+        tag = f["id"]
+        if not Path(f["path"]).is_file():
+            continue
+        if f["role"] == "figure":
+            sources[tag] = True
+        elif ((f["role"] in ("main","supplement") and tag not in renders)
+              or tag in renders.values()):
+            sources[tag] = _VisibleSource(tag, read_text_utf8(Path(f["path"])))
+    for template, render in renders.items():
+        sources[template] = sources[render]
+    return sources
 
 
 def reader_jobs(answers, gate, figure):

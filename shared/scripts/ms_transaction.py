@@ -20,7 +20,7 @@ import tempfile
 from pathlib import Path
 from typing import NamedTuple
 
-from ms_core import sha256_file
+from ms_core import _snapshot_fields, sha256_file, snapshot_targets
 
 
 class Revision(NamedTuple):
@@ -88,10 +88,76 @@ def _rollback(path: Path, before: Revision, after: Revision, saved: Path, tmp: P
     require_revision(path, before)
 
 
-def commit(changes: dict[Path, Change], inputs: dict[Path, Revision]) -> None:
+def reports_context(
+    raw_targets: list[Path], reports_dir: str | Path | None = None, extra: tuple[Path, ...] = (),
+) -> list[str]:
+    """Freeze all original and physical local lock contexts for later recovery."""
+    from ms_core import absolute_path, resolve_path
+
+    contexts = list(extra)
+    if reports_dir is not None:
+        contexts.append(absolute_path(reports_dir, "--reports-dir"))
+    for target in raw_targets:
+        raw = absolute_path(target, "target")
+        contexts.extend((raw.parent / "manuscript_reports",
+                         resolve_path(raw.parent, "target parent") / "manuscript_reports",
+                         resolve_path(raw, "target").parent / "manuscript_reports"))
+    return sorted({str(p) for c in contexts for p in (c, resolve_path(c, "reports directory"))})
+
+
+def restore_hint(backup: Path, reports_dir: Path | None = None) -> str:
+    """Quote a command for POSIX shells or PowerShell. Other roots travel in the manifest."""
+    import shlex
+
+    cli = Path(__file__).resolve().with_name("report_tools.py")
+    args = [str(cli), "restore", "--backup", str(backup)]
+    if reports_dir is not None:
+        args.extend(("--reports-dir", str(reports_dir)))
+    if os.name == "nt":
+        return "python " + " ".join("'" + arg.replace("'", "''") + "'" for arg in args)
+    return shlex.join(["python3", *args])
+
+
+def recovery_plan(backup: Path, entries: list[dict], inputs: dict[Path, Revision]) -> dict[Path, str]:
+    """Only undo a journaled attempt still matching its proposed revision."""
+    journal = backup / "journal.jsonl"
+    if not any("proposed_sha256" in e for e in entries):
+        if journal.exists() or journal.is_symlink():
+            raise ValueError(f"Recovery journal without matching manifest: {journal}")
+        return {}
+    if (not all("proposed_sha256" in e for e in entries)
+            or journal.is_symlink() or not journal.is_file()):
+        raise ValueError(f"Incomplete recovery manifest or journal at {backup}. Inspect manually.")
+    rows = journal.read_text(encoding="utf-8").splitlines()
+    for i, line in enumerate(rows):
+        row = json.loads(line, object_pairs_hook=_snapshot_fields)
+        if (i >= len(entries) or row != {"attempt": i, "target": entries[i]["original_path"]}
+                or type(row["attempt"]) is not int):
+            raise ValueError(f"Invalid recovery intent #{i} at {journal}. Inspect manually.")
+    status = {}
+    for i, entry in enumerate(entries):
+        path = Path(entry["original_path"])
+        now = inputs[path]
+        if now == Revision(entry.get("sha256"), entry.get("orig_mode")):
+            status[path] = "original" if i < len(rows) else "unattempted"
+        elif i >= len(rows):
+            status[path] = "unattempted-diverged"
+        elif now == Revision(entry["proposed_sha256"], entry.get("proposed_mode", now.mode)):
+            status[path] = "proposed"
+        else:
+            status[path] = "diverged"
+    return status
+
+
+def commit(changes: dict[Path, Change], inputs: dict[Path, Revision], *,
+           reports_dirs: list[str] | None = None) -> None:
     """Publish in mapping order and check even the inputs not being rewritten."""
     if not changes:
         return
+    try:
+        snapshot_targets(list(inputs))
+    except (ValueError, RuntimeError) as exc:
+        raise OSError(str(exc)) from exc
     created_dirs: list[Path] = []
     staging: dict[Path, Path] = {}
     recovery = None
@@ -125,12 +191,12 @@ def commit(changes: dict[Path, Change], inputs: dict[Path, Revision]) -> None:
                 "orig_mode": old.mode, "sha256": old.digest,
                 "size_bytes": saved.stat().st_size if old != MISSING else 0,
                 "backup_rel": f"files/{i}" if old != MISSING else None,
-                "proposed_sha256": change.after.digest,
+                "proposed_sha256": change.after.digest, "proposed_mode": change.after.mode,
             })
             if change.source is not None:
                 _stage(staging[path.parent] / str(i), change)
 
-        manifest = {"backup_dir": str(recovery), "files": entries,
+        manifest = {"backup_dir": str(recovery), "files": entries, "reports_dirs": reports_dirs or [],
                     "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
         with (recovery / "manifest.json").open("x", encoding="utf-8") as fh:
             json.dump(manifest, fh, indent=2)
@@ -169,8 +235,8 @@ def commit(changes: dict[Path, Change], inputs: dict[Path, Revision]) -> None:
         retain = failed
         if failed:
             print(f"ERROR: Recovery snapshot retained at {recovery}. Inspect journal.jsonl, "
-                  "manifest.json and current files before using restore --backup with this directory. "
-                  "A restore will overwrite subsequent edits.", file=sys.stderr)
+                  f"manifest.json and current files first. Preview: {restore_hint(recovery)} --dry-run",
+                  file=sys.stderr)
         raise
     finally:
         for directory in staging.values():

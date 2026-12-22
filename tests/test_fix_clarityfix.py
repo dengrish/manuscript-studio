@@ -133,7 +133,9 @@ class ReadingProtocol(unittest.TestCase):
         def verify(**changes):
             contribution.validate_proposals(dict(self.proposal, **changes), ["C2"], self.key, 7)
         verify()
-        for variation in ("Result x > 0!", "Result x > zero?"):
+        # A mathematical factorial changes the condition. A question mark does not.
+        verify(abstracts=dict(self.proposal["abstracts"], problem="Result x > 0!"))
+        for variation in ("Result x > 0?", "Result x > zero?"):
             with self.assertRaisesRegex(ValueError, "distinct"):
                 verify(abstracts=dict(self.proposal["abstracts"], problem=variation))
         verify(abstract_corrections={"problem":{"C2":"Withdraws claim."}})

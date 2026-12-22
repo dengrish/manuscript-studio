@@ -92,7 +92,7 @@ class ScopeTests(unittest.TestCase):
         c.call("snapshot","--files",main,values,output,"--out",snap,"--json")
         args=["--before",snap,"--draft",main,"--workers",8,"--editor","editor"]
         self.assertIn("--companion",c.call("regression-plan",*args,fail=True))
-        c.call("regression-plan",*args,"--companion",values,"--companion",output)
+        c.call("regression-plan",*args,"--companion",values,"--reader-companion",output)
         values.write_text('{"rate": 13}', encoding="utf-8")
         c.key()
         c.call("regression-open")

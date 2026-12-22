@@ -111,7 +111,9 @@ def render(plan, key, received, decisions, outcome=None):
     if "whole_paper" in gate:
         lines += ["Whole paper **" + gate["whole_paper"] + "** · [Contribution, opening and recall](CONTRIBUTION.md)",
                   "", "The overall verdict also requires the intellectual advance and the applicable "
-                  "opening tests to pass. A strong full reading cannot clear a misleading abstract.", ""]
+                  "opening tests to pass. A strong full reading cannot clear a misleading abstract.", "",
+                  "These readings assess understanding. See [final claim eligibility](CONTRIBUTION.md) "
+                  "for what the evidence supports.", ""]
     if gate["verdict"] != "pass":
         lines += ["Withhold storytelling sign-off. Resolve the issues and repeat the test with "
                   "fresh readers before claiming success.", ""]

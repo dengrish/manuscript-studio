@@ -92,6 +92,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_inv = sub.add_parser("inventory", help="Inventory reports and detect cross-report conflicts.")
     p_inv.add_argument("--reports-dir", required=True)
     p_inv.add_argument("--manuscript", action="append", default=[], help="Live manuscript file(s) for SHA-256 staleness check.")
+    p_inv.add_argument("--external", action="append", default=[], help="Authorised external review path for ms-ingest hash checking (repeat for every source).")
+    p_inv.add_argument("--cancel-standalone", action="store_true", help="Mark an explicitly abandoned, unpublished standalone specialist run as cancelled.")
     p_inv.add_argument("--strict", action="store_true", help="Exit 1 if any report fails schema validation.")
     p_inv.add_argument("--triage-md", action="store_true", help="Print compact priority-grouped Markdown triage table.")
     p_inv.add_argument("--json", action="store_true")
@@ -111,6 +113,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_snap = sub.add_parser("snapshot", help="Create SHA-256-verified pre-edit snapshot.")
     p_snap.add_argument("--files", nargs="+", required=True)
     p_snap.add_argument("--out", required=True)
+    p_snap.add_argument("--reports-dir", help="Retain a reports directory for local write-lock checks on restore.")
     p_snap.add_argument("--overwrite", action="store_true", help="Overwrite an existing snapshot at --out.")
     p_snap.add_argument("--json", action="store_true")
     p_snap.set_defaults(func=cmd_snapshot)
@@ -167,6 +170,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_arc = sub.add_parser("archive-round", help="Move completed round reports into manuscript_reports/history/.")
     p_arc.add_argument("--reports-dir", required=True)
+    p_arc.add_argument("--manuscript", action="append", default=[], help="Authorised manuscript inputs for the final inventory check (repeatable).")
+    p_arc.add_argument("--external", action="append", default=[], help="Authorised external inputs for the final inventory check (repeatable).")
     p_arc.add_argument("--label", default="")
     p_arc.add_argument("--keep-file", action="append", default=[], help="Filename(s) to keep active (e.g., DEFERRED_BACKLOG.md).")
     p_arc.add_argument("--only", action="append", default=[], help="Archive ONLY the named filename(s), keeping all other reports active.")
@@ -216,4 +221,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # A narrow terminal codec must not turn a completed file transaction
+    # into a reported failure. Preserve the selected encoding for pipes.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     sys.exit(main())

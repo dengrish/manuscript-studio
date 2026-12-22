@@ -201,7 +201,13 @@ class Comparison(unittest.TestCase):
             self.round=i
             self.start()
             self.lock(True)
-            self.decide(True)
+            decision=self.decide(True)
+            # Each reviewer raises the same objection again. Keep its IDs together.
+            rows=[r for r in decision["resolutions"] if r["status"]=="repair"]
+            for row in rows:
+                suffix=row["ids"][0].split(":",1)[1]
+                row["ids"]=[f"{j}:{suffix}" for j in range(i+1)]
+            write(self.decision,dict(decision,resolutions=rows))
             outcome=self.call("regression-finish")
             self.assertEqual(outcome["state"],"repair" if i<2 else "withheld")
         self.call("regression-check",fail=True)
@@ -321,6 +327,7 @@ class Comparison(unittest.TestCase):
         self.assertIn("independent identity",self.call("regression-lock",fail=True))
         self.lock()
         self.decide()
+        case.defer_all()
         passed=self.call("regression-finish")
         self.assertEqual(passed["state"],"pass")
         self.call("archive-round","--json")

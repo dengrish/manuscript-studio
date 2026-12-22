@@ -5,9 +5,12 @@ from pathlib import Path
 import re
 import ms_clarity
 import ms_comprehension as story
-from ms_adjudication import check_corrections, exact, fields, refs, require, safe, text
+from ms_adjudication import check_corrections, exact, fields, ineligible_claims, refs, require, safe, text
+from ms_literature import (priority_scope, render_prior_work, validate_prior_work,
+                           validate_search, validate_sources)
 from ms_position import scientific_key
 from ms_core import read_text_utf8, scan_markdown
+from ms_manuscript import _gfm_tables, _is_end_abstract, opening_abstract, section_label
 
 QUESTIONS = {
     "advance": "What is the single most important intellectual contribution?",
@@ -22,6 +25,8 @@ TESTS = (*QUESTIONS, "memory")
 OPENINGS = {"title": ("subject", "promise"),
             "abstract": ("problem", "advance", "significance"),
             "figure": ("mechanism", "connection")}
+RENDER_EXTENSIONS = frozenset((".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff",
+                               ".svg", ".webp", ".gif", ".eps", ".html"))
 ROLES = ("central", "enabling", "empirical", "demonstration", "application", "supporting")
 VERSIONS = ("contribution", "discovery", "problem")
 ILLUSTRATION = ("current", "example", "mechanism", "alternative", "comparison", "limits")
@@ -30,6 +35,10 @@ ILLUSTRATION = ("current", "example", "mechanism", "alternative", "comparison", 
 def assign(jobs):
     """No new identities, second exposures, reconstruction or literature-search seats."""
     seats, seen = [], set()
+    # The last Wave 1 seat is a cold excerpt reader if the wave has
+    # multiple seats. An opening test would prime this reading too.
+    wave = [j for j in jobs if j["wave"] == 1]
+    excerpt = wave[-1] if len(wave) > 1 else None
     for job in jobs:
         worker = job["worker"]
         if "whole_read" in job:
@@ -38,11 +47,18 @@ def assign(jobs):
                             "follow-up questions. Record early prompting as compromised.",
                 parts=story.FOLLOW_UP, recall=RECALL, questions=QUESTIONS,
             )
-        elif worker and worker not in seen and job["wave"] in (1, 2, 4, 6, 7):
+        elif job is not excerpt and worker and worker not in seen and job["wave"] in (1, 2, 4, 6, 7):
             seats.append(job)
         seen.add(worker)
     # Use later seats only to fill a missing stage, never to inflate the panel.
     stages = ("abstract", "title", "figure")
+    if len(seats) > len(stages):
+        # Leave one fresh Wave 6 reader for the evidence-only reconstruction.
+        # A later reader can cover the displaced opening before their own brief.
+        for i, job in enumerate(seats[:len(stages)]):
+            if job["wave"] == 6:
+                seats.append(seats.pop(i))
+                break
     for i, job in enumerate(seats[:9]):
         if i >= 3 and job["wave"] > 2:
             break
@@ -54,28 +70,39 @@ def openings(plan):
     return {j["id"]: j["opening_read"]["stage"] for j in plan["jobs"] if "opening_read" in j}
 
 
+def _caption_only(rows):
+    """Catch named captions offered in place of a visual, allowing genuine inline tables."""
+    label = (section_label(rows[0]) or rows[0].prose_text).strip("*_ ")
+    if not ms_clarity._DISPLAY.match(label) or _gfm_tables(rows)[0]:
+        return False
+    return not any(ms_clarity.listing(x) or re.search(r"[←→↔]|(?:--?|=)>|<[-=]|<table\b", x.clean_text, re.I)
+                   for x in rows)
+
+
 def opening_sources(plan, key, main):
-    """Use entire detected units. Nonstandard layouts need explicit line ranges and a reason."""
+    """Use complete detected units. Nonstandard layouts need a verified line range."""
     lines = main.splitlines()
     scanned = scan_markdown(main)[0]
-    visible = {x.lineno for x in ms_clarity.relevant(scanned) if ms_clarity.readable(x)}
+    visible = {x.lineno for x in ms_clarity.relevant(scanned)
+               if ms_clarity.readable(x) or x.is_fence_delimiter}
     expected = {}
+    opening = opening_abstract(scanned)
     if visible:
         first = min(visible)
-        title = lines[first-1].strip()
-        if re.match(r"^#\s+", title) or (first < len(lines) and re.fullmatch("=+", lines[first].strip())):
+        if scanned[first-1].heading_level == 1 and (not opening or first != opening[0]):
             expected["title"] = (first, first)
+    if opening:
+        start, end = opening
+        # The scanner marks the title line of a Setext heading, not its underline.
+        if (start < end and not lines[start-1].lstrip().startswith("#")
+                and re.fullmatch(r"=+|-+", lines[start].strip())):
+            start += 1
+        body = sorted(n for n in visible if start < n <= end)
+        if body:
+            expected["abstract"] = (body[0], body[-1])
     for unit in plan["sections"].values():
-        if unit["tier"] != "main":
-            continue
-        title = unit["title"].strip("*_ :")
-        if title.casefold() in ("abstract", "summary"):
-            start, end = min(unit["content"]), max(unit["content"])
-            boundary = next((i for i in range(start, end)
-                             if scanned[i-1].in_comment and not scanned[i-1].starts_in_comment
-                             and re.fullmatch(r"\s*<!--\s*END-ABSTRACT\s*-->\s*", lines[i-1], re.I)), end+1)
-            expected.setdefault("abstract", (start, max(n for n in unit["content"] if n < boundary)))
-        elif re.match(r"^(?:Fig(?:ure)?\.?)\s*1\b", title, re.I):
+        if unit["tier"] == "main" and re.match(r"^(?:Fig(?:ure)?\.?)\s*1\b",
+                                                unit["title"].strip("*_ :"), re.I):
             expected.setdefault("figure", (unit["start"], max(unit["content"])))
     occupied = set()
     for stage in OPENINGS:
@@ -94,14 +121,24 @@ def opening_sources(plan, key, main):
                 f"{stage}: supply the verified complete opening range and reason.")
         require(not scanned[span[0]-1].starts_in_math and not scanned[span[1]-1].ends_in_math,
                 f"{stage}: include each complete display equation.")
-        if stage == "abstract" and stage in expected:
-            # Confirmation can locate an unheaded unit. It cannot certify only
-            # the prose of a recognized abstract while omitting its equations.
-            left, right = expected[stage]
-            require(all(span[0] <= n <= span[1] for n in range(left, right+1)
-                        if n in visible and (scanned[n-1].in_math or
-                                             re.fullmatch(r"\s*\$\$.*\$\$\s*", scanned[n-1].prose_text))),
-                    "abstract: include all display equations in the detected abstract.")
+        if stage == "abstract":
+            if opening:
+                require(tuple(span) == expected.get(stage),
+                        "abstract: give the complete detected body, including all subheadings, "
+                        "prose and display equations. A confirmed range cannot change its boundaries.")
+            else:
+                require(not any(_is_end_abstract(row) for row in scanned[:span[1]]),
+                        "abstract: the opening ends before END-ABSTRACT.")
+                require(not any(section_label(row).strip("*_ :").casefold() in
+                                ("introduction", "methods", "results", "discussion", "conclusions")
+                                for row in scanned[:span[0]-1]),
+                        "abstract: a later section cannot stand in for the opening.")
+        if stage == "title" and stage in expected:
+            require(span[0] == expected[stage][0], "title: include the detected title.")
+        if stage == "figure" and "text" in item:
+            require(not _caption_only(scanned[span[0]-1:span[1]]),
+                    "figure: a caption alone is not an inline diagram or table. "
+                    "Supply a frozen visual or record it as unavailable.")
         ids = set(range(span[0], span[1]+1))
         require(not ids & occupied, "Opening sources overlap.")
         occupied.update(ids)
@@ -128,8 +165,7 @@ def validate_reference(plan, key, live):
         elif stage == "figure" and "source" in item:
             if plan.get("schema",1) >= 5:
                 source = next((f for f in plan["sources"] if f["id"] == item["source"]), None)
-                require(source and Path(source["path"]).suffix.lower() in
-                        {".pdf",".png",".jpg",".jpeg",".tif",".tiff",".svg",".webp",".gif",".eps",".html"},
+                require(source and Path(source["path"]).suffix.lower() in RENDER_EXTENSIONS,
                         "Use the frozen rendered figure or explicitly confirm an inline visual.")
             refs([item["source"]], {s["id"] for s in plan["sources"] if s["role"] == "evidence"},
                  "rendered first figure")
@@ -169,12 +205,17 @@ def validate_reader(job, response, key):
 
 
 def validate_hierarchy(plan, data, received, *, historical=False):
+    current = plan.get("dispatch_version", 0) >= 3
+    if current:
+        require("role_claims" not in data, "Supply role_claims only in Wave 7 presentation.json.")
     exact(data.get("roles"), ROLES, "contribution hierarchy")
     for name, row in data["roles"].items():
         if isinstance(row, dict) and "absent" in row:
             exact(row, ("absent",), name)
             fields(row, ("absent",), name)
         else:
+            if current:
+                exact(row, ("account", "placement", "blocks"), name)
             fields(row, ("account", "placement"), name)
             refs(row.get("blocks"), plan["blocks"], name + " supporting blocks")
     fields(data, ("closest", "difference", "revision"), "evidence assessment")
@@ -202,6 +243,8 @@ def validate_hierarchy(plan, data, received, *, historical=False):
     refs(checks, eligible, "prior work audit", optional=gap)
     require(gap or any("ms-novelty" in eligible[tag] for tag in checks),
             "Cite a Wave 5 literature task or record a prior_gap and hold the hierarchy.")
+    if current:
+        validate_prior_work(plan, data, received, eligible)
 
 
 def originals(key):
@@ -238,6 +281,60 @@ def validate_proposals(data, claims, key, schema=4, *, historical=False):
     refs(visual.get("claims"), claims, "illustration claims", optional=not claims)
     if schema >= 7:
         check_corrections(visual.get("corrections", {}), visual["claims"], "illustration corrections")
+
+
+def validate_role_claims(hierarchy, proposals, claims):
+    """Connect the Wave 6 accounts to the Wave 7 matrix before either is adjudicated."""
+    links = proposals.get("role_claims")
+    require(isinstance(links, dict) and links.keys() <= set(ROLES),
+            "presentation.json needs role_claims keyed by contribution role.")
+    statements = {}
+    for cid, claim in claims.items():
+        key = scientific_key(claim["statement"])
+        if key:
+            statements.setdefault(key, set()).add(cid)
+    for name in ROLES:
+        role = hierarchy["roles"][name]
+        label = "role_claims." + name
+        if "absent" in role:
+            require(links.get(name, []) == [], label + ": omit an absent role or supply [].")
+            continue
+        ids = links.get(name)
+        refs(ids, claims, label)
+        blocks = set(role["blocks"])
+        covered = set()
+        for cid in ids:
+            common = blocks.intersection(claims[cid]["blocks"])
+            require(common, f"{label}: {cid} has no cited supporting block.")
+            covered.update(common)
+        require(covered == blocks, f"{label}: map the claims for blocks {sorted(blocks - covered)}.")
+        # Distinct claims can share a paragraph. Catch verbatim misattribution
+        # without treating every claim in the paragraph as a prerequisite.
+        # The independent hierarchy reader still needs to check paraphrases.
+        copies = statements.get(scientific_key(role["account"]), set())
+        if copies:
+            local = {cid for cid in copies if blocks.intersection(claims[cid]["blocks"])}
+            require(local and local.issubset(ids),
+                    f"{label}: cite the source and include the repeated assertion {sorted(local or copies)}.")
+
+
+def scientific_roles(hierarchy, proposals, ineligible, decisions):
+    """Report affirmative eligibility separately from what readers understood."""
+    links = proposals.get("role_claims", {})
+    result = {}
+    for name, row in hierarchy["roles"].items():
+        ids = links.get(name, [])
+        blocked = sorted(set(ids).intersection(ineligible))
+        if "absent" in row:
+            status = "absent"
+        elif not ids:
+            status = "unmapped"
+        elif blocked or decisions["hierarchy"]["verdict"] != "pass":
+            status = "withheld"
+        else:
+            status = "supported"
+        result[name] = dict(status=status, claims=ids, withheld=blocked)
+    return result
 
 
 def assign_checks(work, plan):
@@ -281,7 +378,11 @@ def check(target, row, received, key):
         require(row["verdict"] in ("pass", "hold"), f"Cannot drop {target}.")
         if target == "hierarchy" and row["verdict"] == "pass":
             require("absent" not in key["central"], "Hold an unidentified contribution.")
-            require("prior_gap" not in key, "Hold the hierarchy until the prior work gap is resolved.")
+            require("prior_gap" not in key and key.get("priority_scope") != "gap",
+                    "Hold the hierarchy until the prior work gap is resolved.")
+            if "priority_scope" in key:
+                require(row.get("priority_scope") == key["priority_scope"],
+                        "Match priority_scope to the central evidence. A scoped no-match cannot establish priority.")
 
 
 def combine(verdicts):
@@ -321,19 +422,66 @@ def integrate(body, plan, received, decisions, key):
     return dict(body, whole_paper=body["verdict"], contribution=contribution, openings=tests, verdict=verdict)
 
 
-def brief(hierarchy, decisions, outcome):
-    stages = {k:v["verdict"] for k,v in outcome["openings"].items()}
-    stages.update(whole=outcome["whole_paper"], contribution=outcome["contribution"]["verdict"])
-    if decisions["hierarchy"]["verdict"] == "pass":
-        lead = "**Central contribution** — " + safe(hierarchy["roles"]["central"]["account"])
-    else:
-        lead = "**Central contribution unresolved** — " + safe(decisions["hierarchy"]["reason"])
-    return [lead, "", " · ".join(f"{k.title()} **{v}**" for k,v in stages.items()), "",
-            safe(decisions["hierarchy"].get("comparison",decisions["hierarchy"]["reason"])), "",
-            "[First impressions, contribution hierarchy, abstract alternatives and figure](CONTRIBUTION.md)", ""]
+def _obstacle(cid, claims, decisions):
+    """Trace one disputed assertion to its first unresolved test, including inherited holds."""
+    blocked = ineligible_claims(claims, decisions)
+    trail = []
+    while cid in blocked:
+        trail.append(cid)
+        blocked.remove(cid)
+        row = claims[cid]
+        if row.get("use") == "withhold":
+            return " → ".join(trail) + " withheld — " + safe(row["disposition"])
+        for prefix in ("claim:", "challenge:"):
+            check = decisions.get(prefix + cid)
+            if check and check["verdict"] != "pass" and "direct_review" not in check:
+                detail = safe(check["reason"])
+                if check.get("test"):
+                    detail += " · Check — " + safe(check["test"])
+                return " → ".join(trail) + f" ({prefix}{cid}) — " + detail
+        cid = next((k for k in row.get("depends", []) if k in blocked), None)
+    return " → ".join(trail) + " needs a current scientific review."
+
+
+def brief(hierarchy, decisions, outcome, claims):
+    """Put the decision, its evidence and its limit before the reading scores."""
+    central = hierarchy["roles"]["central"]
+    info = outcome.get("scientific_roles", {}).get("central")
+    if info is None or info["status"] == "unmapped":
+        return ["**Central contribution unresolved** — This review predates verified links "
+                "between contribution roles and claims. Check the [evidence](claims.md) before reuse.", ""]
+    if info["status"] == "absent":
+        return ["**Central contribution unresolved** — " + safe(central["absent"]), "",
+                "**Next step** — Identify a claim that the evidence supports and have it checked.", ""]
+    endorsed = info["status"] == "supported"
+    title = "Central contribution" if endorsed else "Central contribution unresolved · disputed interpretation"
+    lines = [f"**{title}** — " + safe(central["account"]) +
+             " · [Claims " + ", ".join(info["claims"]) + "](claims.md)", ""]
+    if not endorsed:
+        if decisions["hierarchy"]["verdict"] != "pass":
+            lines += ["**Hierarchy on hold** — " + safe(decisions["hierarchy"]["reason"]), ""]
+        if info["withheld"]:
+            lines += ["**Withheld claims** — " + ", ".join(info["withheld"]), "",
+                      "**Resolve first** — " + _obstacle(info["withheld"][0], claims, decisions), ""]
+        lines += ["Do not lead with this interpretation. Resolve the objection or narrow the claim "
+                  "and request a fresh check.", ""]
+    elif info["claims"]:
+        cid = info["claims"][0]
+        row = claims[cid]
+        lines += [f"**Evidence for {cid}** — " + safe(row["basis"]) + " · Scope — " + safe(row["scope"]), "",
+                  "**Counterevidence** — " + safe(row["counterevidence"]), ""]
+    other = [name for name, result in outcome["scientific_roles"].items()
+             if name != "central" and set(result["withheld"]).difference(info["withheld"])]
+    if other:
+        lines += ["**Withheld roles** — " + ", ".join(other) +
+                  ". See the [claim decisions by role](CONTRIBUTION.md).", ""]
+    if decisions["hierarchy"].get("priority_scope") == "no-match":
+        lines += ["The search found no equivalent within its recorded scope. Priority remains unestablished.", ""]
+    return lines
 
 
 def render(plan, key, hierarchy, proposals, received, decisions, outcome, ineligible=None):
+    roles = outcome.get("scientific_roles", {})
     lines = ["# What does this paper contribute?", "",
              f"Overall storytelling verdict **{outcome['verdict']}** · [Full reading](COMPREHENSION.md)", "",
              "| Reading | Verdict | Excluded or compromised |", "|---|---|---|"]
@@ -341,30 +489,58 @@ def render(plan, key, hierarchy, proposals, received, decisions, outcome, inelig
         lines.append(f"| {name.title()} | {result['verdict']} | {', '.join(result['excluded']) or '—'} |")
     lines += ["", "A missing reading cannot certify comprehension. These tests assess communication "
               "and immediate recall. Scientific priority needs independent verification.", "",
-              "**What changes with more context** — " + safe(decisions["hierarchy"].get("comparison",decisions["hierarchy"]["reason"])), "",
               "## Evidence and hierarchy", ""]
-    lines += ["### Initial hypothesis", ""]
+    if roles.get("central", {}).get("status") != "supported":
+        lines += ["**Central contribution unresolved.** Treat the accounts and reader comparisons below "
+                  "as hypotheses. Check the [final claim decisions](claims.md) before reuse.", ""]
+    lines += ["### Initial hypothesis before the scientific checks", ""]
     for part in QUESTIONS:
         lines += [f"**{QUESTIONS[part]}** {safe(key['reference'][part])}", ""]
-    lines += ["Main blocks " + ", ".join(key["blocks"]), "", "### After the evidence review", ""]
+    lines += ["Main blocks " + ", ".join(key["blocks"]), "", "### Final eligibility by role", ""]
     for role in ROLES:
         row = hierarchy["roles"][role]
-        detail = ("Absent — " + row["absent"] if "absent" in row else
-                  row["account"] + " · " + row["placement"] + " (" + ", ".join(row["blocks"]) + ")")
-        lines += [f"**{role.title()}** — {safe(detail)}", ""]
+        info = roles.get(role)
+        if "absent" in row:
+            detail = "Absent — " + safe(row["absent"])
+        else:
+            if info is None or info["status"] == "unmapped":
+                label = "Unmapped · verify before reuse"
+            elif info["status"] == "supported":
+                label = "Supported · " + ", ".join(info["claims"])
+            else:
+                label = "Disputed interpretation"
+                if info["withheld"]:
+                    label += " · withheld " + ", ".join(info["withheld"])
+                remaining = [cid for cid in info["claims"] if cid not in info["withheld"]]
+                if remaining:
+                    label += " · also cites " + ", ".join(remaining)
+                if decisions["hierarchy"]["verdict"] != "pass":
+                    label += " · hierarchy on hold"
+            detail = f"**{label}** — " + safe(row["account"]) + " (" + ", ".join(row["blocks"]) + ")"
+            if info and info["status"] == "supported":
+                detail += " · " + safe(row["placement"])
+        lines += [f"**{role.title()}** — {detail}", ""]
+    lines += ["[Final evidence and unresolved objections](claims.md)", "",
+              "### Earlier assessments before claim exclusions", "",
+              "**What changes with more context** — " +
+              safe(decisions["hierarchy"].get("comparison", decisions["hierarchy"]["reason"])), ""]
     for item in ("closest","difference","revision"):
         lines += [f"**{item.title()}** — {safe(hierarchy[item])}", ""]
     lines += ["Prior work checks " + (", ".join(hierarchy["checks"]) or "none"), ""]
     if "prior_gap" in hierarchy:
         lines += ["**Unresolved prior work** — " + safe(hierarchy["prior_gap"]), ""]
+    if plan.get("dispatch_version", 0) >= 3:
+        lines += render_prior_work(hierarchy["prior_work"], received)
 
-    def assessment(name, values):
+    def assessment(name, values, qualifier=""):
         check = decisions[name]
-        lines.extend([f"**{name} · {check['verdict']}** — {safe(check['reason'])}", ""])
+        lines.extend([f"**{name} · {check['verdict']}{qualifier}** — {safe(check['reason'])}", ""])
         for k in (() if check.get("recused") else values):
             lines.extend([f"**{k.title()}** — {safe(check[k])}", ""])
 
-    assessment("hierarchy", ("evidence","priority","placement"))
+    disputed_roles = [name for name, info in roles.items() if info["withheld"]]
+    qualifier = " · cannot clear withheld claims" if disputed_roles else ""
+    assessment("hierarchy", ("evidence","priority","placement"), qualifier)
     lines += ["## What readers understood", ""]
     for stage, record in key.items():
         if stage in OPENINGS and not available(key, stage):
@@ -388,7 +564,7 @@ def render(plan, key, hierarchy, proposals, received, decisions, outcome, inelig
             for part in RECALL:
                 lines += [f"*{RECALL[part]}* {safe(answers['recall'][part])}", ""]
         for part, item in check.get("assessment", {}).items():
-            answer = answers.get(part, "See prompted recall above.")
+            answer = "See prompted recall above." if part == "memory" else answers[part]
             lines += [f"**{part.title()} · {item['grade']}** — {safe(answer)} · {safe(item['reason'])}", ""]
         assessment(name, ("breakdown","repair","retest") if check["verdict"]=="hold" else ())
 
@@ -402,12 +578,16 @@ def render(plan, key, hierarchy, proposals, received, decisions, outcome, inelig
         return missing
 
     visual = proposals["illustration"]
-    lines += ["## Could a worked example explain the mechanism?", "",
-              f"Proposed action **{visual['decision']}** · Advisory only.", ""]
-    claim_status(visual["claims"], visual.get("corrections", {}))
+    lines += ["## Could a worked example explain the mechanism?", ""]
+    missing = claim_status(visual["claims"], visual.get("corrections", {}))
+    if missing or decisions["illustration"]["verdict"] != "pass":
+        lines += [f"**Withhold the proposed illustration decision** ({visual['decision']}).", ""]
+    else:
+        lines += [f"Proposed action **{visual['decision']}** · Advisory only.", ""]
     for part in ILLUSTRATION:
         lines += [f"**{part.title()}** — {safe(visual[part])}", ""]
-    assessment("illustration", ("mechanism","fidelity","comparison"))
+    assessment("illustration", ("mechanism","fidelity","comparison"),
+               " · cannot clear withheld claims" if missing else "")
     lines += ["## Abstract alternatives", "", safe(proposals["budget"]), "",
               "Reader preferences are advisory. Preserve limitations and obtain approval before edits.", ""]
     withheld = {}
@@ -429,6 +609,8 @@ def render(plan, key, hierarchy, proposals, received, decisions, outcome, inelig
             preferences.add(choice)
             if withheld.get(choice):
                 choice += " (withheld claims " + ", ".join(withheld[choice]) + ")"
+            elif choice not in withheld:
+                choice += " (unmapped, verify before reuse)"
         else:
             choice = "recused" if check.get("recused") else "held"
         lines += [f"### {name} · {choice}", ""]

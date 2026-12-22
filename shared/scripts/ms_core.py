@@ -60,41 +60,211 @@ def emit(data: dict[str, Any], as_json: bool, lines: list[str]) -> None:
         print("\n".join(lines))
 
 
-def resolve_path(raw: str, label: str) -> Path:
+def absolute_path(raw: str | Path, label: str) -> Path:
+    """Preserve the logical route, including links followed by parent steps.
+
+    abspath/normpath silently remove link/.. even where the OS visits
+    the link's target first. Do not invent a route through a missing
+    directory or accept a different interpretation at a reparse point.
+    """
     if not str(raw).strip():
         raise ValueError(f"{label} cannot be empty.")
     try:
-        return Path(raw).resolve()
+        path = Path(raw).absolute()
+        if not path.is_absolute():
+            raise ValueError(f"Invalid drive-relative {label} '{raw}'.")
+        if ".." in path.parts:
+            for step in (path, *path.parents):
+                if step.name != "..":
+                    continue
+                traversed = step.parent.resolve(strict=True)
+                if not traversed.is_dir() or not step.samefile(traversed.parent):
+                    raise ValueError(f"Ambiguous parent traversal in {label} '{raw}'.")
+        return path
     except (OSError, RuntimeError) as exc:
         raise ValueError(f"Invalid {label} '{raw}': {exc}") from exc
 
 
-def load_snapshot_manifest(bk_dir: Path) -> dict[str, Any]:
-    manifest_path = bk_dir / "manifest.json"
-    if not manifest_path.is_file():
-        raise ValueError(f"Snapshot manifest not found: {manifest_path}")
+def resolve_path(raw: str | Path, label: str) -> Path:
+    """Resolve existing links strictly, allowing a genuinely absent suffix."""
+    path = absolute_path(raw, label)
     try:
-        data = json.loads(read_text_utf8(manifest_path))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        probe = path
+        while True:
+            try:
+                probe.lstat()
+            except FileNotFoundError:
+                if probe == probe.parent:
+                    raise
+                probe = probe.parent
+            else:
+                break
+        # A dangling link, cycle or inaccessible ancestor must not look
+        # like an absent (and therefore permissive) settings file.
+        return probe.resolve(strict=True) / path.relative_to(probe)
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"Invalid {label} '{raw}': {exc}") from exc
+
+
+def is_named_directory(path: Path, name: str) -> bool:
+    """Recognize the conventional sibling by identity, not case folding."""
+    if path.name == name:
+        return True
+    try:
+        return path.samefile(path.parent / name)
+    except FileNotFoundError:
+        return False
+
+
+def _snapshot_key(path: Path) -> tuple:
+    """Identify aliases by inode, including aliases of a missing file's parent."""
+    import sys
+    import unicodedata
+
+    tail = []
+    while True:
+        try:
+            info = path.stat()
+            return info.st_dev, info.st_ino, tuple(reversed(tail))
+        except FileNotFoundError:
+            if path.parent == path:
+                raise
+            name = path.name
+            # A missing destination has no inode. Refuse ambiguous spellings
+            # on platforms with case-insensitive volumes by default.
+            if sys.platform == "darwin":
+                name = unicodedata.normalize("NFD", name).casefold()
+            elif os.name == "nt":
+                name = os.path.normcase(name).rstrip(" .")
+            tail.append(name)
+            path = path.parent
+
+
+def snapshot_targets(paths: list[Path], backup: Path | None = None) -> set[tuple]:
+    """Check all destinations together before staging or reporting a dry run."""
+    targets: set[tuple] = set()
+    directories: set[tuple] = set()
+    backup_key = _snapshot_key(backup) if backup else None
+    if backup:
+        directories.update(_snapshot_key(p) for p in backup.parents)
+    for path in paths:
+        if not path.is_absolute() or ".." in path.parts or not path.name:
+            raise ValueError(f"Invalid restore target: {path}")
+        for parent in path.parents:
+            if (parent.exists() or parent.is_symlink()) and not parent.is_dir():
+                raise ValueError(f"Restore parent path component is not a directory: {parent} (for target {path})")
+            if parent.is_symlink():
+                raise ValueError(f"Restore target path changed or ambiguous: {path}")
+            key = _snapshot_key(parent)
+            if key == backup_key or key in targets:
+                raise ValueError(f"Snapshot input and backup or target paths overlap: {path}")
+            directories.add(key)
+        if path.is_symlink() or path.resolve() != path or (path.exists() and not path.is_file()):
+            raise ValueError(f"Invalid or changed restore target: {path}")
+        key = _snapshot_key(path)
+        if key in targets or key in directories or key == backup_key:
+            raise ValueError(f"Invalid or duplicate restore target: {path}")
+        targets.add(key)
+    return targets
+
+
+def _snapshot_fields(items: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError("Duplicate field in snapshot manifest.")
+    return result
+
+
+def load_snapshot_manifest(bk_dir: Path) -> dict[str, Any]:
+    """Verify the complete baseline before using or skipping any payload.
+
+    The manifest is trusted local metadata, not an authenticated signature.
+    Old snapshots may omit size, permissions and saved lock contexts.
+    """
+    try:
+        return _verified_snapshot(bk_dir.resolve(strict=True))
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"Invalid snapshot at {bk_dir}: {exc}") from exc
+
+
+def _verified_snapshot(bk_dir: Path) -> dict[str, Any]:
+    manifest_path = bk_dir / "manifest.json"
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise ValueError(f"Snapshot manifest not found or linked: {manifest_path}")
+    try:
+        data = json.loads(read_text_utf8(manifest_path), object_pairs_hook=_snapshot_fields)
+    except ValueError as exc:
         raise ValueError(f"Invalid snapshot manifest JSON at {manifest_path}: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError(f"Invalid snapshot manifest at {manifest_path}: expected JSON object.")
-    if not isinstance(data.get("backup_dir"), str) or not isinstance(data.get("created_at"), str):
+    if (not isinstance(data.get("backup_dir"), str) or not Path(data["backup_dir"]).is_absolute()
+            or not isinstance(data.get("created_at"), str) or not data["created_at"].strip()):
         raise ValueError(f"Invalid snapshot manifest at {manifest_path}: missing 'backup_dir' or 'created_at'.")
+    contexts = data.get("reports_dirs", [])
+    if not isinstance(contexts, list) or not all(isinstance(p, str) and Path(p).is_absolute() for p in contexts):
+        raise ValueError(f"Invalid snapshot reports context: {manifest_path}")
     files = data.get("files")
-    if not isinstance(files, list):
+    if not isinstance(files, list) or not files:
         raise ValueError(f"Invalid snapshot manifest at {manifest_path}: missing 'files' list.")
+    root = bk_dir / "files"
+    if root.is_symlink() or root.resolve() != root or (root.exists() and not root.is_dir()):
+        raise ValueError(f"Invalid snapshot backup entry 'files': {root}")
+    paths = []
     for idx, entry in enumerate(files):
-        if (
-            not isinstance(entry, dict)
-            or not isinstance(entry.get("original_path"), str)
-            or not isinstance(entry.get("existed"), bool)
-        ):
+        if (not isinstance(entry, dict) or not isinstance(entry.get("original_path"), str)
+                or not isinstance(entry.get("existed"), bool)):
             raise ValueError(f"Invalid snapshot manifest entry #{idx} at {manifest_path}.")
-        if entry["existed"] and (
-            not isinstance(entry.get("backup_rel"), str) or not isinstance(entry.get("sha256"), str)
-        ):
+        orig = Path(entry["original_path"])
+        paths.append(orig)
+        mode = entry.get("orig_mode")
+        size = entry.get("size_bytes", 0)
+        if (entry.get("basename", orig.name) != orig.name or type(size) is not int or size < 0
+                or (mode is not None and (type(mode) is not int or not 0 <= mode <= 0o777))):
+            raise ValueError(f"Invalid snapshot metadata for {orig}")
+        if not entry["existed"]:
+            if size or any(entry.get(k) is not None for k in ("backup_rel", "sha256", "orig_mode")):
+                raise ValueError(f"Contradictory snapshot metadata for absent file: {orig}")
+        elif (not isinstance(entry.get("backup_rel"), str) or not isinstance(entry.get("sha256"), str)
+              or not re.fullmatch(r"[a-f0-9]{64}", entry["sha256"])):
             raise ValueError(f"Invalid snapshot manifest backup entry #{idx} at {manifest_path}.")
+
+        if "proposed_sha256" in entry or "proposed_mode" in entry:
+            proposed = entry.get("proposed_sha256")
+            mode = entry.get("proposed_mode")
+            if ("proposed_sha256" not in entry
+                    or (proposed is not None and
+                        (not isinstance(proposed, str) or not re.fullmatch(r"[a-f0-9]{64}", proposed)))
+                    or (mode is not None and (proposed is None or type(mode) is not int or not 0 <= mode <= 0o777))):
+                raise ValueError(f"Invalid proposed revision for {orig}")
+
+    seen = snapshot_targets(paths, bk_dir)
+    journal = bk_dir / "journal.jsonl"
+    for metadata in (manifest_path, journal):
+        if metadata.is_symlink():
+            raise ValueError(f"Linked snapshot metadata: {metadata}")
+        if metadata.exists():
+            key = _snapshot_key(metadata)
+            if key in seen:
+                raise ValueError(f"Duplicate or live-linked snapshot metadata: {metadata}")
+            seen.add(key)
+    for entry in files:
+        if not entry["existed"]:
+            continue
+        rel = Path(entry["backup_rel"])
+        if rel.parent != Path("files") or rel.name == "..":
+            raise ValueError(f"Backup manifest entry escapes snapshot files directory: {rel}")
+        saved = bk_dir / rel
+        if saved.is_symlink() or saved.resolve() != saved:
+            raise ValueError(f"Invalid snapshot backup entry: {saved}")
+        if not saved.is_file():
+            raise ValueError(f"Backup file missing: {saved}")
+        key = _snapshot_key(saved)
+        if key in seen:
+            raise ValueError(f"Duplicate or live-linked snapshot backup entry: {saved}")
+        seen.add(key)
+        if (("size_bytes" in entry and saved.stat().st_size != entry["size_bytes"])
+                or sha256_file(saved) != entry["sha256"]):
+            raise ValueError(f"Backup integrity mismatch for {saved}. Snapshot disagrees with saved size or digest.")
     return data
 
 
@@ -122,7 +292,7 @@ def heading_level(line: str) -> int:
 REF_HEADING_RE = re.compile(
     r"^ {0,3}(#{1,6})\s+(?:\d+[.)]\s+)?"
     r"(?:(?:(?:Supplementary|Supplemental|Supporting)(?:\s+(?:Information|Materials?))?|Extended Data|(?:Online|STAR)\s+Methods|Methods)\s+)?"
-    r"(?:References(?:\s+and\s+Notes)?|Bibliography)(?:\s*[:—–-].*)?(?:\s+#+)?\s*$",
+    r"(?:References(?:\s+and\s+Notes)?|Bibliography)(?:(?:\s*[:—–]|\s+-|-(?=\s)).*)?(?:\s+#+)?\s*$",
     re.IGNORECASE,
 )
 PLACEHOLDER_OPEN_RE = re.compile(
@@ -143,11 +313,10 @@ PANEL_CONT_RE = re.compile(rf"^\*\*(?:\({_PANEL_SEQ}\)|{_PANEL_SEQ})[.,:]?\*\*")
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _QUOTE_RE = re.compile(r" {0,3}>[ \t]?")
 _INDENT_RE = re.compile(r"^(?: {4}| {0,3}\t)")
-LINK_REF_DEF_RE = re.compile(r"^ {0,3}\[(?!\^)([^\]]+)\]:[ \t]*(?:\S|$)")
+LINK_REF_DEF_RE = re.compile(r"^ {0,3}\[(?!\^)((?:\\.|[^\[\]\\]){1,999})\]:[ \t]*")
 HR_RE = re.compile(r"^\s*[-*_]{3,}\s*$")
-BRACKET_CITE_RE = re.compile(r"\[(\d+(?:\s*[–-]\s*\d+)?(?:\s*,\s*\d+(?:\s*[–-]\s*\d+)?)*)\]")
+BRACKET_CITE_RE = re.compile(r"\[\s*(\d+(?:\s*[–-]\s*\d+)?(?:\s*,\s*\d+(?:\s*[–-]\s*\d+)?)*)\s*\]")
 MASK_TOKEN_RE = re.compile(r"\x00MSK(\d+)\x00")
-_DD_MATH_RE = re.compile(r"(?<!\\)(?:\\\\)*\$\$")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -169,6 +338,19 @@ class MdLine:
     starts_in_math: bool = False
     ends_in_math: bool = False
     unclosed_literal: str = ""
+    in_definition: bool = False
+    link_ref: str = ""
+    link_destination: str = ""
+    display_spans: tuple[tuple[int, int], ...] = ()
+    inline_images: tuple[tuple[str, str], ...] = ()
+    is_listing: bool = False
+    is_fence_delimiter: bool = False
+    _numeric_text: str | None = None
+
+    @property
+    def numeric_text(self) -> str:
+        """Prose with mathematical expressions and split numeric link labels restored."""
+        return self.prose_text if self._numeric_text is None else self._numeric_text
 
     @property
     def prose_text(self) -> str:
@@ -275,6 +457,20 @@ def _scan_code_and_comments_line(
                 i = j
             continue
 
+        # A comment delimiter inside the destination/title of a valid link
+        # or inside a matched formula cannot change the next line's state.
+        if (strip_comments or mask_comments) and line.startswith("](", i) and _label_start(line, i+1) < i:
+            end = _destination_end(line, i+1)
+            if end > 0:
+                out_parts.append(line[i:end])
+                i = end
+                continue
+        if (strip_comments or mask_comments) and line[i] == "$" and not _escaped(line, i):
+            end = _inline_math_end(line, i)
+            if end > 0:
+                out_parts.append(line[i:end])
+                i = end
+                continue
         if (strip_comments or mask_comments) and line.startswith("<!--", i):
             rem = line[i:]
             m_ph = PLACEHOLDER_OPEN_RE.match(rem) or PLACEHOLDER_CLOSE_RE.match(rem)
@@ -323,16 +519,47 @@ def _strip_html_comments_line(line: str, in_comment: bool) -> tuple[str, bool, b
     return clean, cur_in_comment, whole_comment
 
 
-def _quote_content(line: str, limit: int | None = None) -> tuple[int, str]:
-    """Strip up to limit blockquote markers, preserving code indentation."""
-    depth = pos = 0
-    while limit is None or depth < limit:
-        m = _QUOTE_RE.match(line, pos)
-        if not m:
-            break
-        pos = m.end()
-        depth += 1
-    return depth, line[pos:]
+_LIST_MARKER = re.compile(r" {0,3}(?:[-+*]|\d{1,9}[.)])( +|$)")
+
+
+def _containers(
+    line: str, previous: list[int], *, open_new: bool,
+) -> tuple[list[int], str, bool]:
+    """Peel container prefixes. Zero denotes '>', positive widths list indents.
+
+    A fence body must stay in the same containers. A new list item cannot
+    extend a fence in the previous one, even when both use identical markers.
+    """
+    content = line.expandtabs(4)
+    stack: list[int] = []
+    for width in previous:
+        if width:
+            if content.strip() and not content.startswith(" " * width):
+                break
+            content = content[width:]
+        else:
+            quote = _QUOTE_RE.match(content)
+            if not quote:
+                break
+            content = content[quote.end():]
+        stack.append(width)
+    continued = len(stack) == len(previous)
+    if open_new:
+        while content:
+            quote = _QUOTE_RE.match(content)
+            if quote:
+                stack.append(0)
+                content = content[quote.end():]
+            else:
+                marker = _LIST_MARKER.match(content)
+                if not marker or HR_RE.fullmatch(content):
+                    break
+                padding = len(marker[1])
+                indent = marker.start(1) + (padding if 1 <= padding <= 4 else 1)
+                stack.append(indent)
+                content = content[indent:]
+            continued = False
+    return stack, content, continued
 
 
 def _protect(line: str, spans: tuple[tuple[int, int], ...], saved: list[str]) -> str:
@@ -349,31 +576,118 @@ def _protect(line: str, spans: tuple[tuple[int, int], ...], saved: list[str]) ->
     return "".join(parts) + line[pos:]
 
 
-def _destination_end(text: str, start: int) -> int:
-    """Exclusive end of a parenthesized destination, including title if present."""
-    depth = 1
-    quote = ""
-    pos = start + 1
+def _normalized_label(label: str) -> str:
+    return " ".join(label.split()).casefold()
+
+
+def _destination(text: str, pos: int) -> tuple[str, int] | None:
+    """Parse a Markdown destination, stopping before any title or outer ')'."""
+    angled = text.startswith("<", pos)
+    pos += int(angled)
+    start = pos
+    depth = 0
     while pos < len(text):
         c = text[pos]
-        if c == "\\":
+        if c == "\\" and pos + 1 < len(text) and text[pos + 1] in r"\()<>":
             pos += 2
             continue
-        if quote:
-            if c == quote:
-                quote = ""
-        elif c == "<":
-            quote = ">"
-        elif c in "\"'" and text[pos-1].isspace():
-            quote = c
+        if angled:
+            if c in "<\r\n":
+                return None
+            if c == ">":
+                return text[start:pos], pos + 1
+        elif c == "\x00":
+            # Escapes, angle-delimited targets or code may be masked first.
+            token = MASK_TOKEN_RE.match(text, pos)
+            if not token:
+                return None
+            pos = token.end()
+            continue
+        elif c.isspace() or ord(c) < 32 or c in "<>":
+            break
         elif c == "(":
             depth += 1
         elif c == ")":
-            depth -= 1
             if depth == 0:
-                return pos + 1
+                break
+            depth -= 1
         pos += 1
+    if angled or depth or pos == start:
+        return None
+    return text[start:pos], pos
+
+
+def _title_end(text: str, pos: int) -> int:
+    if pos == len(text) or text[pos] not in "\"'(":
+        return -1
+    end = ")" if text[pos] == "(" else text[pos]
+    pos += 1
+    while pos < len(text):
+        if text[pos] == end:
+            return pos + 1
+        if text[pos] == "(" and end == ")":
+            return -1
+        pos += 2 if text[pos] == "\\" else 1
     return -1
+
+
+def _destination_end(text: str, start: int) -> int:
+    """Exclusive end of a valid inline destination including an optional title."""
+    pos = start + 1
+    while pos < len(text) and text[pos].isspace():
+        pos += 1
+    if text.startswith(")", pos):
+        return pos + 1
+    parsed = _destination(text, pos)
+    if parsed is None:
+        return -1
+    _, pos = parsed
+    after = pos
+    while pos < len(text) and text[pos].isspace():
+        pos += 1
+    if pos > after and not text.startswith(")", pos):
+        pos = _title_end(text, pos)
+        if pos < 0:
+            return -1
+        while pos < len(text) and text[pos].isspace():
+            pos += 1
+    return pos + 1 if text.startswith(")", pos) else -1
+
+
+def _definition(lines: list[str], idx: int) -> tuple[str, str, int] | None:
+    """A complete definition at a block start. Consume only verified lines."""
+    m = LINK_REF_DEF_RE.match(lines[idx])
+    if not m or not m[1].strip():
+        return None
+    source = lines[idx][m.end():]
+    if not source:
+        idx += 1
+        if idx >= len(lines) or heading_level(lines[idx]) or _FENCE_RE.match(lines[idx]):
+            return None
+        source = lines[idx].lstrip(" \t")
+    parsed = _destination(source, 0)
+    if not parsed:
+        return None
+    target, end = parsed
+    suffix = source[end:].strip()
+    if suffix and not source[end].isspace():
+        return None
+    last = idx if suffix else idx + 1
+    title = suffix or (lines[last].strip() if last < len(lines) else "")
+    if title and title[0] in "\"'(":
+        close = _title_end(title, 0)
+        if close < 0:
+            stop = last + 1
+            while (stop < len(lines) and lines[stop].strip() and not heading_level(lines[stop])
+                   and not _FENCE_RE.match(lines[stop]) and not _LIST_MARKER.match(lines[stop])):
+                stop += 1
+            title = "\n".join([title, *lines[last+1:stop]])
+            close = _title_end(title, 0)
+        if close >= 0 and not title[close:].partition("\n")[0].strip():
+            return _normalized_label(m[1]), target, last + title.count("\n", 0, close)
+    # A partial title on the destination line invalidates the definition.
+    # A malformed *following* line instead belongs to the next paragraph.
+    return None if suffix else (_normalized_label(m[1]), target, idx)
 
 
 # Restrict tag matches to attributes and known flags so scientific prose
@@ -382,23 +696,26 @@ _HTML_TAG_RE = re.compile(
     r"""</?[A-Za-z][A-Za-z0-9-]*(?:\s+(?:[A-Za-z_:][\w.:-]*\s*=\s*"""
     r"""(?:[^\s<>"'=`]+|"[^"]*"|'[^']*')|checked|disabled|hidden|open|selected))*\s*/?>""", re.I
 )
+_SCRIPT_INDEX_TAG_RE = re.compile(r"<(/?)su([bp])(?:\s[^<>]*)?>", re.I)
 _LITERAL_CLOSE = {
     "<"+name: re.compile(r"</"+name+r"\s*>", re.I)
     for name in ("pre", "code", "script", "style", "textarea")
 }
-_INLINE_START = re.compile(r"\\.|`+|<!--|</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>]|$)|\]\(")
+_INLINE_START = re.compile(r"\\.|`+|<!--|</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>]|$)|\]\(|\$\$?")
 
 
 def _label_start(line: str, dest: int) -> int:
     """Return the matching inline label start before ]( or dest if unmatched."""
     depth = 1
     for j in range(dest-2, -1, -1):
+        if _escaped(line, j):
+            continue
         if line[j] == "]":
             depth += 1
         elif line[j] == "[":
             depth -= 1
             if depth == 0:
-                return j-1 if j and line[j-1] == "!" else j
+                return j-1 if j and line[j-1] == "!" and not _escaped(line, j-1) else j
     return dest
 
 
@@ -412,8 +729,93 @@ def _span_end(text: str, start: int, opener: str) -> int:
     return tag.end() if tag else -1
 
 
-def _line_ranges(lines: list[str], idx: int, pending: dict[int, int],
-                 in_comment: bool, raw_html: set[int], unclosed: dict[int, str]) -> tuple[tuple[int, int], ...]:
+def _unescaped(text: str, delimiter: str, start: int) -> int:
+    pos = text.find(delimiter, start)
+    while pos >= 0 and _escaped(text, pos):
+        pos = text.find(delimiter, pos+1)
+    return pos
+
+
+def _inline_math_end(text: str, start: int) -> int:
+    """Dollar math uses a nonspace interior and cannot close before a digit.
+
+    This excludes price pairs such as '$5 per item, max=$10' without
+    treating a coefficient followed by a space as evidence of currency.
+    """
+    pos = start + 1
+    if pos == len(text) or text[pos].isspace():
+        return -1
+    close = _unescaped(text, "$", pos)
+    if (close <= pos or text[close-1].isspace() or "\n" in text[pos:close]
+            or text[close+1:close+2].isdigit() or text.startswith("$$", close)):
+        return -1
+    return close+1
+
+
+def _metadata_dollars(text: str) -> set[int]:
+    """Two independent link destinations must not form one big math span."""
+    protected: set[int] = set()
+    if "](" in text:
+        for start, end, label, _ in _links(text, None):
+            dest = start + len(label) + (3 if text[start] == "!" else 2)
+            protected.update(i for i in range(dest, end) if text[i] == "$")
+    if "://" in text:
+        for url in _BARE_URL_RE.finditer(text):
+            protected.update(i for i in range(*url.span()) if text[i] == "$")
+    return protected
+
+
+def _math_ranges(text: str) -> tuple[tuple[int, int], ...]:
+    ranges = []
+    hidden = _metadata_dollars(text)
+    pos = 0
+    while True:
+        start = _unescaped(text, "$", pos)
+        if start < 0:
+            return tuple(ranges)
+        if start in hidden:
+            pos = start+1
+            continue
+        if text.startswith("$$", start):
+            close = _unescaped(text, "$$", start+2)
+            if close < 0:
+                pos = start+2
+                continue
+            end = close+2
+        else:
+            end = _inline_math_end(text, start)
+            if end < 0 or end-1 in hidden:
+                pos = start+1
+                continue
+        ranges.append((start, end))
+        pos = end
+
+
+def _soft_math(lines: list[str], idx: int, start: int) -> tuple[int, int] | None:
+    """Locate inline math crossing a soft wrap, never crossing a block boundary."""
+    line = lines[idx]
+    if (start+1 >= len(line) or line[start+1].isspace() or heading_level(line)
+            or _unescaped(line, "$", start+1) >= 0 or line.lstrip().startswith("|")):
+        return None
+    for last in range(idx+1, len(lines)):
+        following = lines[last]
+        if (not following.strip() or heading_level(following) or _QUOTE_RE.match(following)
+                or _FENCE_RE.match(following) or _LIST_MARKER.match(following)
+                or HR_RE.fullmatch(following) or following.lstrip().startswith(("|", "<!--"))):
+            return None
+        close = _unescaped(following, "$", 0)
+        if close >= 0:
+            if (close and not following[close-1].isspace()
+                    and not following[close+1:close+2].isdigit() and not following.startswith("$$", close)):
+                return last, close+1
+            return None
+    return None
+
+
+def _line_ranges(lines: list[str], idx: int, pending: dict[int, tuple[int, bool]],
+                 in_comment: bool, raw_html: set[int], unclosed: dict[int, str],
+                 in_math: bool, displays: list[tuple[int, int]], images: list[tuple[str, str]],
+                 numeric: dict[int, str]) -> tuple[tuple[tuple[int, int], ...], bool]:
     """Find literal regions that line-local masking alone cannot recognize.
 
     Work from original offsets. A soft break in a matched span protects just
@@ -421,25 +823,23 @@ def _line_ranges(lines: list[str], idx: int, pending: dict[int, int],
     Only explicit raw HTML literals can cross blank lines, headings or fences.
     """
     line = lines[idx]
-    pos = pending.pop(idx, 0)
+    hidden = _metadata_dollars(line) if "$" in line else set()
+    pos, inline_math = pending.pop(idx, (0, False))
+    if inline_math:
+        numeric[0] = line[:pos]
     ranges = [(0, pos)] if pos else []
-    if not pos and not in_comment:
-        definition = LINK_REF_DEF_RE.match(line)
-        if definition:
-            end = idx
-            if not line[definition.end(1)+2:].strip() and idx+1 < len(lines):
-                following = lines[idx+1]
-                if not following.strip() or heading_level(following) or _FENCE_RE.match(following):
-                    return ()
-                end += 1
-                pending[end] = len(following)
-            if end+1 < len(lines) and re.fullmatch(r""" {0,3}(?:"[^"]*"|'[^']*'|\(.*\))[ \t]*""", lines[end+1]):
-                pending[end+1] = len(lines[end+1])
-            return ((0, len(line)),)
+    if in_math:
+        close = _unescaped(line, "$$", 0)
+        pos = len(line) if close < 0 else close+2
+        ranges.append((0, pos))
+        displays.append((0, pos))
+        numeric[0] = line[:pos]
+        if close < 0:
+            return tuple(ranges), True
     if in_comment:
         close = line.find("-->")
         if close < 0:
-            return ()
+            return (), False
         pos = close + 3
 
     while pos < len(line):
@@ -456,10 +856,38 @@ def _line_ranges(lines: list[str], idx: int, pending: dict[int, int],
                 break
             pos = close + 3
             continue
+        if start in hidden:
+            continue
+        if opener == "$$":
+            close = _unescaped(line, "$$", pos)
+            pos = len(line) if close < 0 else close+2
+            displays.append((start, pos))
+            ranges.append((start, pos))
+            numeric[start] = line[start:pos]
+            if close < 0:
+                return tuple(ranges), True
+            continue
+        if opener == "$":
+            end = _inline_math_end(line, start)
+            if end > 0 and end-1 not in hidden:
+                pos = end
+                continue
+            soft = _soft_math(lines, idx, start)
+            if soft:
+                last, end = soft
+                ranges.append((start, len(line)))
+                numeric[start] = line[start:]
+                for k in range(idx+1, last):
+                    pending[k] = (len(lines[k]), True)
+                pending[last] = (end, True)
+                break
+            continue
         is_tick = opener.startswith("`")
         is_dest = opener == "]("
         if is_dest:
             start += 1
+            if _label_start(line, start) == start:
+                continue
         last = idx
         end = _span_end(line, start, opener)
         if end < 0:
@@ -471,8 +899,8 @@ def _line_ranges(lines: list[str], idx: int, pending: dict[int, int],
             while stop < len(lines):
                 following = lines[stop]
                 if (not following.strip() or heading_level(following) or
-                        _FENCE_RE.match(_quote_content(following)[1]) or
-                        (not is_tick and LINK_REF_DEF_RE.match(following))):
+                        _FENCE_RE.match(_containers(following, [], open_new=True)[1]) or
+                        _LIST_MARKER.match(following) or HR_RE.fullmatch(following)):
                     break
                 stop += 1
             if stop == idx+1:
@@ -501,12 +929,18 @@ def _line_ranges(lines: list[str], idx: int, pending: dict[int, int],
                 ranges.append((start, len(line)))
                 raw_html.update(range(idx+1, last))
                 if lines[last][end:].strip():
-                    pending[last] = end
+                    pending[last] = (end, False)
                 else:
                     raw_html.add(last)
                 break
         if is_dest:
             label = _label_start(line, start)
+            if line.startswith("![", label):
+                target_text = line if last == idx else chunk
+                parsed = _destination(target_text[start+1:].lstrip(), 0)
+                images.append((line[label+2:start-1], parsed[0] if parsed else ""))
+            elif last > idx and BRACKET_CITE_RE.search(line, label, start):
+                numeric[label] = line[label+1:start-1]
             # Do not let a numeric label on a multiline destination turn
             # into a citation. Image alt text can contain nested labels.
             if (line.startswith("![", label) or
@@ -524,10 +958,10 @@ def _line_ranges(lines: list[str], idx: int, pending: dict[int, int],
             continue
         ranges.append((start, len(line)))
         for k in range(idx+1, last):
-            pending[k] = len(lines[k])
-        pending[last] = end
+            pending[k] = (len(lines[k]), False)
+        pending[last] = (end, False)
         break
-    return tuple(ranges)
+    return tuple(ranges), False
 
 
 def scan_markdown(text: str) -> tuple[list[MdLine], bool, bool]:
@@ -591,8 +1025,11 @@ def scan_markdown(text: str) -> tuple[list[MdLine], bool, bool]:
     in_refs = False
     ref_level = 0
 
-    fence_depth = 0
-    pending: dict[int, int] = {}
+    containers: list[int] = []
+    paragraph = False
+    definition_end = -1
+    ref_entry = False
+    pending: dict[int, tuple[int, bool]] = {}
     raw_html: set[int] = set()
     unclosed: dict[int, str] = {}
     lines = [raw.rstrip("\r\n") for raw in raw_lines]
@@ -602,95 +1039,133 @@ def scan_markdown(text: str) -> tuple[list[MdLine], bool, bool]:
         if idx0 <= fm_end:
             out.append(MdLine(lineno, line, raw, False, False, False, 0, True, False, line))
             continue
+        if idx0 <= definition_end:
+            out.append(MdLine(lineno, line, raw, False, False, in_refs, 0, clean_text=line,
+                              protected_spans=((0, len(line)),), _prose_text="", in_definition=True))
+            continue
 
         if in_fence:
-            depth, content = _quote_content(line, fence_depth)
-            if depth == fence_depth:
+            _, content, continued = _containers(line, containers, open_new=False)
+            if continued:
                 close = _FENCE_RE.match(content)
                 if (close and close[1][0] == fence_char and
                         len(close[1]) >= fence_len and not close[2].strip()):
                     in_fence = False
-                out.append(MdLine(lineno, line, raw, True, False, in_refs, 0, clean_text=line))
+                out.append(MdLine(lineno, line, raw, True, False, in_refs, 0, clean_text=line,
+                                  is_listing=True, is_fence_delimiter=not in_fence))
                 continue
-            # A quoted fence cannot extend past its containing blockquote.
+            # A contained fence ends at the boundary of its quote/list item.
             in_fence = False
 
         if not in_math and not in_comment and idx0 not in pending and idx0 not in raw_html:
-            depth, content = _quote_content(line)
+            containers, content, continued = _containers(line, containers, open_new=True)
+            paragraph = paragraph and continued
             opening = _FENCE_RE.match(content)
             if opening and not (opening[1][0] == "`" and "`" in opening[2]):
-                in_fence, fence_depth = True, depth
+                in_fence = True
                 fence_char, fence_len = opening[1][0], len(opening[1])
-            if in_fence or (_INDENT_RE.match(content) and content.strip()):
-                out.append(MdLine(lineno, line, raw, True, False, in_refs, 0, clean_text=line))
+            # Indented code cannot interrupt a paragraph.
+            if in_fence or (not paragraph and _INDENT_RE.match(content) and content.strip()):
+                paragraph = False
+                out.append(MdLine(lineno, line, raw, True, False, in_refs, 0, clean_text=line,
+                                  is_listing=True, is_fence_delimiter=in_fence))
                 continue
+            if not paragraph and "[" in line:
+                definition = _definition(lines, idx0)
+                if definition:
+                    label, target, definition_end = definition
+                    out.append(MdLine(lineno, line, raw, False, False, in_refs, 0, clean_text=line,
+                                      protected_spans=((0, len(line)),), _prose_text="", in_definition=True,
+                                      link_ref=label, link_destination=target))
+                    continue
 
         line_starts_in_comment = in_comment
-        protected = () if in_math or idx0 in raw_html else _line_ranges(
-            lines, idx0, pending, in_comment, raw_html, unclosed
-        )
+        starts_in_math = in_math
+        displays: list[tuple[int, int]] = []
+        images: list[tuple[str, str]] = []
+        numeric: dict[int, str] = {}
+        if idx0 not in raw_html:
+            protected, in_math = _line_ranges(
+                lines, idx0, pending, in_comment, raw_html, unclosed, in_math, displays, images, numeric
+            )
         if idx0 in raw_html:
+            paragraph = False
             out.append(MdLine(lineno, line, raw, True, False, in_refs, 0, clean_text=line,
                               unclosed_literal=unclosed.get(idx0, "")))
             continue
         saved: list[str] = []
         visible = _protect(line, protected, saved)
-        if not in_math:
-            visible, next_in_comment, whole_comment = _strip_html_comments_line(visible, in_comment)
-            if whole_comment:
-                in_comment = next_in_comment
-                out.append(MdLine(lineno, line, raw, False, False, in_refs, 0, False, True, "", line_starts_in_comment, in_comment))
-                continue
-        else:
-            next_in_comment = in_comment
+        visible, in_comment, whole_comment = _strip_html_comments_line(visible, in_comment)
+        if whole_comment:
+            paragraph = False
+            out.append(MdLine(lineno, line, raw, False, False, in_refs, 0, False, True, "", line_starts_in_comment, in_comment))
+            continue
         clean_line = unmask_spans(visible, saved)
-        prose = MASK_TOKEN_RE.sub(" ", visible) if protected else clean_line
+        # A subscript or superscript stays attached to its base in prose.
+        # Otherwise "CO<sub>2</sub> [1, 3]" looks like a point estimate.
+        # Keep the index separately observable in numerical comparisons.
+        scripts = set()
+        for index, (start, _) in enumerate(protected):
+            tag = _SCRIPT_INDEX_TAG_RE.fullmatch(saved[index])
+            if tag:
+                scripts.add(index)
+                numeric[start] = "}" if tag[1] else ("_{" if tag[2].lower() == "b" else "^{")
+        prose = MASK_TOKEN_RE.sub(lambda m: "" if int(m[1]) in scripts else " ", visible) if protected else clean_line
+        numbers = unmask_spans(visible, [numeric.get(a, " ") for a, _ in protected]) if numeric else None
+        pure_math = (starts_in_math or in_math) and not prose.strip()
+        if pure_math or (len(protected) == 1 and saved[0] == "$$"):
+            # Preserve the historical literal view of display-only rows and
+            # bare boundary markers. Mixed lines still mask all math content.
+            prose = clean_line
 
-        # Ignore $$ inside code, destinations and HTML comments.
-        code_masked, code_saved = mask_spans(prose, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)
-        dd_matches = list(_DD_MATH_RE.finditer(code_masked))
-        if len(dd_matches) % 2 == 1:
-            in_math = not in_math
-            if not in_math:
-                tail = unmask_spans(code_masked[dd_matches[-1].end() :], code_saved)
-                cleaned, next_in_comment, _ = _strip_html_comments_line(tail, False)
-                clean_line = clean_line[:len(clean_line)-len(tail)] + cleaned
-            in_comment = next_in_comment
-            out.append(MdLine(lineno, line, raw, False, True, in_refs, 0, False, False, clean_line, line_starts_in_comment, in_comment,
-                              starts_in_math=not in_math, ends_in_math=in_math))
-            continue
-
-        if in_math:
-            out.append(MdLine(lineno, line, raw, False, True, in_refs, 0, False, False, line, line_starts_in_comment, in_comment,
-                              starts_in_math=True, ends_in_math=True))
-            continue
-
-        in_comment = next_in_comment
-        hl = heading_level(clean_line)
-        ref_heading = REF_HEADING_RE.match(clean_line)
-        # Mark the title line itself. A horizontal rule after a numbered
-        # entry, list item or quoted block does not start a new section.
-        if (not hl and clean_line.strip() and not in_comment and not protected and
-                idx0 + 1 < len(lines) and
-                not re.match(r"^ {0,3}(?:[-+*]\s|>|\d+[.)]\s|\[\d+\]|[-*_]{3,}\s*$)", clean_line)):
+        hl = 0 if pure_math or starts_in_math else heading_level(clean_line)
+        ref_heading = REF_HEADING_RE.match(prose) if hl else None
+        # A visible Setext title may contain inline tags, e.g. CO<sub>2</sub>.
+        # Do not let a rule below a numbered entry start a new section.
+        if (not hl and not pure_math and not starts_in_math and prose.strip() and not in_comment
+                and idx0 + 1 < len(lines) and not _INDENT_RE.match(clean_line)
+                and not re.match(r"^ {0,3}(?:[-+*]\s|>|\d+[.)]\s|\[\d+\]|[-*_]{3,}\s*$)", clean_line)):
             underline = _SETEXT_RE.fullmatch(lines[idx0 + 1])
             if underline:
                 hl = 1 if underline[1][0] == "=" else 2
-                ref_heading = REF_HEADING_RE.match("#"*hl + " " + clean_line.strip())
+                ref_heading = REF_HEADING_RE.match("#"*hl + " " + prose.strip())
         if ref_heading:
-            # Nested bibliography headings cannot lower the exit threshold
-            # of the surrounding bibliography.
             ref_level = min(ref_level, hl) if in_refs else hl
             in_refs = True
-        elif in_refs and 0 < hl <= ref_level:
+            ref_entry = False
+        elif in_refs and not pure_math and (0 < hl <= ref_level or re.match(r"^ {0,3}\[\^[^\]]+\]:", prose)
+                          or (ref_entry and HR_RE.fullmatch(prose))):
             in_refs = False
             ref_level = 0
+            ref_entry = False
+        elif in_refs and not pure_math and re.match(r"^ {0,3}(?:[-+*]\s+)?(?:\*\*)?(?:\[[sS]?\d+\]|\d+\.)(?:\*\*)?\s+\S", prose):
+            ref_entry = True
 
-        out.append(MdLine(lineno, line, raw, False, False, in_refs, hl, False, False,
+        paragraph = bool(clean_line.strip() and not (hl or pure_math or in_math or in_comment
+                         or HR_RE.fullmatch(clean_line) or _SETEXT_RE.fullmatch(clean_line)
+                         or PLACEHOLDER_OPEN_RE.fullmatch(clean_line.strip())
+                         or PLACEHOLDER_CLOSE_RE.fullmatch(clean_line.strip())))
+        out.append(MdLine(lineno, line, raw, False, pure_math, in_refs, hl, False, False,
                           clean_line, line_starts_in_comment, in_comment, protected, prose,
-                          unclosed_literal=unclosed.get(idx0, "")))
+                          starts_in_math, in_math, unclosed_literal=unclosed.get(idx0, ""),
+                          display_spans=tuple(displays), inline_images=tuple(images), _numeric_text=numbers))
 
     return out, in_fence, in_math
+
+
+def _placeholder_events(ln: MdLine) -> tuple[list[re.Match[str]], bool]:
+    """Expose directives in source order without treating code samples as delimiters."""
+    text = ln.prose_text
+    if ln.is_opaque or "<!--" not in text:
+        return [], False
+    exposed, _ = mask_spans(text)
+    found = sorted(
+        (m for rx in (PLACEHOLDER_OPEN_RE, PLACEHOLDER_CLOSE_RE)
+         for m in rx.finditer(exposed) if not _escaped(exposed, m.start())),
+        key=lambda m: m.start(),
+    )
+    other_text = PLACEHOLDER_CLOSE_RE.sub("", PLACEHOLDER_OPEN_RE.sub("", exposed))
+    return found, bool(other_text.strip())
 
 
 def check_unclosed_blocks(
@@ -698,7 +1173,15 @@ def check_unclosed_blocks(
 ) -> list[str]:
     """Report unclosed fences, $$ math, raw HTML literals and HTML comments."""
     issues: list[str] = []
+    pending_marker = False
     for ln in scanned:
+        markers, _ = _placeholder_events(ln)
+        for marker in markers:
+            opening = marker.re is PLACEHOLDER_OPEN_RE
+            if opening == pending_marker:
+                issue = "Nested" if opening else "Unmatched closing"
+                issues.append(f"{filename}:{ln.lineno}: {issue} FIGURE-PLACEHOLDER marker.")
+            pending_marker = opening
         if ln.unclosed_literal:
             issues.append(f"{filename}:{ln.lineno}: Unclosed HTML literal {ln.unclosed_literal}.")
     if unclosed_fence:
@@ -711,23 +1194,13 @@ def check_unclosed_blocks(
 
 
 def collect_link_ref_labels(scanned: list[MdLine]) -> set[str]:
-    """Collect lowercase Markdown link reference definition labels ([label]: url) in a scanned document."""
-    labels: set[str] = set()
-    for ln in scanned:
-        if ln.is_opaque:
-            continue
-        m = LINK_REF_DEF_RE.match(ln.clean_text)
-        if m:
-            labels.add(m.group(1).strip().lower())
-    return labels
+    """Collect normalized keys of complete link definitions in a scanned document."""
+    return {ln.link_ref for ln in scanned if ln.link_ref}
 
 
 # ---------------------------------------------------------------------------
 # Inline span masking (code, inline math, links, URLs)
 # ---------------------------------------------------------------------------
-
-_PURE_NUM_CITE_RE = re.compile(r"^\d+(?:\s*[–-]\s*\d+)?(?:\s*,\s*\d+(?:\s*[–-]\s*\d+)?)*$")
-
 
 _BARE_URL_RE = re.compile(r"https?://[^\s<>\"'\x00]+")
 
@@ -781,46 +1254,114 @@ def mask_bare_urls(line: str, saved: list[str]) -> str:
     return "".join(chunks)
 
 
-def _mask_links(line: str, saved: list[str], definitions: set[str] | None) -> str:
-    """Mask balanced links and images without confusing [ATP][2] or [1][2] with links."""
-    if "[" not in line:
-        return line
-    if LINK_REF_DEF_RE.match(line):
-        return _protect(line, ((0, len(line)),), saved)
-    spans: list[tuple[int, int]] = []
+def _links(line: str, definitions: set[str] | None, *, images_only: bool = False) -> list[tuple[int, int, str, str | None]]:
+    """Ranges, label and reference key (None for inline destinations)."""
+    spans: list[tuple[int, int, str, str | None]] = []
     stack: list[int] = []
     i = 0
     while i < len(line):
+        if line[i] == "\\":
+            i += 2
+            continue
         if line[i] == "[":
             stack.append(i)
         elif line[i] == "]" and stack:
             start = stack.pop()
-            label = line[start+1:i].strip().lower()
+            label = line[start+1:i]
+            key = None
             end = -1
             if line.startswith("(", i+1):
                 end = _destination_end(line, i+1)
-            elif line.startswith("[", i+1):
+            elif definitions and line.startswith("[", i+1):
                 close = line.find("]", i+2)
                 if close >= 0:
-                    target = line[i+2:close].strip().lower() or label
-                    # A numeric reference needs a matching definition. Without
-                    # one, keep adjacent biomedical notation and citations.
-                    if ((definitions is not None and target in definitions) or
-                            (not _PURE_NUM_CITE_RE.fullmatch(target)
-                             and not _PURE_NUM_CITE_RE.fullmatch(label))):
+                    key = _normalized_label(line[i+2:close] or label)
+                    if key in definitions:
                         end = close+1
-            if end < 0 and definitions and label in definitions:
-                end = i+1  # shortcut reference
+            if end < 0 and definitions and not line.startswith("[", i+1):
+                key = _normalized_label(label)
+                if key in definitions:
+                    end = i+1
             if end >= 0:
-                if start and line[start-1] == "!":
+                if start and line[start-1] == "!" and not _escaped(line, start-1):
                     start -= 1
+                elif images_only:
+                    i = end
+                    continue
                 while spans and spans[-1][0] >= start:
                     spans.pop()
-                spans.append((start, end))
+                spans.append((start, end, label, key))
                 i = end
                 continue
         i += 1
-    return _protect(line, tuple(spans), saved)
+    return spans
+
+
+def _mask_links(line: str, saved: list[str], definitions: set[str] | None) -> str:
+    """Mask only resolved links. Block definitions were marked by scan_markdown."""
+    if "[" not in line:
+        return line
+    return _protect(line, tuple((a, b) for a, b, _, _ in _links(line, definitions)), saved)
+
+
+def visible_link_text(text: str, defined_link_refs: set[str] | None = None, *, padded: bool = False) -> str:
+    """Retain visible link labels without their brackets, URLs, keys or image metadata.
+
+    Use on scanned prose, where block definitions have already been excluded.
+    A visible numeric label must not subsequently look like a bare citation.
+    """
+    if "[" not in text:
+        return text
+    plain, saved = mask_spans(text, mask_links=False, mask_urls=False)
+    if padded:
+        # Keep original coordinates, including when a link label contains code.
+        plain = MASK_TOKEN_RE.sub(lambda m: "_" * len(unmask_spans(m.group(), saved)), plain)
+        chars = list(text)
+        for start, end, _, _ in _links(plain, defined_link_refs, images_only=True):
+            chars[start:end] = " " * (end-start)
+        for start, end, label, _ in _links(plain, defined_link_refs):
+            if plain[start] == "!":
+                chars[start:end] = " " * (end-start)
+            else:
+                chars[start] = " "
+                offset = start + 1 + len(label)
+                chars[offset:end] = " " * (end-offset)
+        return "".join(chars)
+    parts = []
+    last = 0
+    for start, end, label, _ in _links(plain, defined_link_refs):
+        if "![" in label:
+            for a, b, _, _ in reversed(_links(label, defined_link_refs, images_only=True)):
+                label = label[:a] + " " + label[b:]
+        parts.extend((plain[last:start], " " if plain[start] == "!" else label))
+        last = end
+    return unmask_spans("".join(parts) + plain[last:], saved)
+
+
+def iter_images(scanned: list[MdLine]):
+    """Yield (line number, alt text, destination) for exposed, resolved images."""
+    definitions: dict[str, str] = {}
+    for ln in scanned:
+        if ln.link_ref:
+            definitions.setdefault(ln.link_ref, ln.link_destination)
+    refs = set(definitions)
+    for ln in scanned:
+        if ln.is_opaque or ln.in_definition:
+            continue
+        for alt, target in ln.inline_images:
+            yield ln.lineno, alt, target
+        if "![" in ln.prose_text and refs:
+            plain, saved = mask_spans(ln.prose_text, mask_links=False, mask_urls=False)
+            for start, _, label, key in _links(plain, refs, images_only=True):
+                if key and plain[start] == "!":
+                    yield ln.lineno, unmask_spans(label, saved), definitions[key]
+
+
+def _escaped(text: str, idx: int) -> bool:
+    pos = idx
+    while pos and text[pos-1] == "\\":
+        pos -= 1
+    return bool((idx-pos) % 2)
 
 
 def mask_spans(
@@ -842,18 +1383,6 @@ def mask_spans(
         saved.append(m.group(0))
         return f"\x00MSK{len(saved) - 1}\x00"
 
-    def _save_inline_math(m: re.Match[str]) -> str:
-        inner = m.group(1)
-        # Preserve currency prose ("$5 per run ... $10", "$50/sample ... $100", "$5–10 [1] ... $20", "$50M, [2] ... $100M", "($500), see [1] ($1,000)", "$500[1]–$1,000[2]")
-        if re.match(
-            r"^\d[\d,.]*(?:[–-]\d[\d,.]*)?(?:[kKmMbB](?!\w))?"
-            r"(?:\s+[a-zA-Z]|/[a-zA-Z]|\s+[\[(]|\)(?:[\s,;.]|\[)|[;,]\s+(?:[a-zA-Z]|[\[(])|\[\d+(?:\s*[–-]\s*\d+)?(?:\s*,\s*\d+)*\]|[–-]$)",
-            inner,
-        ) or re.search(r"\b(?:Fig|Table|Note|Supplementary|Supplemental|Supporting)\b", inner):
-            return m.group(0)
-        saved.append(m.group(0))
-        return f"\x00MSK{len(saved) - 1}\x00"
-
     res = _protect(line, protected_spans, saved)
     if mask_code or mask_comments:
         res, _, _ = _scan_code_and_comments_line(
@@ -864,9 +1393,8 @@ def mask_spans(
             strip_comments=False,
             saved=saved,
         )
-    if mask_math:
-        res = re.sub(r"(?<!\\)(?:\\\\)*\$\$(.+?)(?<!\\)(?:\\\\)*\$\$", _save, res)
-        res = re.sub(r"(?<!\\)(?:\\\\)*\$(?!\s)([^$\n]+?)(?<!\s)(?<!\\)(?:\\\\)*\$", _save_inline_math, res)
+    if mask_math and "$" in res:
+        res = _protect(res, _math_ranges(res), saved)
     if mask_links:
         # Even backslash runs leave the bracket unescaped.
         res = re.sub(r"\\(?:\\|[\[\]])", _save, res)
@@ -921,42 +1449,49 @@ def extract_figure_placeholders(
         re.IGNORECASE,
     )
 
+    in_title = False
     for ln in scanned:
-        if ln.is_opaque:
+        if ln.is_opaque or ln.in_definition:
             continue
-        line = ln.clean_text
-        code_masked, _ = mask_spans(line, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)
-        if active is None:
-            m_open = PLACEHOLDER_OPEN_RE.search(code_masked)
-            if m_open:
-                active = {
-                    "file": filename,
-                    "label": m_open.group(1).strip(),
-                    "status": (m_open.group(2) or "pending-render").strip(),
-                    "start_line": ln.lineno,
-                    "end_line": ln.lineno,
-                    "panels": [],
-                    "title": "",
-                    "draft_legend": "",
-                }
-                placeholder_lines.add(ln.lineno)
-                in_draft_legend = False
-                if PLACEHOLDER_CLOSE_RE.search(code_masked):
+        line = ln.prose_text
+        markers, adjacent = _placeholder_events(ln)
+        if markers:
+            if adjacent:
+                # A line containing a real sentence and a delimiter is prose.
+                legend_lines.add(ln.lineno)
+            for marker in markers:
+                in_title = in_draft_legend = False
+                if marker.re is PLACEHOLDER_OPEN_RE:
+                    if active is not None:
+                        # Keep invalid blocks distinct. Suppress no text of
+                        # the interrupted block, even for advisory-only tools.
+                        active["unclosed"] = True
+                        placeholders.append(active)
+                    active = {
+                        "file": filename,
+                        "label": marker.group(1).strip(),
+                        "status": (marker.group(2) or "pending-render").strip(),
+                        "start_line": ln.lineno,
+                        "end_line": ln.lineno,
+                        "panels": [],
+                        "title": "",
+                        "draft_legend": "",
+                    }
+                elif active is not None:
+                    active["end_line"] = ln.lineno
+                    placeholder_lines.update(range(active["start_line"], ln.lineno+1))
                     placeholders.append(active)
                     active = None
             continue
-
-        placeholder_lines.add(ln.lineno)
-        active["end_line"] = ln.lineno
-        if PLACEHOLDER_CLOSE_RE.search(code_masked):
-            placeholders.append(active)
-            active = None
-            in_draft_legend = False
+        if active is None:
             continue
-
-        if not active["title"] and CAPTION_START_RE.match(line.strip()):
-            active["title"] = line.strip()
+        active["end_line"] = ln.lineno
+        if in_title and (not line.strip() or re.match(r"^\s*[-+*]\s+", line)):
+            in_title = False
+        if in_title or (not active["title"] and CAPTION_START_RE.match(line.strip())):
+            active["title"] = (active["title"] + " " + line.strip()).strip()
             legend_lines.add(ln.lineno)
+            in_title = True
             in_draft_legend = False
             continue
 
@@ -1024,6 +1559,9 @@ def _split_yaml_kv(line: str) -> tuple[str, str] | None:
                 i += 2
                 continue
             if s[i] == q:
+                if q == "'" and s.startswith("''", i):
+                    i += 2
+                    continue
                 end_q = i
                 break
             i += 1
@@ -1036,7 +1574,7 @@ def _split_yaml_kv(line: str) -> tuple[str, str] | None:
                     except Exception:
                         key = s[1:end_q]
                 else:
-                    key = s[1:end_q]
+                    key = s[1:end_q].replace("''", "'")
                 return key, after[1:]
     if re.match(r"^[A-Za-z]:\\", s):
         idx = s.find(": ")
@@ -1084,7 +1622,9 @@ def _split_yaml_flow(inner: str) -> list[str]:
     return parts
 
 
-def parse_frontmatter(text: str) -> tuple[dict[str, Any] | None, str, int]:
+def parse_frontmatter(
+    text: str, *, reserved_keys: tuple[str, ...] = ()
+) -> tuple[dict[str, Any] | None, str, int]:
     """Parse simple YAML frontmatter (scalars, lists, 1-level maps).
 
     Returns (frontmatter_dict_or_None, body_text, body_start_line_1based).
@@ -1105,6 +1645,20 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any] | None, str, int]:
     current_key: str | None = None
     current_mode: str | None = None
 
+    # Do not let a later assignment replace a decision or a digest.
+    # Only top-level control names have punctuation/case aliases. Hash
+    # keys are paths, so case and punctuation can be significant.
+    def _control_name(key: str) -> str:
+        return re.sub(r"[\W_]", "", key.casefold())
+
+    controls = {_control_name(k): k for k in reserved_keys}
+
+    def _new_key(mapping: dict[str, Any], key: str, n: int) -> None:
+        if not key.strip() or key == "<<":
+            raise ValueError(f"Invalid frontmatter key {key!r} at line {n}.")
+        if key in mapping:
+            raise ValueError(f"Duplicate frontmatter key {key!r} at line {n}.")
+
     def _clean_scalar(raw: str) -> Any:
         val = _strip_unquoted_comment(raw).strip()
         if not val:
@@ -1115,20 +1669,25 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any] | None, str, int]:
                     return json.loads(val)
                 except Exception:
                     return val[1:-1]
-            return val[1:-1]
+            return val[1:-1].replace("''", "'")
         if re.fullmatch(r"-?\d+", val):
             return int(val)
         if val.lower() in {"true", "false"}:
             return val.lower() == "true"
         return val
 
-    for raw_line in fm_lines:
+    for n, raw_line in enumerate(fm_lines, start=2):
         stripped = raw_line.strip()
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        if (indent or not stripped) and current_mode == "block":
+            # Preserve optional metadata literally for draft-to-final checks.
+            data[current_key] += "\n" + raw_line
+            continue
         if not stripped or stripped.startswith("#"):
             continue
-        indent = len(raw_line) - len(raw_line.lstrip(" "))
-
-        if stripped.startswith("- ") and current_key is not None and (indent > 0 or current_mode in (None, "list")):
+        if stripped.startswith("- ") and current_key is not None:
+            if current_mode not in (None, "list"):
+                raise ValueError(f"Mixed frontmatter list and mapping at line {n}.")
             if current_mode is None:
                 data[current_key] = []
                 current_mode = "list"
@@ -1138,11 +1697,19 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any] | None, str, int]:
 
         if indent == 0:
             kv = _split_yaml_kv(raw_line)
-            if kv is None:
-                continue
+            if kv is None or stripped.startswith("- "):
+                raise ValueError(f"Malformed frontmatter item at line {n}.")
             key, rest = kv
-            rest_clean = _strip_unquoted_comment(rest)
-            if rest_clean == "":
+            _new_key(data, key, n)
+            expected = controls.get(_control_name(key))
+            if expected and expected != key:
+                raise ValueError(f"Noncanonical frontmatter key {key!r} at line {n}. Use {expected!r}.")
+            rest_clean = _strip_unquoted_comment(rest).strip()
+            if re.fullmatch(r"[|>](?:[1-9][+-]?|[+-][1-9]?)?", rest_clean):
+                if expected:
+                    raise ValueError(f"Use a single-line value for {key!r} at line {n}.")
+                current_key, current_mode, data[key] = key, "block", rest_clean
+            elif rest_clean == "":
                 current_key, current_mode, data[key] = key, None, None
             elif rest_clean.startswith("{") and rest_clean.endswith("}"):
                 inner = rest_clean[1:-1].strip()
@@ -1152,8 +1719,10 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any] | None, str, int]:
                     parsed_map: dict[str, Any] = {}
                     for item in _split_yaml_flow(inner):
                         ikv = _split_yaml_kv(item)
-                        if ikv is not None:
-                            parsed_map[ikv[0]] = _clean_scalar(ikv[1])
+                        if ikv is None:
+                            raise ValueError(f"Malformed frontmatter mapping at line {n}.")
+                        _new_key(parsed_map, ikv[0], n)
+                        parsed_map[ikv[0]] = _clean_scalar(ikv[1])
                     data[key] = parsed_map
                 current_key, current_mode = None, None
             elif rest_clean.startswith("[") and rest_clean.endswith("]"):
@@ -1163,14 +1732,15 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any] | None, str, int]:
             else:
                 data[key] = _clean_scalar(rest_clean)
                 current_key, current_mode = None, None
-        elif current_key is not None:
+        else:
             kv = _split_yaml_kv(stripped)
-            if kv is not None:
-                if current_mode is None:
-                    data[current_key] = {}
-                    current_mode = "map"
-                if isinstance(data[current_key], dict):
-                    k, v = kv
-                    data[current_key][k] = _clean_scalar(v)
+            if kv is None or current_key is None or current_mode not in (None, "map"):
+                raise ValueError(f"Unexpected frontmatter indentation at line {n}.")
+            if current_mode is None:
+                data[current_key] = {}
+                current_mode = "map"
+            k, v = kv
+            _new_key(data[current_key], k, n)
+            data[current_key][k] = _clean_scalar(v)
 
     return data, body, end_idx + 2

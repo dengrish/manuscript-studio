@@ -1,46 +1,52 @@
-# Shared Report Contract & Blackboard Protocol
+# Shared report contract
 
-All 12 specialist skills in `manuscript-studio` are **read-only on manuscript and codebase files** during review and report generation (with explicit user-triggered `/ms-figures render` as the sole rendering exception). They communicate exclusively by writing one standardized Markdown report into a shared blackboard directory, which `/ms-synthesize` ingests, reconciles, and executes (while optional `/ms-format` mechanically normalizes drafts to [manuscript_format.md](manuscript_format.md)—both gated by `report_tools.py config`).
+All 12 specialists keep manuscript and code files **read-only during review**. A standalone specialist writes one Markdown report. In a coordinated review, each worker returns a receipt and the coordinator writes the reports. Approved synthesis, formatting and explicit `/ms-figures render` have their own permissions and safeguards. No report authorises an edit by itself.
 
-> **Resolving `<plugin_dir>` (Cross-Agent Safe):** Throughout all `SKILL.md` commands, `<plugin_dir>` is the resolved real path (`realpath`) two directory levels above any `skills/<name>/SKILL.md` file (automatically following symlinks whether installed in Antigravity `~/.gemini/config/plugins/manuscript-studio`, Claude Code `~/.claude/skills/ms-*` or `--plugin-dir`, or OpenAI Codex `~/.codex/skills/ms-*` / `~/.agents/skills/ms-*`).
+## 0. Host tools
 
-## 0. Cross-Agent Runtime Mapping (Antigravity, Claude Code & OpenAI Codex)
+Resolve `<plugin_dir>` from the realpath of any `skills/<name>/SKILL.md` as `Path(skill_file).resolve().parents[2]`. Follow links to the plugin checkout. Keep the original reports path for permission checks. Map these names to the host's available tools.
 
-`manuscript-studio` uses Antigravity-style tool names (`invoke_subagent`, `read_file`, `edit_file`, `send_message`, `search_web`) as canonical placeholders in its `SKILL.md` files—map them cleanly to your active host runtime:
-
-| Operation in `SKILL.md` | Google Antigravity | Claude Code | OpenAI Codex CLI |
+| Operation | Google Antigravity | Claude Code | OpenAI Codex |
 |---|---|---|---|
-| **Spawn fresh subagent** | `invoke_subagent` (`TypeName: research` offline; `TypeName: self` for web/vision/report writing) | `Agent` / `Task` (`Explore` or read-only prompt offline; general-purpose with explicit read-only guardrail for web/vision/report writing) | `spawn_agent` (read-only/restricted prompt; if independent reviewers are unavailable, preserve the plan and coverage gap and leave verification pending) |
-| **Message / resume subagent** | `send_message` | Resume agent by ID / `SendMessage` | `send_input` (or follow-up turn) |
-| **Read / inspect PNG / edit** | `read_file` / `edit_file` | `Read` / `Edit` | File read / `view_image` / `apply_patch` |
-| **[Literature search](literature.md)** | Installed literature integrations first, then `search_web` for gaps | Installed literature integrations first, then `WebSearch` / `WebFetch` | Installed literature integrations first, then host web search such as `web_search` |
-| **Run CLI scripts** | `run_command` (`python3 ...`) | `Bash` (`python3 ...`) | `shell` (`python3 ...`) |
+| Fresh reader | `invoke_subagent` with `research` for offline work or `self` for web or vision | `Agent` or `Task` | `spawn_agent` with isolated context |
+| Message or resume | `send_message` | `SendMessage` or resume by ID | `send_message`, `send_input` or follow-up turn |
+| File and image access | `read_file`, `edit_file` | `Read`, `Edit` | File read, `view_image`, `apply_patch` |
+| [Literature](literature.md) | Installed integrations first, then `search_web` | Installed integrations first, then `WebSearch` or `WebFetch` | Installed integrations first, then host search such as `web_search` |
+| Python CLI | `run_command` | `Bash` | Shell command |
 
----
+Keep reviewers read-only. Where independent readers or necessary tools are unavailable, preserve the pending work and name the gap. A simulation cannot establish review coverage.
 
-## 1. Blackboard Directory, Timestamped Agent/Model Run Folders & Fixed Filenames
+## 1. Run directories and responsibilities
 
-Root blackboard directory: `<manuscript_dir>/manuscript_reports/`.
+Use `<manuscript_dir>/manuscript_reports/` as the root. Discover existing work before initialising another run. In these examples substitute the actual paths, agent, model and skill.
 
-**Timestamped, Agent/Model-Labeled Run Folders (`<run_dir>`):** To allow multiple runs per day across different agents and models (Antigravity/Gemini, Claude Code/Claude, Codex/GPT) without overwriting or confusing outputs, every run initializes a dedicated, chronologically sortable subfolder via `report_tools.py init-run`:
+~~~sh
+ROOT="<manuscript_dir>/manuscript_reports"
+python3 "<plugin_dir>/shared/scripts/report_tools.py" config show --reports-dir "$ROOT"
+python3 "<plugin_dir>/shared/scripts/report_tools.py" inventory --reports-dir "$ROOT" --json
+if [ -d "$ROOT" ]
+then
+  python3 "<plugin_dir>/shared/scripts/report_tools.py" compare-runs --reports-root "$ROOT" --active-only --json
+fi
+~~~
 
-```bash
-python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run \
-  --reports-root "<manuscript_dir>/manuscript_reports" \
-  --agent "<antigravity|claude|codex>" --model "<active_model_id>" [--label "<tag>"]
-```
+Check `active_run_dirs`, `pending_run_dirs` and `run_status`. Discovery lists child runs. It cannot validate every child. Strict mode returns a nonzero exit for pending work. Inspect the chosen `<run_dir>` directly. Follow its `resume` hint when `pending_review` is true. An unfinished comparison or unpublished specialist can have zero active cards. Do not start a second polish on that evidence.
 
-This creates:
-`<manuscript_dir>/manuscript_reports/<YYYY-MM-DD_HHMMSS>_<agent>_<model>[_<label>]/` (plus `run_meta.json`, read by `inventory`/`compare-runs` for run provenance—not counted as a specialist report—and preserved by `archive-round`), e.g.:
-- `manuscript_reports/2026-12-09_091522_antigravity_gemini-3.1-pro/`
-- `manuscript_reports/2026-12-09_113045_claude_claude-opus-4-6/`
-- `manuscript_reports/2026-12-09_144510_codex_gpt-5.4/`
+| Pending work | Next step |
+|---|---|
+| Coordinated review | Run `review-status --reports-dir "<run_dir>"` and resume at the indicated wave. If final publication was interrupted, preserve its journal and retry `review-finish` after reconciling any conflicting edits. |
+| Revision comparison | Run `regression-status --reports-dir "<run_dir>"` and continue [the comparison](regression.md) from its snapshot. |
+| Standalone specialist | Resume the named specialist. Only for explicit abandonment of an unpublished job use `inventory --reports-dir "<run_dir>" --cancel-standalone`. |
+| Interrupted archive | Retry the same `archive-round` command with the original inputs. Preserve both the live files and `history/.pending-archive` if they differ. Resolve conflicts before retrying. |
 
-- **Orchestrated runs (`/ms-studio`, `/ms-review`):** The coordinator initializes one `<run_dir>` and withholds it from blind readers. Give reviewers only their task, permitted source material and return format. The final verification team receives its assigned drafts and underlying records. Pass the same folder to synthesis after sign-off.
-- **Standalone specialist runs:** Initialize `<run_dir>` with `--label <skill>` (or write into an existing `<run_dir>` explicitly named by the user). Legacy flat `<manuscript_dir>/manuscript_reports/` directories remain 100% supported when explicitly targeted.
-- **Per-manuscript write locks:** `<manuscript_dir>/manuscript_reports/studio_config.json` stays at the root `manuscript_reports/` level and is **automatically inherited** (fail-closed) by every timestamped `<run_dir>` underneath it.
+For a new run use the returned directory (`<YYYY-MM-DD_HHMMSS>_<agent>_<model>[_<label>]`) and keep `run_meta.json`. Omit the label for a coordinated review. For a standalone specialist use the exact skill name, such as `--label ms-ingest`. Retain legacy flat folders for [historical work](migration.md).
 
-The coordinator consolidates one report per specialist in coordinated reviews. Standalone specialists use the same canonical filenames.
+~~~sh
+python3 "<plugin_dir>/shared/scripts/report_tools.py" init-run --reports-root "$ROOT" --agent "<agent>" --model "<model>" --label "<skill>" --json
+RUN="<run_dir returned by init-run>"
+~~~
+
+The [eight-wave protocol](deep_review.md) governs `/ms-studio` and `/ms-review`. Apply [the specialist procedure](specialists.md) to all twelve rubrics. Give readers only the assigned material in the specified order. Withhold the run directory, other opinions and past decisions until independent accounts are locked. Preserve actual prior exposure across jobs. Workers never launch nested teams or write reports. The last wave supplies the independent Self-Review.
 
 | Filename | Skill | Lens | Rec-ID Prefix | Role |
 |---|---|---|---|---|
@@ -57,67 +63,66 @@ The coordinator consolidates one report per specialist in coordinated reviews. S
 | `11_open_review.md` | `/ms-open` | Evidence | `OPEN-NN` | Independent reconstruction of the discovery and alternatives |
 | `12_external_reviews.md` | `/ms-ingest` | External | `EXT-NN` | External `.md` review intake, live grounding, cross-review dedup & causality routing |
 
-**Coordinated reviews.** [The eight-wave protocol](deep_review.md) governs every ms-studio and ms-review run. Apply the [shared specialist procedure](specialists.md) to all twelve rubrics. The coordinator assigns tasks, controls exposure and writes one report per selected lens. Workers return a single receipt and never launch nested teams or write reports. The last wave supplies the independent Self-Review. Apply the [placement protocol](placement.md) even under the word cap.
+**Decision records.** Preserve receipts, drafts, claims, alternatives and decisions in `deep/`, including `deep/theses.json`, `deep/strategy.json` and `deep/POSITIONING.md`. Record the author choice separately under [scientific positioning](positioning.md). Keep a disputed central claim visible as disputed. Distinguish clear communication from scientific support. The brief should identify the evidence, strongest objection and smallest change or test that could resolve it. A veto blocks implementation without erasing a finding.
 
-**Scientific choice.** For new reviews preserve `deep/theses.json`, `deep/strategy.json` and `deep/POSITIONING.md` under the [positioning protocol](positioning.md). Record the author choice separately. After experiments retain the logged markers and `regression/reassessment.json` across archive operations.
+**Synthesis records.** Keep `SYNTHESIS_PLAN.md` for Gate 1, `EXPERIMENT_LOG.md` with metrics, caveats, markers and diagnostics for Gate 2, and `IMPLEMENTATION_LOG.md` with each ID marked `IMPLEMENTED`, `REJECTED`, `DEFERRED` or `BLOCKED`. Retain `regression/` with the private baseline, assignments, locked readings, independent decisions, any `reassessment.json`, `REGRESSION.md` and `STRENGTHS.md`. Keep these records out of blind materials.
 
-**Records.** Keep responses, drafts, snapshots, claims, verification, alternatives and placements under `<run_dir>/deep/`. Do not expose prior opinions, dispositions, `IMPLEMENTATION_LOG.md`, `EXPERIMENT_LOG.md` or `DEFERRED_BACKLOG.md` until fresh assessments are recorded. Then reconcile evidence and record differences. An explicit veto blocks implementation. It cannot retroactively invalidate a finding. Preserve the deep records after archiving.
+**Standing instructions and past advice.** Consult the optional `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md` after independent assessment. Separately extract binding instructions before dispatch. Preserve explicit author decisions. Reassess reviewer preferences on the present evidence. Use the following buckets when applicable.
 
-Files written by `/ms-synthesize` (with `backups/` also written by `/ms-format` as `pre_format_*` and standalone `/ms-figures render` as `pre_render_*`):
-- `SYNTHESIS_PLAN.md` — Conflict Resolution Table + causality-ordered execution plan (presented at Gate 1).
-- `EXPERIMENT_LOG.md` — Exact outcomes, metrics, caveats, and adversarial audit verdicts from Stage 1 compute (presented at Gate 2).
-- `IMPLEMENTATION_LOG.md` — Final mapping of every `Rec-ID` to `IMPLEMENTED`, `REJECTED`, `DEFERRED`, or `BLOCKED` plus diff & audit summary.
-- `DEFERRED_BACKLOG.md` — Optional history at `<manuscript_dir>/manuscript_reports/DEFERRED_BACKLOG.md`. Consult after independent assessment. Distinguish binding author instructions from previous reviewer preferences. Maintain four buckets when applicable.
-  - `INTENTIONALLY_DEFERRED_R1` — external, gated, or wet-lab scope deferred to revision;
-  - `PRE_FREEZE_RENDER_LOCK` — figure placeholders & `EXTERNAL_SYNC_REQUIRED` workbooks awaiting `/ms-figures render`;
-  - `AUTHOR_SIGNOFF_ONLY` — `[AUTHOR TO INSERT: ...]` slots & licensing confirmations;
-  - `SETTLED_DECISIONS` — accepted architectures and explicitly rejected proposals.
-- `regression/` — [Comparative regression review](regression.md) of actual drafts during synthesis. Preserve the private baseline, per-round assignments, locked readings, independent decisions, `REGRESSION.md` and `STRENGTHS.md` across archiving. Exclude from active specialist inventories and all blind materials.
-- `backups/<timestamp>/` — Pre-edit SHA-256-verified snapshot created via `report_tools.py snapshot` (written by `/ms-synthesize` as `<timestamp>/`, `/ms-format` as `pre_format_*`, and standalone `/ms-figures render` as `pre_render_*`).
-- `history/round_<YYYYMMDD_HHMMSS>/` — Processed reports archived by `report_tools.py archive-round` at the end of a completed synthesis round so the next iteration starts clean.
+- `INTENTIONALLY_DEFERRED_R1` covers gated, external or wet-lab work deferred to revision.
+- `PRE_FREEZE_RENDER_LOCK` covers placeholders and `EXTERNAL_SYNC_REQUIRED` workbooks awaiting explicit rendering.
+- `AUTHOR_SIGNOFF_ONLY` covers `[AUTHOR TO INSERT: ...]` slots and licensing confirmations.
+- `SETTLED_DECISIONS` records accepted designs and explicit rejections.
 
-Optional configuration & friction-only feedback files (ignored by `inventory` and preserved by `archive-round`):
-- `studio_config.json` *(optional local override alongside global `<plugin_dir>/studio_config.json`)* — Boolean write-lock toggles (`allow_manuscript_edits`, `allow_plugin_edits`) managed via `report_tools.py config show|check|set`. Disabling in *either* global or local config fails closed.
-- `skill_feedback/<skill>.md` — Optional friction-only notes consumed by `/ms-evolve` (see §5).
+### Permissions, backups and recovery
 
----
+Check `config show` and `config check` with the original run path. `allow_manuscript_edits` and `allow_plugin_edits` in `studio_config.json` control distinct actions. A denial in the global, reports-root or run configuration prevails. Linked paths can involve both the original and resolved parents. Never simplify a link followed by `..` by hand or change the path to bypass a refusal. If the user reverses a local lock, use `config set --scope local --reports-dir` at that same location for just the requested permission. Changing a global default cannot remove a local lock.
 
-## 2. Mandatory Report Structure
+Before authorised writes keep a separate versioned copy and take a verified snapshot in `backups/<timestamp>/` (`pre_format_*` for formatting and `pre_render_*` for standalone rendering). Include archives, transfer destinations, binary companions and planned new files. Avoid concurrent edits and aliases for the same target. Use the same reports context throughout.
 
-Every specialist report MUST contain:
+~~~sh
+python3 "<plugin_dir>/shared/scripts/report_tools.py" config check --action manuscript --reports-dir "$RUN"
+python3 "<plugin_dir>/shared/scripts/report_tools.py" snapshot --reports-dir "$RUN" --out "<backup_dir>" --files "<draft>" "<other_target>"
+~~~
 
-### A. YAML Frontmatter
-```yaml
+For recovery, first preview with `restore --backup "<backup_dir>" --reports-dir "<run_dir>" --dry-run` before considering the actual restore. Supply that context explicitly for older snapshots. Inspect every target, including files originally absent. Ordinary restore can overwrite later changes or remove files created since the snapshot. For a private `.ms-recovery-*` directory preserve `journal.jsonl`, check for divergent or unattempted targets and resolve differences without discarding intervening work. If the baseline digest, existence metadata or path checks fail, preserve the evidence and recover from an independent trusted copy. A matching digest cannot authenticate its own manifest.
+
+## 2. Mandatory report structure
+
+### A. YAML frontmatter
+
+Use one key per field and one entry per authorised input. Generate the actual lists and digests with `hash --absolute`. For `/ms-ingest` also include `external_sources` and `external_sha256` from `hash --external --absolute`. Every entry needs its own 64-character hexadecimal SHA-256. Replace illustrative values below. Use the real host, model and run ID from the run metadata if included.
+
+~~~yaml
 ---
 skill: ms-novelty
 generated_at: "2026-12-08T22:45:00Z"
-agent: "claude"                                       # optional provenance from init-run
-model: "claude-opus-4-6"                              # optional provenance from init-run
-run_id: "2026-12-08_224500_claude_claude-opus-4-6"    # optional provenance from init-run
+agent: "claude"
+model: "<active model>"
+run_id: "<run ID>"
 manuscript_files:
-  - draft.md
-  - SUPPLEMENTARY.md
-  - REFERENCES.md
+  - "<absolute draft path>"
 manuscript_sha256:
-  draft.md: "<64-char sha256>"
-  SUPPLEMENTARY.md: "<64-char sha256>"
-  REFERENCES.md: "<64-char sha256>"
+  "<absolute draft path>": "<generated SHA-256>"
 target_venue: "Nature Methods"
-self_review_status: PASSED # PASSED | PASSED_WITH_CAVEATS
-recommendation_count: 4
+self_review_status: PASSED
+recommendation_count: 1
 ---
-```
-*(Every file in `manuscript_files` must have a matching 64-char hex entry in `manuscript_sha256`; generate exact blocks via `python3 "<plugin_dir>/shared/scripts/report_tools.py" hash <draft_path> [<supp_path> ...]`, and `agent`/`model`/`run_id` via `report_tools.py init-run`—never fabricate placeholder hashes. For `/ms-ingest`, also include `external_sources` and `external_sha256` generated via `report_tools.py hash --external <ext_files...>`. If a sibling `*.template.md` exists alongside a rendered `.md`, target the `*.template.md` source and note the companion rendered file.)*
+~~~
 
-For `inventory`, pass `--manuscript` for each authorised live manuscript input. Without paths, hashes remain unchecked. Missing entries in an explicit set are flagged and never opened by inference from a report. Use `hash --absolute` (and `--external` separately for reviews) in coordinated runs. Match the absolute paths and hashes in the frozen plan exactly. Standalone reports can use relative names where unambiguous. For literature work include search provenance, limitations and the actual supporting passage or locator under the [literature protocol](literature.md).
+For coordinated drafts and final reports match the plan's absolute main, supplement and archive paths, hashes and venue exactly. Intake covers every frozen external review in its separate manifest. Do not mix unrelated versions. For two inputs named `draft.md` use the exact distinct keys throughout. A single matching file cannot verify both. Prefer editable `*.template.md` sources and identify their rendered companions.
 
-### B. Executive Summary & Skill-Specific Tables
-A concise 3–6 sentence executive summary followed by any structured diagnostic tables required by that skill (e.g., Prior-Art Overlap Matrix, Reverse Outline, Word-Budget Savings Table, Statistical Audit Matrix).
+### B. Executive summary and specialist tables
 
-### C. Recommendation Cards
-Every actionable recommendation MUST use this exact heading and bullet schema so both humans and `report_tools.py` can parse, triage, and cross-check it:
+Write a 3–6 sentence summary and the tables required by the rubric. Identify negative results, unresolved challenges, limitations and material omissions. For source-dependent judgements include [search provenance and passage locators](literature.md). Record the finding even if no card follows. Keep scientific judgements in the report body, outside the verification log.
 
-```markdown
+### C. Recommendation cards
+
+Use the exact heading and bullets below. Keep examples of other field formats inside fenced blocks.
+
+~~~markdown
+## Recommendations
+
 ### [LIT-01] Short imperative recommendation title
 - **Priority:** HIGH
 - **Category:** `add_citation`
@@ -125,50 +130,54 @@ Every actionable recommendation MUST use this exact heading and bullet schema so
 - **Status:** `proposed`
 - **Depends On:** `none`
 - **Potential Conflicts:** `none`
-- **Evidence & Rationale:** Exact observations citing file paths, section names, line numbers, verified numbers, or DOIs.
-- **Action:** Concrete, self-contained implementation instruction (including exact text/citation/move, or runnable script plan + falsification criterion if analytical).
-- **Self-Review Check:** `VERIFIED` — 1-sentence proof of what the independent verifier checked.
-```
+- **Evidence & Rationale:** Cite the exact source version, observation, passage and limitation.
+- **Action:** Give a self-contained instruction and, for an analysis, the falsification criterion.
+- **Self-Review Check:** `VERIFIED` — State the independent check and its result.
+~~~
 
-Field rules:
-- **ID:** `[PREFIX-01]`, `[PREFIX-02]`, ... unique within the report, matching the skill's assigned prefix.
-- **Priority:** `HIGH`, `MEDIUM`, or `LOW`.
-- Use one field per name. Write a single-line Status. Keep comments in the rationale. For Depends On, use `none` or comma-separated canonical IDs such as `CUT-01, SCR-02`.
-- **Status:** Always written as `proposed` by specialist skills. Humans may edit `proposed` to `approved` or `rejected` directly in the Markdown file before running `/ms-synthesize`, which honors those decisions automatically.
-- **Target:** `<filename> :: <section / Fig. N / Table N / script path>` using consistent section/figure names so `report_tools.py inventory` can detect cross-report target overlaps.
-- **Source (`/ms-ingest` required; optional elsewhere):** `- **Source:** \`<external_file> :: <section/ID>; ...\`` recording exact originating external review provenance on every `[EXT-NN]` card.
-- **Open-Ended Cross-Cutting Findings (`adjacent_insight`, 0–3 cap):** Keep ~85–90% of effort on your core mandate, then apply a brief open-ended lens: if your specific vantage point (literature, code, tool repo, archive, figures, or referee read) surfaces a genuine high-leverage issue, missed opportunity, or intersectional blind spot outside your core checklist, emit **0–3** cards in the same report with `Category: adjacent_insight` (0 if nothing high-signal emerged). Only emit findings rooted in your vantage point—never generic remarks on another skill's core job—name the adjacent skill(s) in **Evidence & Rationale**, and subject every `adjacent_insight` card to the same mandatory self-review verification.
-- **Zero-Recommendation Reports:** If a specialist finds the manuscript genuinely clean on its axis, set `recommendation_count: 0`, write `No changes recommended.` under `## Recommendations`, and still include `## Self-Review Audit Log`.
-- **Large-Report & Multi-Script Pacing:** To avoid tool-transport timeouts or stream EOFs on large codebases (`>15` scripts) or long reports, shard read-only code audits by domain, isolate heavy synthesis compute to one experiment per subagent, and write long Markdown files in `<=8–10 KB` chunks (e.g., Antigravity `write_file` with `Append: true`, or incremental appends/edits per host runtime).
+- Give each ID its specialist prefix and a number, unique across the active folder. Do not copy reports into the same active set. Use one field per name, including Potential Conflicts. Keep the colon inside the bold label. Duplicate and near-miss controls can invalidate the report.
+- Use `HIGH`, `MEDIUM` or `LOW`. Keep Priority, Category and Status on their field lines. Category takes a single code. Spell transfer directions exactly as in [placement](placement.md). Use `none` or comma-separated canonical IDs such as `CUT-01, SCR-02` for Depends On. Keep comments in the rationale.
+- Specialists use `proposed`. Authors can change a live Status to `approved` or `rejected`. Recheck dependencies and any affected implementation or comparison after a change. A rejected prerequisite cannot silently enable its dependants.
+- Use `<file> :: <section, figure, table or script locator>` for Target. For every EXT card add `- **Source:**` followed by the exact external path or unique basename and locator. Separate multiple entries as in `referee.md :: R1; appendix.md :: Table A2`. Cite all originals on merged cards.
+- Spend about 85–90% of the effort on the assigned rubric. Include 0–3 `adjacent_insight` cards only for concrete findings from that work. Name the affected skills in the rationale and verify these cards independently too.
+- With no cards, set `recommendation_count: 0` and write `No changes recommended.` under `## Recommendations`. Retain the findings and audit log. For large reports divide read-only work within the approved budget and assemble complete sections with one writer.
 
-### D. Mandatory Independent Self-Review Audit Log
-For coordinated reviews the final wave performs these checks within the workforce budget. Standalone specialists follow the steps below. Never substitute a simulated reviewer or let an author of a proposal certify it.
-1. Draft the candidate recommendations.
-2. Invoke a **fresh read-only subagent** (`invoke_subagent`) with the draft report, manuscript/code paths, and the skill's adversarial verification checklist:
-   - Use **`TypeName: self`** with an explicit **"Strictly read-only: do not modify any files"** prompt whenever external web/DOI/URL checks (e.g., `/ms-novelty`, or `/ms-tool` external archive/weight links—since `research` runs offline) or visual PNG inspection via multimodal `read_file` (`/ms-figures`, `/ms-synthesize --render-figures`) is required.
-   - Use **`TypeName: research`** for all other offline local text and codebase verification.
-3. Drop or downgrade every recommendation that fails independent verification (hallucinated citation, false-positive code bug, broken dependency, cherry-picking violation, or unseen visual defect).
-4. Append a `## Self-Review Audit Log` section summarizing checked items, dropped/revised items, and remaining caveats:
+### D. Independent Self-Review and publication
 
-```markdown
+**Coordinated drafts.** Before sealing Wave 7 prepare each canonical file under `deep/drafts/` with the complete scientific text, tables, card controls, source manifests and correct count. Leave every card at `Status: proposed` through first publication. Use `self_review_status: PENDING` and omit or mark the Self-Review Check pending. The audit log can wait until verification. Resolve every `review-status` error before requesting final readers.
+
+**Verification.** Use Wave 8 for coordinated work and a fresh read-only verifier for standalone work. Provide the draft, permitted source evidence and the specialist's adversarial checklist. Use web or visual access where required. Check consequential prose and tables as well as cards, even when there are zero cards. Preserve the actual verifier identity, checks, drops, caveats and reasons. Lack of access or independence leaves verification pending. Never convert a recusal into a pass.
+
+**Publication.** For coordinated reviews omit exactly the cards listed under `withhold` by `review-status`. Keep the remaining cards, scientific prose, tables and scope unchanged. Update the generation time, count, actual review fields and audit log. If all cards were removed, include the zero-card sentence. A changed scientific judgement, including a revised novelty classification, needs fresh review in a new run. Never edit sealed receipts. After final sign-off only the actual live Status fields may change. Leave archived reports intact.
+
+Use `PASSED` or `PASSED_WITH_CAVEATS` for a completed independent report check. A verifier can pass a report that disputes a manuscript claim. Record the verifier under the exact audit heading. For coordinated dispatch version 3 use the exact host identity or job ID of the Wave 8 reader who checked this specialist report. A coordinator cannot supply the missing independent verdict. Subheadings can organise a longer log. Use the actual counts and attribution in place of this illustration.
+
+~~~markdown
 ## Self-Review Audit Log
-- **Verifier:** Fresh read-only subagent (`research` / `self`)
-- **Items Checked:** 6
-- **Passed:** 4 | **Revised:** 1 | **Dropped:** 1
-- **Notes:** Dropped `[LIT-05]` because primary paper used a different assay; narrowed `[LIT-02]` claim to match abstract.
-```
+- **Verifier:** <independent reader ID>
+- **Items Checked:** 2
+- **Passed:** 1 | **Revised:** 0 | **Dropped:** 1
+- **Notes:** Verified LIT-01 against the cited passage. Dropped LIT-02 because the study used a different assay.
+~~~
 
-5. Validate the saved report via:
-```bash
+### E. Check the report set and preserve the record
+
+Run `validate` on each saved final report. Before triage use strict inventory on the selected run against **every** authorised live input. Repeat the path options and omit unused ones. A bare inventory checks records without inferring access from the report. An intake report needs its external inputs for a live check.
+
+~~~sh
 python3 "<plugin_dir>/shared/scripts/report_tools.py" validate "<report_path>"
-```
-Fix any validation errors before finishing.
+python3 "<plugin_dir>/shared/scripts/report_tools.py" inventory --reports-dir "$RUN" --strict --manuscript "<draft>" --external "<external_review.md>"
+~~~
 
----
+Investigate stale inputs, invalid reports, version conflicts, duplicate IDs and missing prerequisites before acting on counts. Zero active cards alone cannot establish that all work was rejected or completed. Confirm the real verification and author decisions independently. A syntactically valid report cannot establish either.
+
+Before closing a revision, inspect rendered changes to numerical statements, interval signs, denominators, ordered citations, links, figures, captions and table rows. Check both the reader's view and the underlying sources. Recheck live [transfer receipts](placement.md) against all required destinations after any change of disposition and immediately before archival. Retain the original reviewed hashes through revisions. Use [comparison checks](regression.md) to verify edited files.
+
+Archive the full coordinated set with `archive-round`. Use `--label reviewed` for a closed review with unresolved scientific issues where archival is permitted. Never claim convergence on a necessary hold. Use `--label rejected` only after confirming every card was rejected. For a standalone rejection repeat `--manuscript` and any `--external` paths on the archive command. An archive without verified sources cannot justify edits. Use regular files for reports. Keep the shared backlog in place. Preserve `history/round_*/manifest.json`, `manifest.sha256`, supporting records and backups. Replay verifies the recorded history without renewing approval. See [migration](migration.md).
 
 ## 3. Standardized Figure Placeholder Syntax
 
-Figures are **never rendered by default**. `/ms-figures` proposes and reviews text figure blueprints, and `/ms-synthesize` embeds them directly in the manuscript using this exact delimited block:
+Figures are **never rendered by default**. `/ms-figures` proposes and reviews text figure blueprints, and `/ms-synthesize` embeds them directly in the manuscript using the following delimited block.
 
 ```markdown
 <!-- FIGURE-PLACEHOLDER: Fig. 2 | status: pending-render -->
@@ -186,11 +195,11 @@ Use `Extended Data Fig. N` or `Supplementary Fig. SN` in place of `Fig. N` when 
 
 ## 4. Curated Archive Format (`SHELVED_RESULTS.md`)
 
-[Placement and recovery](placement.md) covers transfers to and from either live tier. For new archival entries use `main_to_archive` or `supplement_to_archive` as Category with the original reason in Rationale. Keep earlier records intact. Append a restoration note with ID, source version, linked files, destination, verification and date when activating prior material.
+[Placement and recovery](placement.md) covers transfers to and from either live tier. Use `main_to_archive` or `supplement_to_archive` for the CUT card Category. In the archive entry record the reason code as Category and explain it under Rationale. Preserve earlier records byte for byte. Append a restoration note with ID, source version, linked files, destination, verification and date when activating prior material.
 
-Substantive results cut during `/ms-synthesize` Stage 2 are archived verbatim in `<manuscript_dir>/SHELVED_RESULTS.md` (if a legacy `CUT_FINDINGS.md` already exists in the project, honor or migrate it rather than losing history). Delete pure prose filler (`GENERAL_BLOAT` with zero unique empirical findings) cleanly unless it holds reusable framing or citations worth shelving.
+For approved substantive cuts in `/ms-synthesize` Stage 2 append the exact original content to `<manuscript_dir>/SHELVED_RESULTS.md` or the designated legacy `CUT_FINDINGS.md`. Pure filler (`GENERAL_BLOAT`) without unique evidence, reusable framing or citations needs no archive entry.
 
-Every archived entry in `SHELVED_RESULTS.md` uses this structured header so `/ms-rescue` and R1 rebuttal prep can search and revive items cleanly (keep the exact `### Verbatim Shelved Content` subheading, which `report_tools.py audit-diff` keys on for numeric conservation):
+Use the structured header below for every entry. Preserve the exact `### Verbatim Shelved Content` subheading for `audit-diff`, recovery and rebuttal work.
 
 ```markdown
 ## [CUT-01] Short title of shelved result
@@ -207,19 +216,19 @@ Every archived entry in `SHELVED_RESULTS.md` uses this structured header so `/ms
 
 ---
 
-## 5. Optional Skill-Feedback Protocol (`skill_feedback/<skill>.md`)
+## 5. Optional feedback from all 17: `skill_feedback/<skill>.md`
 
-Every skill in `manuscript-studio` (all 17: the 12 specialists, `/ms-studio`, `/ms-review`, `/ms-format`, `/ms-synthesize`, and `/ms-evolve`) may **optionally** write `<run_dir>/skill_feedback/<skill>.md` (or `<manuscript_dir>/manuscript_reports/skill_feedback/<skill>.md` in legacy flat layouts) **ONLY when it hits genuine, concrete friction during execution** (skip if `allow_plugin_edits` is disabled via `report_tools.py config`, or when the run was smooth; when invoked standalone outside `/ms-review`, run `report_tools.py config check --action plugin --reports-dir "<run_dir>"` before writing a feedback file):
+This applies to the 12 specialists, `/ms-studio`, `/ms-review`, `/ms-format`, `/ms-synthesize` and `/ms-evolve`. Write nothing when the run was smooth. For concrete problems first run `config check --action plugin --reports-dir "<run_dir>"`. Skip feedback if locked.
 
-- **Default is write nothing:** If the skill ran smoothly, create **zero** feedback files—never invent busywork suggestions.
-- **Parallel-safe, append-safe & `inventory`-safe:** Each skill owns its own filename inside `skill_feedback/`, avoiding parallel write collisions and staying invisible to `report_tools.py inventory` and `archive-round`. If `skill_feedback/<skill>.md` already exists from an earlier un-evolved round, **append** new dated entries rather than overwriting prior notes.
-- **Entry format (concise, max 1–3 items per run):**
-```markdown
+The coordinator or standalone specialist appends 1–3 dated items to `<run_dir>/skill_feedback/<skill>.md` (or the explicitly selected legacy flat equivalent). Preserve previous entries. Keep private details out of examples. Inventory and normal archival leave these files in place.
+
+~~~markdown
 # Skill Feedback: <skill>
 
 ## 1. Short issue title
-- **Observed Friction:** Exact failure, false positive, or gap hit during this run (quote/command).
-- **Generalizability:** Why this will help >=3 unrelated manuscripts (not a one-off quirk).
-- **Minimal Proposed Fix:** Target plugin file (`skills/...`, `shared/references/...`, or `shared/scripts/...`) and tightest change (prefer refining an existing rule or downgrading a brittle blocker over adding bloat).
-```
-- **Strictly separated execution:** Neither specialist skills nor `/ms-synthesize` ever edit `<plugin_dir>` themselves. After reviewing or synthesizing, the user may optionally invoke **`/ms-evolve`** to triage `skill_feedback/*.md`, approve generalizable edits, run `unittest` + a fresh plugin diff audit, and archive processed feedback.
+- **Observed Friction:** State the failure and a safe reproducer.
+- **Generalizability:** Explain its relevance across at least three unrelated manuscripts.
+- **Minimal Proposed Fix:** Name the affected file and the smallest reliable repair.
+~~~
+
+Only [`/ms-evolve`](../../skills/ms-evolve/SKILL.md) may change the plugin. Apply approved version changes before testing. Verify the complete candidate with the test suite and a fresh diff audit before archiving processed feedback.

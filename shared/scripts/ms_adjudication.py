@@ -174,15 +174,75 @@ def assignments(plan, cards, claims):
     return work
 
 
+def section_packs(units):
+    """Pack indivisible passages for an eight-unit reading target.
+
+    A long section gets its own seat and keeps its real load in the warning.
+    Pair fours, use the gaps beside fives for threes and pair remaining threes.
+    Try both ways to fill an odd four (with a three or with smaller items).
+    """
+    sizes = {k: min(8, n) for k, n in units.items()}
+
+    def pack(save_four):
+        boxes = []
+        for size in range(8, 0, -1):
+            keys = collections.deque(k for k in sizes if sizes[k] == size)
+            for box in boxes:
+                if not keys:
+                    break
+                if save_four and size == 3 and sizes[box[0]] == 4:
+                    continue
+                room = 8 - sum(sizes[k] for k in box)
+                for _ in range(min(room // size, len(keys))):
+                    box.append(keys.popleft())
+            while keys:
+                boxes.append([keys.popleft() for _ in range(min(8 // size, len(keys)))])
+        return boxes
+
+    return min(pack(False), pack(True), key=len)
+
+
+def section_schedule(units, ids):
+    """Prefer balanced loads. Repair an avoidable overload without adding seats."""
+    jobs = {tag: [] for tag in ids}
+    sizes = collections.Counter()
+    for k in sorted(units, key=lambda k: -units[k]):
+        tag = min(ids, key=lambda t: sizes[t])
+        jobs[tag].append(k)
+        sizes[tag] += units[k]
+    if any(n > 8 and len(jobs[tag]) > 1 for tag, n in sizes.items()):
+        boxes = section_packs(units)
+        if len(boxes) <= len(ids):
+            # Keep spare readers occupied when a smaller packing was sufficient.
+            while len(boxes) < min(len(ids), len(units)):
+                boxes.append([max(boxes, key=len).pop()])
+            for tag, box in zip(ids, boxes):
+                jobs[tag] = box
+    return jobs
+
+
 def balanced_checks(plan, cards, claims, readers, openings):
     """Schedule blind tasks first. Rebalance using the actual claim and recommendation counts."""
     ids = [job["id"] for job in plan["jobs"] if job["wave"] == 8]
     work = {tag: [] for tag in ids}
     cost = collections.Counter()
+    modern = plan.get("dispatch_version", 0) >= 3
+    priority, intake = set(), set()
 
     def assign(key, effort=1, exclude=(), prefer=()):
         pool = [tag for tag in ids if tag not in exclude]
+        # Keep priority and referee intake independent where possible.
+        # With one verifier the host locks the first judgement before intake.
+        external = key == "ms-ingest" or key.startswith("EXT-")
+        prior = key in ("hierarchy", "ms-novelty") or key.startswith("LIT-")
+        if modern and (external or prior):
+            separate = [tag for tag in pool if tag not in (priority if external else intake)]
+            pool = separate or pool
         tag = min(pool, key=lambda x: (x not in prefer, cost[x]))
+        if external:
+            intake.add(tag)
+        if prior:
+            priority.add(tag)
         work[tag].append(key)
         cost[tag] += effort
         return tag
@@ -204,8 +264,15 @@ def balanced_checks(plan, cards, claims, readers, openings):
     # frozen task order used in earlier sealed plans.
     load = plan.get("section_load", {})
     units = {k: load.get(k, {}).get("units", 1) for k in plan["sections"]}
-    for section in sorted(units, key=lambda k: -units[k]):
-        assign("clarity:" + section, 2 * units[section], prefer=free)
+    if modern and free:
+        for tag, sections in section_schedule(units, free).items():
+            for section in sections:
+                work[tag].append("clarity:" + section)
+                cost[tag] += 2 * units[section]
+    else:
+        # Preserve the task-to-reader mapping of earlier frozen runs.
+        for section in sorted(units, key=lambda k: -units[k]):
+            assign("clarity:" + section, 2 * units[section], prefer=free)
     for cid in sorted(claims):
         tag = assign("claim:" + cid, 3)
         if claims[cid]["risk"] != "standard" and len(ids)>1:
@@ -220,11 +287,29 @@ def balanced_checks(plan, cards, claims, readers, openings):
     return work
 
 
-def check(key, row):
+def check(key, row, *, dispatch_version=0):
+    require("recused" not in row and "direct_review" not in row,
+            f"{key}: reserve recused and direct_review for derived holds.")
     if key.startswith(("claim:", "challenge:")):
-        require("direct_review" not in row, f"{key}: reserve direct_review for derived holds.")
         fields(row, ("source", "test", "result"), key)
-    if not key.startswith("competition") or row["verdict"] != "pass":
+    if row["verdict"] != "pass":
+        return
+    if key.startswith(("competition", "abstracts", "clarity:", "position")) or key == "shorter":
+        require(row.get("blind", True) is True,
+                f"{key}: hold a comparison made after premature exposure.")
+    if key != "shorter" and not key.startswith("competition"):
+        return
+    alternatives = ("original", "shorter") if key == "shorter" else CANDIDATES
+    if dispatch_version >= 3:
+        require(row.get("blind") is True, f"{key}: confirm a blind reading or hold the comparison.")
+        refs(row.get("order"), alternatives, key + " reading order")
+        require(len(row["order"]) == len(alternatives), f"{key}: compare every alternative.")
+    if key == "shorter":
+        require(row.get("choice") in (*alternatives, "hybrid"),
+                "Compare the shorter paper with the original and give a choice.")
+        if dispatch_version >= 3 and row["choice"] == "hybrid":
+            exact(row.get("parts"), alternatives, "shorter hybrid parts")
+            fields(row["parts"], alternatives, "shorter hybrid parts")
         return
     exact(row.get("readbacks"), CANDIDATES, key)
     fields(row["readbacks"], CANDIDATES, key)
@@ -419,6 +504,8 @@ def competition_choice(row, candidates, blocked):
     for part in parts:
         item = candidates[part]
         missing.update(blocked.intersection(item["claims"]) - item.get("corrections", {}).keys())
+    if pick == "hybrid":
+        pick += " (" + ", ".join(sorted(parts)) + ")"
     return pick + (" (withheld claims " + ", ".join(sorted(missing)) + ")" if missing else "")
 
 
@@ -444,7 +531,10 @@ def render_competition(candidates, decisions, blocked=frozenset()):
         lines += [f"## {key} · {row['verdict']}", "", safe(row["reason"]), ""]
         if row["verdict"] != "pass":
             continue
-        choices.append(row["choice"])
+        choices.append(row)
+        if row.get("blind") is True and isinstance(row.get("order"), list) and all(
+                k in CANDIDATES for k in row["order"]):
+            lines += ["Neutral reading order · " + ", ".join(row["order"]), ""]
         lines += ["**Preferred version** " + competition_choice(row, candidates, blocked), "", safe(row["tradeoff"]), "",
                   "Reader judged faithful · " + ", ".join(row["faithful"]), ""]
         for part in ("readbacks", "comparison", "parts"):
@@ -453,6 +543,20 @@ def render_competition(candidates, decisions, blocked=frozenset()):
             for field in (CANDIDATES if part == "readbacks" else
                           CRITERIA if part == "comparison" else row[part]):
                 lines += [f"**{field.title()}** {safe(row[part][field])}", ""]
-    if len(set(choices)) > 1:
-        lines += ["Readers disagree. Reconcile the reasons before proposing a change.", ""]
+    if len(choices) == 2:
+        first, second = choices
+        if (first["choice"] != second["choice"] or
+                (first["choice"] == "hybrid" and first["parts"].keys() != second["parts"].keys())):
+            lines += ["Readers disagree. Reconcile the reasons before proposing a change.", ""]
+        elif first["choice"] == "hybrid" and first["parts"] != second["parts"]:
+            lines += ["Readers describe different retained parts. Compare the accounts before inferring agreement.", ""]
+        if set(first["faithful"]) != set(second["faithful"]):
+            lines += ["Readers disagree on which versions are faithful. Check the underlying claims.", ""]
+    shorter = decisions.get("shorter", {})
+    parts = shorter.get("parts")
+    if (shorter.get("verdict") == "pass" and shorter.get("choice") == "hybrid"
+            and isinstance(parts, dict) and all(text(parts.get(k)) for k in ("original", "shorter"))):
+        lines += ["## Separate shorter-paper comparison", "",
+                  "**From the original** " + safe(parts["original"]), "",
+                  "**From the shorter version** " + safe(parts["shorter"]), ""]
     return "\n".join(lines)

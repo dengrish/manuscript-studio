@@ -54,7 +54,7 @@ class Numbering(unittest.TestCase):
             self.s.write_text(captions(n), encoding="utf-8")
             self.d.write_text(ORDER + f"See Supplementary Tables 1–{n}.", encoding="utf-8")
             self.apply("--supp", self.s)
-            self.assertIn(f"Tables 1–{n}.", self.d.read_text(encoding="utf-8"))
+            self.assertIn(f"Tables 2, 1, and 3–{n}.", self.d.read_text(encoding="utf-8"))
             self.assertFalse(self.s.read_bytes().endswith(b"\n"))
 
     def test_unsafe_continuations(self):
@@ -98,7 +98,7 @@ class Numbering(unittest.TestCase):
             self.assertEqual(block.count("value-"), 1)
 
     def test_blank_child_and_lowercase_sections(self):
-        self.d.write_text("See Note S2 then Note S1.\n\n## Results in section 2.1\n", encoding="utf-8")
+        self.d.write_text("See Note S2 then Note S1. See Section 1.1.\n\n## Results in section 2.1\n", encoding="utf-8")
         self.s.write_text("- Note S1\n- Note S2\n\n   Child of Beta\n\n"
                           "## Note S1\n\n### 1.1 Alpha\n\n## Note S2\n\n### 2.1 Beta", encoding="utf-8")
         self.apply("--supp", self.s)

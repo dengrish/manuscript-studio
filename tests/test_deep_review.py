@@ -96,17 +96,35 @@ class Workflow(unittest.TestCase):
              figure={"text":lines[-1],"lines":[5,5],"confirmed":"Inline fixture figure."}))
 
     def hierarchy(self):
-        save(self.d/"hierarchy.json",dict(
+        prior = {}
+        checks = ["W5-0001"]
+        if self.p.get("dispatch_version",0)>=3:
+            prior["prior_work"]={"C1":dict(status="verified", records=["W5-0001:1"],
+                                            reason="The prior comparator shows the baseline.")}
+            if self.p["workers"] == 1:
+                checks = []
+                prior["prior_gap"] = "The coordinator knew the private answers."
+                prior["prior_work"]["C1"] = dict(status="gap", records=[], reason=prior["prior_gap"])
+        save(self.d/"hierarchy.json",dict(**prior,
             roles={k:dict(account="Evidence for "+k, placement="Keep the qualifier.",
                           blocks=[next(iter(self.p["blocks"]))]) for k in advance.ROLES},
             closest="Previous comparison", difference="Different baseline",
-            checks=["W5-0001"],revision="No change in scope."))
+            checks=checks,revision="No change in scope."))
 
     def presentation(self):
-        save(self.d/"presentation.json",dict(
+        roles={}
+        if self.p.get("dispatch_version",0)>=3:
+            hierarchy=(review.read(self.d/"hierarchy.json") if (self.d/"hierarchy.json").exists()
+                       else {"roles":{k:{} for k in advance.ROLES}})
+            roles["role_claims"]={k:["C1"] for k in advance.ROLES if "absent" not in hierarchy["roles"][k]}
+        save(self.d/"presentation.json",dict(**roles,
             abstracts={k:"A complete alternative based on "+k for k in advance.VERSIONS},
             abstract_claims={k:["C1"] for k in advance.VERSIONS},budget="Test venue has no cap.", illustration=dict(
                 {k:"Verified "+k for k in advance.ILLUSTRATION},decision="replace",claims=["C1"])))
+
+    def defer_all(self):
+        save(self.d/"receipts.json", {r["card"]:dict(state="deferred", reason="Out of scope for this revision.")
+                                      for r in self.rows if "card" in r})
 
     def plan(self,n=12,*extras):
         info=self.call("review-plan","--workers",n,"--draft",self.inputs[0],"--supp",self.inputs[1],
@@ -137,6 +155,12 @@ class Workflow(unittest.TestCase):
                 receipt.update(exposure="compromised" if j["wave"] == 3 else "informed")
             if j.get("ingest_after_lock"):
                 receipt.update(external_access="after-lock")
+        if self.p.get("dispatch_version",0)>=3 and j.get("literature"):
+            receipt.update(search_access="after-lock", searches=[dict(
+                claim="C1", query="paired comparisons", date="2025-01-03", route="Synthetic index",
+                scope="All years", limits="Synthetic sources only", fallback="None needed",
+                outcome="passage", account="Read prior comparator", source="MOCK:1", version="v1",
+                published="2024", locator="Section 2")])
         if "whole_read" in j:
             if not j["worker"]:
                 receipt.update(exposure="compromised")
@@ -168,6 +192,17 @@ class Workflow(unittest.TestCase):
                 if target in ("hierarchy","illustration"):
                     check.update(evidence="Verified",priority="Limited",placement="Keep",comparison="Compared",
                                  fidelity="Accurate",mechanism="Worked example")
+                if self.p.get("dispatch_version",0)>=3:
+                    if target=="hierarchy":
+                        if self.p["workers"] == 1:
+                            check.update(verdict="hold", reason="No independent prior-work check.")
+                        else:
+                            check["priority_scope"]="verified"
+                    if target.startswith("competition"):
+                        order=list(audit.CANDIDATES)
+                        check.update(blind=True,order=order if target=="competition" else order[::-1])
+                    if target=="shorter":
+                        check.update(blind=True,order=["original","shorter"])
                 if target.startswith("abstracts"):
                     versions=[*advance.originals(review.read(self.d/"advance.json")),*advance.VERSIONS]
                     check.update(order=versions if target=="abstracts" else versions[::-1],
@@ -192,6 +227,8 @@ class Workflow(unittest.TestCase):
                                                     fidelity="The comparison and scope were preserved.")
             if "shorter" in j["verify"]:
                 receipt["checks"]["shorter"].update(choice="original",reason="The alternative obscures the null result.")
+        if j.get("known_access"):
+            receipt.update(dict.fromkeys(j["known_access"], "exposed"),exposure="compromised")
         return receipt
 
     def batch(self):
@@ -233,6 +270,12 @@ class Workflow(unittest.TestCase):
                 "## Changes and costs\nMerge two paragraphs. Main goes from 60 to 48 words.\n"
                 "## Scientific trade-offs\nThe stronger control needs a clearer explanation.\n",
                 encoding="utf-8")
+        reviewers={}
+        if final:
+            for path in (self.d/"inbox").glob("W8-*.json"):
+                receipt=review.read(path)
+                for target in receipt["checks"]:
+                    reviewers[target]=receipt["agent"]
         for skill in self.p["skills"]:
             hashes=review.manuscript_hashes(self.p)
             # Exercise absolute paths and separate YAML source hashes.
@@ -259,6 +302,7 @@ class Workflow(unittest.TestCase):
                     text+=f"- **{key}:** {val}\n"
             if final:
                 text+="\n## Self-Review Audit Log\n- Simulated verification in a fixture.\n"
+                text+="- **Verifier:** "+reviewers.get(skill,"fixture-reviewer")+"\n"
             (folder/review.REPORTS[skill]).write_text(text,encoding="utf-8")
 
     def matrix(self):
@@ -689,6 +733,9 @@ class Workflow(unittest.TestCase):
         report.write_text("New verdict.")
         self.assertIn("changed", go(True))
         report.write_bytes(original)
+        self.assertIn("unresolved cards", go(True))
+        pruning = self.r / review.REPORTS["ms-prune"]
+        pruning.write_bytes(pruning.read_bytes().replace(b"Status:** proposed", b"Status:** rejected"))
         self.assertTrue(go(False)["moved_files"])
 
     def test_partial_or_compromised_reads_preclude_success(self):
@@ -1608,7 +1655,14 @@ First column.
         self.assertFalse((self.d/"wave-7.json").exists())
         self.publish(True)
         cycle(self.r)
-        # A standalone inventory has no deep review gate.
+        # The pending coordinated run cannot expose an actionable graph.
+        # Check the same reports in a standalone inventory as a separate case.
+        self.assertEqual(sum(self.call("inventory","--json")["totals"].values()), 0)
+        standalone = self.home/"standalone"
+        standalone.mkdir()
+        for path in self.r.glob("*.md"):
+            (standalone/path.name).write_bytes(path.read_bytes())
+        self.r = standalone
         draft = review.parse_report(self.r/review.REPORTS["ms-prune"])
         with self.assertRaisesRegex(ValueError,"Circular dependency"):
             review.check_dependencies({c["id"]:c for c in draft["cards"]})

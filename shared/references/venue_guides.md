@@ -1,20 +1,31 @@
 # Target Venue Profiles, Comp-Bio Archetypes & Altitude Guide
 
-Select the target audience, venue, article type and spelling from the brief and manuscript. Without a venue, use the relevant field and audience with numerical caps off. Verify current requirements for the actual article type before enforcing them. The table and related-venue mappings provide provisional editorial examples only. Flag conflicts with author requirements or local checks instead of silently adopting a proxy.
+Select the target audience, venue, article type and spelling from the brief and manuscript. Without a venue, use the relevant field and audience. Leave numerical caps off unless the author specified a limit. Verify current requirements for the actual article type before enforcing them. The table and related-venue mappings provide provisional editorial examples only. Flag conflicts with author requirements or local checks instead of silently adopting a proxy.
 
 ---
 
 ## 1. Quick-Reference Venue Matrix
 
+### Applying verified limits
+
+Record the source, article type, date and inclusion rules for each enforced limit. Use positive integers with `preflight` and `audit-diff`. Zero disables a cap. Keep ranges, approximate lengths and suggestions advisory. Check `word_counts` in the preflight JSON against the rendered submission.
+
+- `--max-abstract-words` covers the recognised opening prose, including subordinate abstract sections. Check the boundary of an unheaded opening manually.
+- `--max-main-words` covers recognised body prose. The count excludes recognised headings, pipe tables, legends, Methods and references. Reconcile any different venue definition separately.
+- `--max-legend-words` applies per recognised main figure legend in the draft. `--max-ed-legend-words` applies per Extended Data figure legend in the draft **and** supplied `--supp` files. For placeholders, the title and draft legend count together. Inspect `legends` and `ed_legends` for missing or duplicated items. Check supplementary figure legends and table notes separately.
+- Verify title, subheading, reference and display limits manually. Use `--spelling uk` or `--spelling us` for a confirmed convention. `auto` warns on detected mixtures. Document each proper-name exception passed with `--allow-spelling`.
+
+### Illustrative profiles
+
 | Parameter | *Nature* (Flagship) | *Nature* Sister (*Nat. Micro.*, *Nat. Genet.*) | *Nature Methods* / *Nat. Biotech.* / *Nat. Comp. Sci.* | *Nature Communications* | *Science* | *Cell* / *Cell Systems* | *PLOS Comp. Biol.* / *Genome Biol.* / *eLife* / *bioRxiv* |
 |---|---|---|---|---|---|---|---|
 | **Title cap** | `<= 75` chars (no punctuation/jargon) | `<= 75–90` chars | `<= 66–75` chars (signal method/resource) | `<= 15` words (~90–100 chars) | `<= 96` chars | `<= 145` chars / `<= 15` words | Descriptive, `<= 150` chars (+ `<= 50`c running title) |
 | **Abstract (`--max-abstract-words`)** | ~200w referenced Summary Paragraph | `<= 150`w unreferenced | `<= 150`w unreferenced | `<= 150`w unreferenced | `<= 125`w print unreferenced | `<= 150`w unreferenced Summary | 250–300w (+ optional Author Summary) |
-| **Main Body (`--max-main-words`, Intro+Res+Disc)** | ~3,000–4,000w (Intro often unheaded) | ~3,500–4,000w (Intro often unheaded) | ~3,000w | ~5,000w | ~2,500–4,500w | ~4,000–7,000w (journal incl. main legends; `preflight --max-main-words` always excludes legends from `main_body_words`) | ~3,500–6,000w (bioRxiv flexible) |
+| **Main Body (`--max-main-words`, Intro+Res+Disc)** | ~3,000–4,000w (Intro often unheaded) | ~3,500–4,000w (Intro often unheaded) | ~3,000w | ~5,000w | ~2,500–4,500w | ~4,000–7,000w (check whether to include main legends) | ~3,500–6,000w (bioRxiv flexible) |
 | **Main Subheadings** | `<= 6` total, `<= 40`c each | `<= 6–8`, `<= 60`c | `<= 6`, `<= 60`c, claim-driven | Flexible, declarative | Minimal / optional | Flexible, assertion-based | Flexible, assertion-based |
 | **Main Display Items** | 4–6 Figs/Tables | 5–6 Figs/Tables | 5–6 Figs/Tables (Fig. 1 schematic/benchmark) | Up to 10 Figs/Tables | 4–6 Figs/Tables | 5–7 Figs/Tables | 4–8 Figs/Tables |
 | **Secondary Compartment** | `<= 10` peer-reviewed **Extended Data** Figs/Tables + SI | `<= 10` **Extended Data** Figs/Tables + SI | `<= 10` **Extended Data** Figs/Tables + SI | **Supplementary Figures** + Tables/Notes *(NO Extended Data)* | Supplementary Materials (`Fig. S1`, `Table S1`, Text) | Supplemental Information (`Figure S1`, `Table S1`, STAR Methods) | Supporting Information (`S1 Fig`, `S1 Table`, `S1 Text`) |
-| **Main / ED Legend Cap (`--max-legend-words`, `--max-ed-legend-words`)** | Hard cap `<= 300`w (bold title + **a, b, c**) | `<= 300–350`w (**a, b, c**) | `<= 300–350`w (**a, b, c**) | `<= 350`w (**a, b, c**) | Concise (**A, B, C**) | Standalone (**A, B, C**) | Self-contained (**A, B, C**) |
+| **Main / ED Legend Cap (`--max-legend-words`, `--max-ed-legend-words`)** | `<= 300`w (bold title + **a, b, c**) | `<= 300–350`w (**a, b, c**) | `<= 300–350`w (**a, b, c**) | `<= 350`w (**a, b, c**) | Concise (**A, B, C**) | Standalone (**A, B, C**) | Self-contained (**A, B, C**) |
 | **Methods Placement & Cap** | Online Methods after Refs, `<= 3,000`w | Online Methods after Refs, `<= 3,000`w | Online Methods after Refs, exhaustive | After Discussion; no strict 3,000w cap | Concise in main or SI | STAR Methods (Resource Avail. + Key Resources + Stats) | After Discussion (or before Results); flexible |
 | **Discussion Style** | 2–4 paras (~500–800w) | 2–4 paras (~600–900w) | 1–3 paras (~400–600w); utility + boundaries | 3–5 paras (~700–1,000w) | Brief (2–3 paras) or merged | Dedicated Discussion + `### Limitations of the study` | Dedicated Discussion (~800–1,200w) |
 | **Reference Policy** | ~50 main refs; SI own bibliography; numbered | ~50–60 main refs; SI own bib; numbered | ~50–60 main refs; SI own bib; numbered | ~70 main refs; SI own bib; numbered | ~40–60 refs; numbered | Flexible; author–year or numbered | Flexible; numbered |

@@ -19,9 +19,10 @@ from ms_adjudication import dependency_cycle
 from ms_core import (
     PLACEHOLDER_CLOSE_RE,
     PLACEHOLDER_OPEN_RE,
+    absolute_path,
     check_unclosed_blocks,
     emit,
-    is_valid_snapshot_manifest,
+    is_named_directory,
     load_snapshot_manifest,
     mask_spans,
     parse_frontmatter,
@@ -89,7 +90,7 @@ GENERIC_TARGETS = frozenset({"", "whole manuscript", "general", "none"})
 
 def _load_run_meta(rdir: Path) -> dict[str, Any] | None:
     meta_path = rdir / "run_meta.json"
-    if not meta_path.is_file():
+    if meta_path.is_symlink() or not meta_path.is_file():
         return None
     try:
         loaded = json.loads(read_text_utf8(meta_path))
@@ -113,6 +114,105 @@ def card_status(fields: dict[str, str]) -> str:
         if status in VALID_STATUSES:
             return status
     raise ValueError(f"Invalid Status {raw!r} (expected one line, proposed|approved|rejected).")
+
+
+def card_category(fields: dict[str, str]) -> str:
+    """A single code shared by inventory, placement and transfer checks."""
+    raw = fields.get("Category", "")
+    token = _unquote_token(raw)
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", token) or raw not in (token, "`" + token + "`"):
+        raise ValueError(f"Invalid Category {raw!r} (expected a single-line category code).")
+    # Transfer and architecture codes carry additional checks in the
+    # coordinated review. An alternate spelling cannot evade those checks.
+    tiers = ("main", "supplement", "archive")
+    reserved = {f"{a}_to_{b}" for a in tiers for b in tiers if a != b} | {"full_rearchitecture"}
+    for canonical in reserved:
+        if _field_key(canonical) == _field_key(token) and token != canonical:
+            raise ValueError(f"Noncanonical Category {raw!r}. Use {canonical!r}.")
+    return token
+
+
+def _check_manifest(fm: dict[str, Any], names: str, hashes: str, errors: list[str]) -> None:
+    """Check declared identities only. No path in report text grants read access."""
+    files, digests = fm.get(names), fm.get(hashes)
+    ok = isinstance(files, list) and files and all(isinstance(k, str) and k.strip() for k in files)
+    if not ok:
+        errors.append(f"Frontmatter '{names}' must be a non-empty YAML list of non-empty strings.")
+    if not isinstance(digests, dict) or not digests:
+        errors.append(f"Frontmatter '{hashes}' must be a non-empty YAML mapping of file -> sha256.")
+        return
+    for key, value in digests.items():
+        if not isinstance(value, str) or not SHA256_HEX_RE.fullmatch(value):
+            errors.append(f"Invalid SHA-256 hash for '{key}' in {hashes}: '{value}'.")
+    if not ok:
+        return
+    declared = [_path_key(name) for name in files]
+    available = {_path_key(key) for key in digests}
+    if len(available) != len(digests) or len(set(declared)) != len(declared):
+        errors.append(f"Duplicate path in '{names}' or '{hashes}'.")
+    # Prefer literal matches. Older reports sometimes put a basename in
+    # the file list and its absolute path in the hash map.
+    unmatched = available.difference(declared)
+    for name in declared:
+        if name in available:
+            continue
+        choices = [k for k in unmatched if k.rsplit("/", 1)[-1] == name]
+        if len(choices) == 1:
+            unmatched.remove(choices[0])
+        else:
+            errors.append(f"Frontmatter '{names}' entry '{name}' has no corresponding hash in '{hashes}'"
+                          " or the basename is ambiguous.")
+    if unmatched:
+        errors.append(f"Unlisted files in '{hashes}': {sorted(unmatched)}.")
+
+
+def _check_external_card(raw: str, sources: list[str]) -> set[str]:
+    """Return original manifest paths for the cited reviews, without opening files."""
+    listed = {_path_key(s): s for s in sources}
+    if len(listed) != len(sources):
+        raise ValueError("Duplicate path in external_sources.")
+    matches = set()
+    for ref in _unquote_token(raw).split(";"):
+        name, _, locator = _unquote_token(ref).partition("::")
+        name = _unquote_token(name)
+        if not name or not _unquote_token(locator) or "`" in name:
+            raise ValueError("Source requires 'file :: locator' per reference, separated by semicolons.")
+        name = _path_key(name)
+        if name in listed:
+            matches.add(listed[name])
+            continue
+        choices = [s for key, s in listed.items() if key.rsplit("/", 1)[-1] == name]
+        if len(choices) != 1:
+            raise ValueError(f"Unknown or ambiguous Source {name!r}. Use an exact external_sources path.")
+        matches.add(choices[0])
+    return matches
+
+
+def _field_key(name: str) -> str:
+    return re.sub(r"[\W_]", "", name.casefold())
+
+
+_CARD_NAMES = {_field_key(k): k for k in CANONICAL_CARD_FIELD_SET}
+
+
+def _suspect_control(line: str) -> str | None:
+    """Catch reformatted control bullets rather than folding them into prose."""
+    label = re.match(r"^\s*(?:[-+*]|\d+[.)])?\s*([^:：=]{1,48})[:：=]", line)
+    if not label:
+        # A bold control without a colon still looks like a decision.
+        label = re.match(r"^\s*(?:[-+*]\s+)?(?:\*\*|__)(.{1,48}?)(?:\*\*|__)(?:\s|$)", line)
+    return _CARD_NAMES.get(_field_key(label[1])) if label else None
+
+
+def _standalone_skill(path: Path) -> str | None:
+    run = path.parent
+    if run.name.startswith("round_") and run.parent.name == "history":
+        run = run.parent.parent
+    meta = _load_run_meta(run) or {}
+    label = meta.get("label")
+    if meta.get("records_schema") == 2 and isinstance(label, str) and label in SKILL_PREFIX_MAP:
+        return label
+    return None
 
 
 def parse_dependencies(raw: str) -> list[str]:
@@ -156,6 +256,8 @@ def cmd_hash(args: argparse.Namespace) -> int:
     missing: list[str] = []
     try:
         base = resolve_path(args.base_dir, "--base-dir") if args.base_dir is not None else None
+        if base is not None and not base.is_dir():
+            raise ValueError(f"--base-dir is not a directory: {base}")
         resolved: list[Path] = []
         seen_hash_paths: set[Path] = set()
         for f in args.files:
@@ -169,6 +271,7 @@ def cmd_hash(args: argparse.Namespace) -> int:
     basename_counts = collections.Counter(p.name for p in resolved)
     parent_counts = collections.Counter(f"{p.parent.name}/{p.name}" for p in resolved)
 
+    used_keys = set()
     for p in resolved:
         if not p.is_file():
             missing.append(str(p))
@@ -185,6 +288,10 @@ def cmd_hash(args: argparse.Namespace) -> int:
             key = p_key if parent_counts[p_key] == 1 else str(p).replace("\\", "/")
         else:
             key = p.name
+        if _path_key(key) in used_keys:
+            print(f"ERROR: Ambiguous hash key {key!r}. Use --absolute or rename the files.", file=sys.stderr)
+            return 1
+        used_keys.add(_path_key(key))
         files_list.append(key)
         sha_map[key] = sha256_file(p)
 
@@ -212,6 +319,11 @@ def cmd_hash(args: argparse.Namespace) -> int:
 
 def report_seal_text(path: Path) -> str:
     """Only live Status fields may change after sign-off. Seal examples, prose and code."""
+    return _report_with_seal(path)[1]
+
+
+def _report_with_seal(path: Path) -> tuple[dict[str, Any], str]:
+    """Bind the cards that enter triage to the very bytes checked against the seal."""
     text = read_text_utf8(path)
     parsed = parse_report(path, _text=text)
     if not parsed["valid"]:
@@ -221,22 +333,26 @@ def report_seal_text(path: Path) -> str:
         # Preserve the newline as in the original seal. Only canonical spellings
         # are mutable. A look-alike inside a code block must stay in the seal.
         lines[n - 1] = re.sub(r"^- \*\*Status:\*\*[^\n]*$", "", lines[n - 1])
-    return "".join(lines)
+    return parsed, "".join(lines)
 
 
-def parse_report(path: Path, *, _text: str | None = None) -> dict[str, Any]:
+def parse_report(path: Path, *, _text: str | None = None, draft: bool = False) -> dict[str, Any]:
+    """Validate a report. Draft mode waives only pending verification steps."""
     try:
         text = read_text_utf8(path) if _text is None else _text
-        fm, body, body_start_line = parse_frontmatter(text)
+        fm, body, body_start_line = parse_frontmatter(
+            text, reserved_keys=(*REQUIRED_FM_KEYS, "external_sources", "external_sha256")
+        )
     except (OSError, ValueError) as exc:
         error = f"Cannot read report {path.name}: {exc}"
         return {"file": str(path), "frontmatter": {}, "cards": [], "has_self_review_audit_log": False,
-                "valid": False, "errors": [error], "card_errors": [error], "warnings": [], "read_error": True}
+                "valid": False, "errors": [error], "card_errors": [error], "warnings": [], "read_error": True,
+                "review_lines": [], "audit_verifier": None}
     card_errors: list[str] = []
     status_lines: list[int] = []
     errors: list[str] = []
     warnings: list[str] = []
-
+    standalone = _standalone_skill(path) if not draft else None
     if fm is None:
         errors.append("Missing YAML frontmatter delimited by '---'.")
         fm = {}
@@ -244,74 +360,21 @@ def parse_report(path: Path, *, _text: str | None = None) -> dict[str, Any]:
         for k in REQUIRED_FM_KEYS:
             if k not in fm or fm[k] is None:
                 errors.append(f"Missing required frontmatter key: '{k}'.")
+        for k in ("generated_at", "target_venue"):
+            if k in fm and not (isinstance(fm[k], str) and fm[k].strip()):
+                errors.append(f"Frontmatter '{k}' must be a non-empty string.")
         skill = fm.get("skill")
         if skill is not None and (not isinstance(skill, str) or skill not in SKILL_PREFIX_MAP):
-            errors.append(
-                f"Unknown specialist skill '{skill}' (expected one of {sorted(SKILL_PREFIX_MAP)})."
-            )
+            errors.append(f"Unknown specialist skill '{skill}' (expected one of {sorted(SKILL_PREFIX_MAP)}).")
+        if standalone and skill != standalone:
+            errors.append(f"Expected specialist '{standalone}' in this standalone run.")
         srs = fm.get("self_review_status")
-        if srs is not None and (not isinstance(srs, str) or srs not in VALID_SELF_REVIEW):
-            errors.append(
-                f"Invalid self_review_status '{srs}' (expected one of {sorted(VALID_SELF_REVIEW)})."
-            )
-        if "manuscript_files" in fm:
-            if (
-                not isinstance(fm["manuscript_files"], list)
-                or len(fm["manuscript_files"]) == 0
-                or not all(isinstance(x, str) and x.strip() for x in fm["manuscript_files"])
-            ):
-                errors.append("Frontmatter 'manuscript_files' must be a non-empty YAML list of non-empty strings.")
-        if "manuscript_sha256" in fm:
-            if not isinstance(fm["manuscript_sha256"], dict) or len(fm["manuscript_sha256"]) == 0:
-                errors.append("Frontmatter 'manuscript_sha256' must be a non-empty YAML mapping of file -> sha256.")
-            else:
-                for fk, hv in fm["manuscript_sha256"].items():
-                    if not isinstance(hv, str) or not SHA256_HEX_RE.match(hv):
-                        errors.append(f"Invalid SHA-256 hash for '{fk}' in manuscript_sha256: '{hv}'.")
-        if (
-            isinstance(fm.get("manuscript_files"), list)
-            and fm["manuscript_files"]
-            and isinstance(fm.get("manuscript_sha256"), dict)
-            and fm["manuscript_sha256"]
-        ):
-            sha_norm = {str(k).replace("\\", "/") for k in fm["manuscript_sha256"]}
-            sha_bases = {Path(k).name for k in sha_norm}
-            for mf in fm["manuscript_files"]:
-                mf_norm = str(mf).replace("\\", "/")
-                matched = mf_norm in sha_norm or ("/" not in mf_norm and Path(mf_norm).name in sha_bases)
-                if not matched:
-                    errors.append(
-                        f"Frontmatter 'manuscript_files' entry '{mf}' has no corresponding hash in 'manuscript_sha256'."
-                    )
-        if skill == "ms-ingest":
-            ext_sources = fm.get("external_sources")
-            ext_sha = fm.get("external_sha256")
-            if not isinstance(ext_sources, list) or len(ext_sources) == 0 or not all(
-                isinstance(x, str) and x.strip() for x in ext_sources
-            ):
-                errors.append("Frontmatter 'external_sources' must be a non-empty YAML list of file paths for ms-ingest.")
-            if not isinstance(ext_sha, dict) or len(ext_sha) == 0:
-                errors.append("Frontmatter 'external_sha256' must be a non-empty YAML mapping of file -> sha256 for ms-ingest.")
-            else:
-                for ek, ehv in ext_sha.items():
-                    if not isinstance(ehv, str) or not SHA256_HEX_RE.match(ehv):
-                        errors.append(f"Invalid SHA-256 hash for '{ek}' in external_sha256: '{ehv}'.")
-            if (
-                isinstance(ext_sources, list)
-                and ext_sources
-                and all(isinstance(x, str) and x.strip() for x in ext_sources)
-                and isinstance(ext_sha, dict)
-                and ext_sha
-            ):
-                ext_norm = {str(k).replace("\\", "/") for k in ext_sha}
-                ext_bases = {Path(k).name for k in ext_norm}
-                for ef in ext_sources:
-                    ef_norm = ef.replace("\\", "/")
-                    matched = ef_norm in ext_norm or ("/" not in ef_norm and Path(ef_norm).name in ext_bases)
-                    if not matched:
-                        errors.append(
-                            f"Frontmatter 'external_sources' entry '{ef}' has no corresponding hash in 'external_sha256'."
-                        )
+        allowed = VALID_SELF_REVIEW | ({"PENDING"} if draft else set())
+        if srs is not None and (not isinstance(srs, str) or srs not in allowed):
+            errors.append(f"Invalid self_review_status '{srs}' (expected one of {sorted(allowed)}).")
+        _check_manifest(fm, "manuscript_files", "manuscript_sha256", errors)
+        if skill == "ms-ingest" or "external_sources" in fm or "external_sha256" in fm:
+            _check_manifest(fm, "external_sources", "external_sha256", errors)
 
     expected_prefix = SKILL_PREFIX_MAP.get(str(fm.get("skill", "")))
     scanned, unc_f, unc_m = scan_markdown(body)
@@ -321,146 +384,213 @@ def parse_report(path: Path, *, _text: str | None = None) -> dict[str, Any]:
     seen_ids: set[str] = set()
     has_audit_log = False
     audit_log_lines: list[str] = []
+    audit_verifier = None
     in_audit_log = False
     in_recommendations = False
+    has_recommendations = False
     explicit_clean = False
     in_placeholder = False
     current_card: dict[str, Any] | None = None
     current_field: str | None = None
+    field_lines: dict[tuple[str, str], int] = {}
+    # Reviewed non-card findings belong to the same scan as the cards.
+    # Preserve raw examples here so headings and controls inside them
+    # cannot truncate the comparison with the final publication.
+    review_lines: list[str] = []
 
     for ln in scanned:
         abs_lineno = body_start_line + ln.lineno - 1
-
-        if ln.in_fence:
-            if current_card is not None and current_field is not None:
-                current_card["fields"][current_field] = (
-                    current_card["fields"][current_field] + "\n" + ln.text
-                ).strip()
-            continue
-
         if ln.in_comment:
+            continue
+        # Only the single verification line may change. Subsequent
+        # findings (including code) stay in the reviewed account.
+        if current_field == "Self-Review Check":
+            current_field = None
+        if ln.in_fence or ln.in_math or ln.in_frontmatter:
+            if current_card is not None and current_field is not None:
+                current_card["fields"][current_field] += "\n" + ln.text
+            elif not in_audit_log:
+                review_lines.append(ln.text)
             continue
 
         line = ln.clean_text
         stripped = line.strip()
-
-        code_masked, _ = mask_spans(line, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)
+        code_masked, _ = mask_spans(ln.prose_text, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)
 
         if in_placeholder and current_card is not None and current_field is not None:
-            current_card["fields"][current_field] = (
-                current_card["fields"][current_field] + "\n" + line
-            ).strip()
+            current_card["fields"][current_field] += "\n" + line
+            if PLACEHOLDER_OPEN_RE.search(code_masked):
+                card_errors.append(f"Nested FIGURE-PLACEHOLDER at line {abs_lineno}.")
             if PLACEHOLDER_CLOSE_RE.search(code_masked):
                 in_placeholder = False
             continue
 
-        if re.match(r"^##\s+Self-Review Audit Log\b", line):
-            if has_audit_log:
-                errors.append("Duplicate Self-Review Audit Log section.")
-            has_audit_log = True
-            in_recommendations = False
-            in_audit_log = True
-            current_card = None
-            current_field = None
+        if 0 < ln.heading_level <= 2:
+            current_card = current_field = None
+            in_audit_log = ln.heading_level == 2 and ln.heading_text.casefold() == "self-review audit log"
+            in_recommendations = ln.heading_level == 2 and ln.heading_text.casefold() == "recommendations"
+            if in_audit_log:
+                if has_audit_log:
+                    errors.append(f"Duplicate Self-Review Audit Log section at line {abs_lineno}.")
+                has_audit_log = True
+                continue
+            if in_recommendations:
+                if has_recommendations:
+                    errors.append(f"Duplicate Recommendations section at line {abs_lineno}.")
+                if cards:
+                    errors.append("Cards before ## Recommendations.")
+                has_recommendations = True
+            if re.match(r"^\s*#{1,2}\s+\[[A-Za-z]{2,}[-–][0-9]", line):
+                card_errors.append(f"Malformed card heading at line {abs_lineno}: {stripped!r}")
+            review_lines.append(ln.text)
             continue
 
         m_card = CARD_HEADING_RE.match(line)
         if not m_card and re.match(r"^\s*#{1,6}\s+\[[A-Za-z]{2,}[-–][0-9]", line):
             card_errors.append(f"Malformed card heading at line {abs_lineno}: {stripped!r}")
-            in_audit_log = False
             current_card = current_field = None
             continue
-        if re.match(r"^#{1,2}\s+", line):
-            in_recommendations = bool(re.fullmatch(r"##\s+Recommendations\s*", line, re.I))
-            in_audit_log = False
-            current_card = None
-            current_field = None
-            continue
-
         if in_recommendations and re.fullmatch(r"(?:No changes recommended|None)\.?", stripped, re.I):
+            if explicit_clean:
+                errors.append(f"Duplicate no-changes declaration at line {abs_lineno}.")
             explicit_clean = True
+            continue
         if m_card:
-            in_audit_log = False
-            in_recommendations = False
+            if in_audit_log or (has_recommendations and not in_recommendations):
+                card_errors.append(f"Card outside ## Recommendations at line {abs_lineno}.")
             rec_id, title = m_card.group(1), m_card.group(2)
             if rec_id in seen_ids:
-                card_errors.append(f"Duplicate recommendation ID '{rec_id}'.")
+                card_errors.append(f"Duplicate recommendation ID '{rec_id}' at line {abs_lineno}.")
             seen_ids.add(rec_id)
             if expected_prefix and not rec_id.startswith(expected_prefix + "-"):
-                errors.append(
-                    f"[{rec_id}] Prefix does not match skill '{fm.get('skill')}' (expected '{expected_prefix}-NN')."
-                )
+                errors.append(f"[{rec_id}] Prefix does not match skill '{fm.get('skill')}' "
+                              f"(expected '{expected_prefix}-NN').")
             current_card = {"id": rec_id, "title": title, "line": abs_lineno, "fields": {}}
             cards.append(current_card)
             current_field = None
             continue
 
-        if line.startswith("### "):
-            in_audit_log = False
-            current_card = None
-            current_field = None
+        if in_audit_log:
+            if not ln.heading_level and stripped:
+                audit_log_lines.append(stripped)
+                field = CARD_FIELD_RE.match(line)
+                if field and field[1] == "Verifier":
+                    if audit_verifier is not None:
+                        errors.append(f"Duplicate audit Verifier at line {abs_lineno}.")
+                    audit_verifier = _unquote_token(field[2])
+                    if not re.search(r"\w", audit_verifier) or re.match(
+                        r"(?i)(?:<[^>]+>$|(?:n/?a|none|pending|unknown|tbd|missing|unavailable|"
+                        r"not assigned|not run|not available)\b)", audit_verifier
+                    ):
+                        errors.append(f"Missing audit Verifier at line {abs_lineno}.")
+                elif re.match(r"^\s*[-+*]\s*[*_]*verifier\b", code_masked, re.I):
+                    errors.append(f"Noncanonical audit Verifier at line {abs_lineno}.")
+                elif _suspect_control(code_masked) in {"Status", "Depends On"}:
+                    errors.append(f"Decision field outside a recommendation at line {abs_lineno}.")
             continue
 
-        if in_audit_log and stripped:
-            audit_log_lines.append(stripped)
+        if ln.heading_level == 3:
+            current_card = current_field = None
+        if current_card is None:
+            if (in_recommendations or cards) and _suspect_control(code_masked) in {"Status", "Depends On"}:
+                errors.append(f"Decision field outside a recommendation at line {abs_lineno}.")
+            review_lines.append(ln.text)
+            continue
 
-        if current_card is not None:
-            m_field = CARD_FIELD_RE.match(line)
-            if m_field and m_field.group(1).strip() in CANONICAL_CARD_FIELD_SET:
-                fname = m_field.group(1).strip()
-                fval = m_field.group(2).strip()
-                if fname in current_card["fields"]:
-                    card_errors.append(f"[{current_card['id']}] Duplicate {fname} field at line {abs_lineno}.")
-                    current_field = None
-                    continue
-                if fname == "Status":
-                    status_lines.append(abs_lineno)
-                    if not fval:
-                        card_errors.append(f"[{current_card['id']}] Status must be on its field line.")
-                current_card["fields"][fname] = fval
-                current_field = fname
-                # Only open multi-line placeholder block if an unbackticked HTML placeholder tag opens on this field
-                fval_masked, _ = mask_spans(fval, mask_links=False, mask_urls=False, mask_code=True, mask_math=False)
-                if PLACEHOLDER_OPEN_RE.search(fval_masked) and not PLACEHOLDER_CLOSE_RE.search(fval_masked):
-                    in_placeholder = True
-            elif re.match(r"^\s*[-+*]\s+\*\*(?:Status|Depends On)\s*:", line, re.I):
-                card_errors.append(f"[{current_card['id']}] Noncanonical decision field at line {abs_lineno}.")
-            elif current_field and stripped:
-                current_card["fields"][current_field] = (
-                    current_card["fields"][current_field] + "\n" + stripped
-                ).strip()
-                if PLACEHOLDER_OPEN_RE.search(code_masked) and not PLACEHOLDER_CLOSE_RE.search(code_masked):
-                    in_placeholder = True
+        cid = current_card["id"]
+        m_field = CARD_FIELD_RE.match(line)
+        if m_field and m_field[1] in CANONICAL_CARD_FIELD_SET:
+            fname = m_field[1]
+            fval = m_field[2].strip()
+            if fname in current_card["fields"]:
+                card_errors.append(f"[{cid}] Duplicate {fname} field at line {abs_lineno}.")
+                current_field = None
+                continue
+            if fname == "Status":
+                if not ln.text.startswith("- **Status:**") or ln.ends_in_comment or ln.starts_in_comment:
+                    card_errors.append(f"[{cid}] Noncanonical Status field at line {abs_lineno}.")
+                status_lines.append(abs_lineno)
+            if fname in {"Status", "Category", "Priority"} and not fval:
+                where = card_errors if fname == "Status" else errors
+                where.append(f"[{cid}] {fname} must be on its field line {abs_lineno}.")
+            field_lines[cid, fname] = abs_lineno
+            current_card["fields"][fname] = fval
+            current_field = fname
+        elif suspect := _suspect_control(code_masked):
+            card_errors.append(f"[{cid}] Noncanonical {suspect} field at line {abs_lineno}.")
+            continue
+        elif current_field and stripped:
+            current_card["fields"][current_field] += "\n" + stripped
+        else:
+            review_lines.append(ln.text)
+            continue
+        if PLACEHOLDER_OPEN_RE.search(code_masked) and not PLACEHOLDER_CLOSE_RE.search(code_masked):
+            if current_field not in {"Action", "Evidence & Rationale"}:
+                card_errors.append(f"[{cid}] Placeholder outside Action or Evidence at line {abs_lineno}.")
+            else:
+                in_placeholder = True
 
     if in_placeholder:
         errors.append("Unclosed FIGURE-PLACEHOLDER block in report.")
-    if not has_audit_log:
-        errors.append("Missing mandatory '## Self-Review Audit Log' section.")
-    elif not audit_log_lines:
-        errors.append("'## Self-Review Audit Log' section is empty.")
+    if not has_recommendations and (draft or standalone):
+        errors.append("Missing '## Recommendations' section.")
+    if not draft:
+        if not has_audit_log:
+            errors.append("Missing mandatory '## Self-Review Audit Log' section.")
+        elif not audit_log_lines:
+            errors.append("'## Self-Review Audit Log' section is empty.")
+        else:
+            audit = re.sub(r"[*_`]", "", " ".join(audit_log_lines))
+            if re.search(
+                r"\b(?:no (?:independent )?(?:reviewer|verifier|verification)"
+                r"(?=[.!;,]|$|\s+(?:was|is|available|assigned|performed|done|used|checked)\b)"
+                r"|no checks? (?:done|performed)"
+                r"|(?:verifier|reviewer|verification)\s*:?\s*(?:was |is )?"
+                r"(?:unavailable|missing|skipped|not (?:available|assigned|performed|run)))\b",
+                audit, re.I
+            ):
+                errors.append("Audit log reports unavailable or missing verification.")
+            if audit_verifier is None:
+                issue = "Audit log has no '- **Verifier:** <reviewer>' attribution."
+                (errors if standalone else warnings).append(issue)
 
-    card_req_fields = list(REQUIRED_CARD_FIELDS) + (["Source"] if fm.get("skill") == "ms-ingest" else [])
+    card_req_fields = [k for k in REQUIRED_CARD_FIELDS if not draft or k != "Self-Review Check"]
+    if fm.get("skill") == "ms-ingest":
+        card_req_fields.append("Source")
     for card in cards:
         cid = card["id"]
         fields = card["fields"]
         for req in card_req_fields:
             if req not in fields or not fields[req].strip():
                 errors.append(f"[{cid}] Missing or empty required field: '{req}'.")
-        if "Priority" in fields and fields["Priority"].strip():
-            prio = _first_line(fields, "Priority").strip("` ").upper()
+        if fields.get("Priority"):
+            prio = _unquote_token(fields["Priority"]).upper()
             if prio not in VALID_PRIORITIES:
-                errors.append(f"[{cid}] Invalid Priority '{prio}' (expected HIGH|MEDIUM|LOW).")
+                errors.append(f"[{cid}] Invalid Priority '{prio}' at line {field_lines[cid, 'Priority']} "
+                              "(expected HIGH|MEDIUM|LOW).")
+        if fields.get("Category"):
+            try:
+                card_category(fields)
+            except ValueError as exc:
+                card_errors.append(f"[{cid}] Line {field_lines[cid, 'Category']}: {exc}")
+        sources = fm.get("external_sources")
+        if (fm.get("skill") == "ms-ingest" and fields.get("Source")
+                and isinstance(sources, list) and all(isinstance(s, str) for s in sources)):
+            try:
+                _check_external_card(fields["Source"], sources)
+            except ValueError as exc:
+                card_errors.append(f"[{cid}] Line {field_lines[cid, 'Source']}: {exc}")
         try:
             status = card_status(fields)
         except ValueError as exc:
-            card_errors.append(f"[{cid}] {exc}")
+            card_errors.append(f"[{cid}] Line {field_lines.get((cid, 'Status'), card['line'])}: {exc}")
             status = None
         try:
             parse_dependencies(fields.get("Depends On", ""))
         except ValueError as exc:
-            card_errors.append(f"[{cid}] {exc}")
+            card_errors.append(f"[{cid}] Line {field_lines.get((cid, 'Depends On'), card['line'])}: {exc}")
         check = fields.get("Self-Review Check", "")
-        if status != "rejected" and not re.match(r"^(?:`VERIFIED`|VERIFIED)(?=$|[\s.,:;—–-])", check):
+        if not draft and status != "rejected" and not re.match(r"^(?:`VERIFIED`|VERIFIED)(?=$|[\s.,:;—–-])", check):
             errors.append(f"[{cid}] Actionable card requires VERIFIED in Self-Review Check.")
 
     errors.extend(card_errors)
@@ -485,6 +615,8 @@ def parse_report(path: Path, *, _text: str | None = None) -> dict[str, Any]:
         "frontmatter": fm,
         "cards": cards,
         "has_self_review_audit_log": has_audit_log,
+        "review_lines": review_lines,
+        "audit_verifier": audit_verifier,
         "valid": len(errors) == 0,
         "errors": errors,
         "card_errors": card_errors,
@@ -498,11 +630,14 @@ def _normalize_target_key(target: str) -> str:
     left_raw, scope_raw = ([p.strip() for p in t_raw.split("::", 1)] if "::" in t_raw else ("", t_raw))
     left, scope = left_raw.lower(), scope_raw.lower()
 
-    _p = r"(?:[a-z](?:\s*[–-]\s*[a-z])?)?"
-    _sp = r"(?:supplementary|supplemental|supporting)"
+    # Resolve panel ranges to the parent item. Keep ED case-sensitive so
+    # ordinary edition references ("2nd ed Fig. 1") stay in the main series.
+    _p = r"(?:[a-z](?:\s*[–—−-]\s*[a-z])?)?"
+    _sp = r"(?:supplementary|supplemental|supporting|supp\.?)"
+    _fig = r"fig(?:ure)?s?\.?"
     ed_patterns = [
-        (rf"\b(?:(?i:extended data)|ED)\s+(?i:fig(?:ure)?\.?\s*(\d+){_p})\b", "extended data fig"),
-        (r"\b(?:(?i:extended data)|ED)\s+(?i:table\s*(\d+))\b", "extended data table"),
+        (rf"\b(?:(?i:extended data)|ED)\s+(?i:{_fig}\s*(\d+){_p})\b", "extended data fig"),
+        (rf"\b(?:(?i:extended data)|ED)\s+(?i:tables?\s*(\d+){_p})\b", "extended data table"),
     ]
     for pat, prefix in ed_patterns:
         m = re.search(pat, scope_raw)
@@ -510,11 +645,11 @@ def _normalize_target_key(target: str) -> str:
             return f"{prefix} {m.group(1)}"
 
     patterns = [
-        (rf"\b(?:{_sp} fig(?:ure)?\.?\s*s?(\d+)|fig(?:ure)?\.?\s*s(\d+)|s(\d+)\s+fig){_p}\b", "supplementary fig"),
-        (rf"\bfig(?:ure)?\.?\s*(\d+){_p}\b", "fig"),
-        (rf"\b(?:{_sp} table\s*s?(\d+)|table\s*s(\d+)|s(\d+)\s+table)\b", "supplementary table"),
-        (r"\btable\s*(\d+)\b", "table"),
-        (rf"\b(?:{_sp} note\s*s?(\d+)|note\s*s(\d+)|s(\d+)\s+text)\b", "supplementary note"),
+        (rf"\b(?:{_sp} {_fig}\s*s?(\d+)|{_fig}\s*s(\d+)|s(\d+)\s+fig(?:ure)?s?){_p}\b", "supplementary fig"),
+        (rf"\b{_fig}\s*(\d+){_p}\b", "fig"),
+        (rf"\b(?:{_sp} tables?\s*s?(\d+)|tables?\s*s(\d+)|s(\d+)\s+tables?){_p}\b", "supplementary table"),
+        (rf"\btables?\s*(\d+){_p}\b", "table"),
+        (rf"\b(?:{_sp} notes?\s*s?(\d+)|notes?\s*s(\d+)|s(\d+)\s+text)\b", "supplementary note"),
     ]
     for pat, prefix in patterns:
         m = re.search(pat, scope)
@@ -584,6 +719,9 @@ def cmd_validate(args: argparse.Namespace) -> int:
     if res["errors"]:
         lines.append("Errors:")
         lines.extend(f"  - {e}" for e in res["errors"])
+    if res["warnings"]:
+        lines.append("Warnings:")
+        lines.extend(f"  - {w}" for w in res["warnings"])
     emit(res, args.json, lines)
     return 0 if res["valid"] else 1
 
@@ -602,87 +740,354 @@ def _md_code_cell(val: str) -> str:
     return f"{fence}{pad}{s}{pad}{fence}"
 
 
+def _report_files(folder: Path) -> list[Path]:
+    # Include dangling links as invalid reports. Never follow one for intake.
+    return sorted(p for p in folder.glob("*.md") if p.name not in SKIP_NAMES
+                  and (p.is_symlink() or p.is_file()))
+
+
+def _archived_reports(folder: Path) -> bool:
+    history = folder / "history"
+    return not history.is_symlink() and any(
+        not sub.is_symlink() and sub.is_dir() and _report_files(sub)
+        for sub in history.glob("round_*")
+    )
+
+
+def _standalone_state(folder: Path) -> str:
+    from ms_review import read
+    meta = _load_run_meta(folder) or {}
+    label = meta.get("label")
+    if not isinstance(label, str) or label not in SKILL_PREFIX_MAP:
+        return ""
+    if (folder / "deep").exists() or (folder / "regression").exists():
+        return ""
+    if _report_files(folder) or _archived_reports(folder):
+        return "published"
+    cancel = folder / "standalone_cancelled.json"
+    if cancel.exists() and not cancel.is_symlink():
+        try:
+            record = read(cancel)
+            if (isinstance(record, dict) and record.get("run_id") == folder.name
+                    and record.get("label") == label and record.get("at")):
+                return "cancelled"
+        except (ValueError, OSError):
+            pass
+    return "pending"
+
+
+def _cancel_standalone(folder: Path) -> None:
+    from ms_review import put
+    meta = _load_run_meta(folder) or {}
+    if (meta.get("run_id") != folder.name or meta.get("run_dir") != str(folder)
+            or (folder / "run_meta.json").is_symlink()
+            or (folder / "history").exists() or _standalone_state(folder) != "pending"):
+        raise ValueError("Cancel only an unpublished standalone specialist in its original init-run folder.")
+    put(folder / "standalone_cancelled.json", {
+        "run_id": folder.name, "label": meta["label"],
+        "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    })
+
+
+def _comparison_state(folder: Path) -> str:
+    """Discover local checkpoints only. Full integrity replay belongs to regression-check."""
+    from ms_lifecycle import abandoned
+    from ms_regression import MAX_REPAIRS, load
+    root = folder / "regression"
+    if root.is_symlink():
+        return "pending"
+    plan = root / "plan.json"
+    if not (plan.is_symlink() or plan.exists() or (root / "round-0").exists()):
+        return ""
+    try:
+        frozen = load(root, "plan.json")
+        if frozen["run"] != folder.name:
+            return "pending"
+        if abandoned(root):
+            return "abandoned"
+        if not (root / "round-0").exists():
+            return "archived" if has_unchanged_archive(folder) else "pending"
+        if not all(p.is_file() and not p.is_symlink()
+                   for p in (root / "REGRESSION.md", root / "STRENGTHS.md")):
+            return "pending"
+        for cycle in range(MAX_REPAIRS + 1):
+            current = root / f"round-{cycle}"
+            if current.is_symlink():
+                return "pending"
+            state = load(current, "verdict.json")["state"]
+            if state != "repair":
+                return state if state in ("pass", "withheld", "historical") else "pending"
+        return "pending"
+    except (ValueError, OSError, TypeError, KeyError, AttributeError):
+        return "pending"
+
+
+def comparison_pending(folder: Path) -> bool:
+    return _comparison_state(folder) == "pending"
+
+
+def _run_status(folder: Path) -> dict[str, Any]:
+    """Return discovery hints. Presence of checkpoints is not new approval."""
+    deep = folder / "deep"
+    history = folder / "history"
+    comparison = _comparison_state(folder)
+    standalone = _standalone_state(folder)
+    pending = ""
+    interrupted = history / ".pending-archive"
+    plan, final = deep / "plan.json", deep / "final.json"
+    active = bool(_report_files(folder))
+    archived = not active and _archived_reports(folder)
+    if history.is_symlink() or interrupted.exists() or interrupted.is_symlink():
+        pending = "archive-round"
+    elif (deep.is_symlink() or plan.is_symlink() or final.is_symlink()
+          or (plan.exists() and not final.is_file())
+          or (final.exists() and not (active or archived))):
+        pending = "review-status"
+    elif comparison == "pending":
+        pending = "regression-status"
+    elif standalone == "pending":
+        pending = "standalone"
+    state = ("pending" if pending else "active" if active
+             else "archived" if archived else comparison or standalone or "empty")
+    return {"state": state, "pending_review": bool(pending), "resume": pending or None,
+            "comparison_state": comparison or None, "standalone_state": standalone or None}
+
+
 def _pending_review(folder: Path) -> bool:
-    return (folder / "deep" / "plan.json").is_file() and not (folder / "deep" / "final.json").is_file()
+    return _run_status(folder)["pending_review"]
+
+
+def _resume_hint(folder: Path, status: dict[str, Any]) -> str:
+    action = status["resume"]
+    if action == "standalone":
+        return (f'Unfinished standalone review in {folder}. Resume the specialist or explicitly '
+                f'cancel an empty job with inventory --reports-dir "{folder}" --cancel-standalone.')
+    return f'Unfinished review in {folder}. Resume with {action} --reports-dir "{folder}" before editing.'
 
 
 def _target_file(target: str) -> str:
     return target.split("::", 1)[0].strip("` ").replace("\\", "/") if "::" in target else ""
 
 
+def _path_key(name: str) -> str:
+    # Headers are data. Drop harmless ./ components, never resolve links, remove
+    # parent steps or probe paths beyond the caller's explicit authorisation.
+    return os.path.normcase(Path(name.replace("\\", "/")).as_posix()).replace("\\", "/")
+
+
+def _path_matches(name: str, candidate: str) -> bool:
+    if name == candidate:
+        return True
+    if name.startswith("/") or re.match(r"^[A-Za-z]:", name):
+        return False
+    return candidate.endswith("/" + name)
+
+
+def _match_sources(recorded: dict, live: dict[Path, str]) -> tuple[dict[str, Path], list[str]]:
+    """Match by path only. Longer suffixes have priority, never an arbitrary digest match.
+
+    A pair of suffix candidate sets is disjoint or nested. Taking unique matches
+    most specific first therefore recovers every unique injection, including
+    {draft.md, old/draft.md}. Refuse collisions and ambiguous alternatives.
+    """
+    matches: dict[str, Path] = {}
+    drift = []
+    remaining = set(live)
+    for raw in sorted(recorded, key=lambda x: -len(_path_key(str(x)))):
+        name = _path_key(str(raw))
+        candidates = [p for p in remaining if _path_matches(name, _path_key(str(p)))]
+        if len(candidates) != 1:
+            why = "ambiguous path" if candidates else "file not found or already matched"
+            drift.append(f"{raw} ({why} in supplied set)")
+            continue
+        path = candidates[0]
+        remaining.remove(path)
+        matches[name] = path
+        if live[path] != str(recorded[raw]).lower():
+            drift.append(str(raw))
+    return matches, drift
+
+
+def resolve_targets(parsed: dict, source: dict, matched: dict) -> tuple[dict, dict]:
+    """Apply identical path and ambiguity rules to frozen and live report sets.
+
+    A coordinated report supplies the exact absolute manifest. Standalone
+    inventories can additionally map recorded paths to user-supplied files.
+    """
+    paths, hashes = {}, {}
+    for name, value in source.items():
+        key = _path_key(str(name))
+        identity = _path_key(str(matched[key])) if key in matched else key
+        if key in paths or identity in hashes:
+            parsed["errors"].append(f"Ambiguous duplicate manuscript path {name}.")
+            parsed["valid"] = False
+        paths[key] = identity
+        hashes[identity] = str(value).lower()
+    targets = {}
+    for card in parsed["cards"]:
+        cid = card["id"]
+        raw = _target_file(_first_line(card["fields"], "Target"))
+        if not raw:
+            continue
+        key = _path_key(raw)
+        candidates = {v for k, v in paths.items() if _path_matches(key, k) or _path_matches(key, v)}
+        if key in paths:
+            targets[cid] = paths[key]
+        elif len(candidates) == 1:
+            targets[cid] = candidates.pop()
+        elif len(candidates) > 1:
+            parsed["errors"].append(f"{cid}: ambiguous Target file {raw}. Use an exact manuscript key.")
+            parsed["valid"] = False
+        else:
+            targets[cid] = key  # May legitimately point to a script or display asset.
+    return targets, hashes
+
+
+def _inventory_records(report_paths: list[Path], manuscripts: list[Path], external: list[Path],
+                       *, sealed: dict[Path, dict] | None = None) -> list[dict[str, Any]]:
+    """Parse a report set before counting any approval or following any edge."""
+    live = {p: sha256_file(p).lower() for p in manuscripts}
+    letters = {p: sha256_file(p).lower() for p in external}
+    records = []
+    owners: dict[str, list[dict]] = collections.defaultdict(list)
+    for path in report_paths:
+        if path.is_symlink():
+            parsed = parse_report(path, _text="")
+            parsed["errors"] = [f"Linked report: {path.name}. Use an independent regular file."]
+            parsed["valid"] = False
+        else:
+            parsed = sealed[path] if sealed is not None else parse_report(path)
+        fm = parsed["frontmatter"]
+        source = fm.get("manuscript_sha256")
+        source = source if isinstance(source, dict) else {}
+        matched, drift = _match_sources(source, live) if live else ({}, [])
+        ext = fm.get("external_sha256")
+        ext_matches: dict[str, Path] = {}
+        ext_state = "not_applicable"
+        if fm.get("skill") == "ms-ingest":
+            ext_state = "unchecked"
+            if letters and isinstance(ext, dict) and ext:
+                ext_matches, ext_drift = _match_sources(ext, letters)
+                drift.extend(f"external: {msg}" for msg in ext_drift)
+                ext_state = "stale" if ext_drift else "verified"
+
+        for card in parsed["cards"]:
+            owners[card["id"]].append(parsed)
+        targets, hashes = resolve_targets(parsed, source, matched)
+        parsed.update(matched_paths=set(matched.values()), matched_external=set(ext_matches.values()),
+                      drifted_files=drift, external_status=ext_state, targets=targets,
+                      live_hashes=live, external_hashes=letters, sources=hashes,
+                      version=hashlib.sha256(json.dumps(sorted(hashes.items())).encode("utf-8")).hexdigest())
+        records.append(parsed)
+
+    for cid, copies in owners.items():
+        if len(copies) > 1:
+            for record in copies:
+                record["errors"].append(f"Duplicate recommendation ID {cid} in the report set.")
+                record["valid"] = False
+    return records
+
+
+def _scope_errors(records: list[dict[str, Any]]) -> list[str]:
+    """Detect incompatible versions before constructing a single active graph."""
+    digests: dict[str, set[str]] = collections.defaultdict(set)
+    by_name: dict[str, set[str]] = collections.defaultdict(set)
+    eligible = [r for r in records if r["valid"] and not r["drifted_files"]]
+    bundles = [r["sources"] for r in eligible]
+    for sources in bundles:
+        for path, digest in sources.items():
+            digests[path].add(digest)
+            by_name[path.split("/")[-1]].add(path)
+    errors = [f"Conflicting manuscript versions for {path}." for path, values in digests.items() if len(values) > 1]
+    for name, paths in by_name.items():
+        if len(paths) > 1 and not any(paths <= sources.keys() for sources in bundles):
+            errors.append(f"Mixed source paths for {name}: {sorted(paths)}. Supply unambiguous "
+                          "manuscript paths and separate reports on different versions.")
+    # A shared folder alone cannot establish that an ID refers to a card on
+    # another document. Separately scoped specialists can share an explicit
+    # bundle or at least one frozen source without requiring identical inputs.
+    owners = {card["id"]: row["sources"] for row in eligible for card in row["cards"]}
+    for row in eligible:
+        for card in row["cards"]:
+            fields = card["fields"]
+            if card_status(fields) == "rejected":
+                continue
+            for dep in parse_dependencies(fields["Depends On"]):
+                if dep in owners and row["sources"].keys().isdisjoint(owners[dep]):
+                    errors.append(f"{card['id']} and {dep} have no common manuscript source. "
+                                  "Inspect the dependency before combining reports.")
+    return errors
+
+
+def _authorised_inputs(raw_paths: list, flag: str) -> list[Path]:
+    paths = list(dict.fromkeys(resolve_path(raw, flag) for raw in raw_paths))
+    for path in paths:
+        if not path.is_file():
+            raise ValueError(f"{flag} file not found: {path}")
+    return paths
+
+
+def _check_review_roster(folder: Path) -> tuple[Path, dict[Path, dict] | None]:
+    """Check local publication records without opening manuscript or reviewer inputs."""
+    from ms_review import REPORTS, digest, load_plan, read, report_folder
+    deep = folder / "deep"
+    for path in (deep / "plan.json", deep / "plan.sha256"):
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"Missing or linked plan record: {path}")
+    plan = load_plan(deep, live=False)
+    sealed = read(deep / "final.json")
+    if set(plan["skills"]) != set(sealed["reports"]):
+        raise ValueError("Frozen specialists differ from the final roster.")
+    directory = report_folder(folder, plan)
+    if sealed.get("plan") != sha256_file(deep / "plan.json"):
+        raise ValueError("Plan changed since final approval.")
+    # Archived sets have their own immutable manifest. Earlier formats replay
+    # under their original seal rules in review-status, never as new approvals.
+    if directory != folder or plan.get("dispatch_version", 0) < 3:
+        return directory, None
+    checked = {}
+    for skill in plan["skills"]:
+        path = directory / REPORTS[skill]
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"Missing or linked report: {path}")
+        parsed, content = _report_with_seal(path)
+        if digest(content) != sealed["reports"][skill]:
+            raise ValueError(f"{path.name} changed since final approval.")
+        checked[path] = parsed
+    return directory, checked
+
+
 def cmd_inventory(args: argparse.Namespace) -> int:
-    if str(args.reports_dir).strip() == "":
-        print("ERROR: --reports-dir cannot be empty.", file=sys.stderr)
-        return 1
-    raw_rdir = Path(os.path.abspath(args.reports_dir))
     try:
-        _validate_reports_dir(raw_rdir)
-        rdir = raw_rdir.resolve()
+        raw = absolute_path(args.reports_dir, "--reports-dir")
+        _validate_reports_dir(raw)
+        rdir = resolve_path(raw, "--reports-dir")
+        ms_resolved = _authorised_inputs(args.manuscript or [], "--manuscript")
+        external = _authorised_inputs(getattr(args, "external", None) or [], "--external")
+        if set(ms_resolved).intersection(external):
+            raise ValueError("Supply separate manuscript and external source paths.")
+        if getattr(args, "cancel_standalone", False):
+            _cancel_standalone(rdir)
     except (ValueError, OSError, RuntimeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-    ms_resolved: list[Path] = []
-    seen_ms: set[Path] = set()
-    for mp in (args.manuscript or []):
+
+    status = _run_status(rdir)
+    sealed = None
+    scope_errors = []
+    if not status["pending_review"] and (rdir / "deep" / "final.json").is_file():
         try:
-            p = resolve_path(mp, "--manuscript")
-        except ValueError as exc:
-            print(f"ERROR: {exc}", file=sys.stderr)
-            return 1
-        if not p.is_file():
-            print(f"ERROR: Manuscript file not found: {p}", file=sys.stderr)
-            return 1
-        if p not in seen_ms:
-            seen_ms.add(p)
-            ms_resolved.append(p)
-
-    if not rdir.is_dir():
-        data = {
-            "reports_dir": str(rdir),
-            "run_meta": None,
-            "pending_review": False,
-            "unmatched_manuscripts": [],
-            "discovered_run_dirs": [],
-            "active_run_dirs": [],
-            "report_count": 0,
-            "invalid_report_count": 0,
-            "invalid_reports": [],
-            "reports": [],
-            "totals": {"proposed": 0, "approved": 0, "rejected": 0},
-            "active_priorities": {"HIGH": 0, "MEDIUM": 0, "LOW": 0},
-            "stale_reports": [],
-            "conflicts": [],
-            "dependencies": [],
-            "dangling_dependencies": [],
-            "dependency_cycle": [],
-            "polish_only_eligible": True,
-        }
-        emit(data, args.json, [f"No reports directory found at {rdir} (0 reports -> polish-only eligible)."])
-        return 0
-
-    report_paths = sorted(p for p in rdir.glob("*.md") if p.name not in SKIP_NAMES and p.is_file())
-
-    live_paths: dict[str, Path] = {}
-    live_hashes: dict[Path, str] = {}
+            _, sealed = _check_review_roster(rdir)
+        except (ValueError, OSError, TypeError, KeyError) as exc:
+            scope_errors.append(f"Check the sealed review with review-status: {exc}")
+    report_paths = sorted(sealed) if sealed is not None else _report_files(rdir)
+    records = _inventory_records(report_paths, ms_resolved, external, sealed=sealed)
+    scope_errors.extend(_scope_errors(records))
+    seen_ms = set(ms_resolved)
     matched_paths: set[Path] = set()
+    matched_external: set[Path] = set()
+    unchecked_external = []
     read_failed = False
-    ms_basename_counts = collections.Counter(p.name for p in ms_resolved)
-    ms_suffix_counts: collections.Counter[str] = collections.Counter()
-    ms_suffixes: dict[Path, list[str]] = {}
-    for p in ms_resolved:
-        parts = p.parts
-        sufs = ["/".join(parts[k:]) for k in range(1, len(parts) - 1)]
-        ms_suffixes[p] = sufs
-        ms_suffix_counts.update(sufs)
-    for p in ms_resolved:
-        live_hashes[p] = sha256_file(p).lower()
-        live_paths[str(p).replace("\\", "/")] = p
-        for suf in ms_suffixes[p]:
-            if ms_suffix_counts[suf] == 1:
-                live_paths[suf] = p
-        if ms_basename_counts[p.name] == 1:
-            live_paths[p.name] = p
-
     reports_summary: list[dict[str, Any]] = []
     all_active_cards: list[dict[str, Any]] = []
     stale_reports: list[dict[str, Any]] = []
@@ -690,36 +1095,20 @@ def cmd_inventory(args: argparse.Namespace) -> int:
     totals = {"proposed": 0, "approved": 0, "rejected": 0}
     priorities = {"HIGH": 0, "MEDIUM": 0, "LOW": 0}
 
-    for rp in report_paths:
-        parsed = parse_report(rp)
+    for rp, parsed in zip(report_paths, records):
         fm = parsed["frontmatter"]
         if not parsed["valid"]:
             invalid_reports.append(rp.name)
         read_failed |= bool(parsed.get("read_error"))
-        report_paths_matched: set[Path] = set()
-
-        sha_map = fm.get("manuscript_sha256") if isinstance(fm.get("manuscript_sha256"), dict) else {}
-        drifted_files: list[str] = []
-        for fname, recorded_sha in sha_map.items():
-            if not isinstance(recorded_sha, str) or not SHA256_HEX_RE.match(recorded_sha):
-                drifted_files.append(f"{fname} (invalid recorded hash)")
-                continue
-            norm_fn = fname.replace("\\", "/")
-            current_sha = None
-            if norm_fn in live_paths:
-                matched = live_paths[norm_fn]
-                report_paths_matched.add(matched)
-                current_sha = live_hashes[matched]
-            # A report is data. Frontmatter cannot expand the live input set.
-            if not ms_resolved:
-                continue
-            if current_sha is None:
-                drifted_files.append(f"{fname} (file not found in supplied set, not read)")
-            elif current_sha != recorded_sha.lower():
-                drifted_files.append(fname)
+        report_paths_matched = parsed["matched_paths"]
         matched_paths.update(report_paths_matched)
-        if ms_resolved and sha_map and not report_paths_matched:
-            drifted_files.append("No supplied manuscript matches this report")
+        matched_external.update(parsed["matched_external"])
+        drifted_files = parsed["drifted_files"]
+        ext_missing = parsed["external_status"] == "unchecked"
+        if ext_missing:
+            unchecked_external.append(rp.name)
+        eligible = (parsed["valid"] and not scope_errors and not drifted_files
+                    and not (ext_missing and ms_resolved) and not status["pending_review"])
         if drifted_files:
             stale_reports.append({"report": rp.name, "changed_files": drifted_files})
 
@@ -728,11 +1117,11 @@ def cmd_inventory(args: argparse.Namespace) -> int:
             flds = c["fields"]
             st = card_status(flds) if not parsed["card_errors"] else "invalid"
             pr = _first_line(flds, "Priority", "MEDIUM").strip("` ").upper()
-            cat = _first_line(flds, "Category", "").strip("` ")
+            cat = card_category(flds) if parsed["valid"] else _first_line(flds, "Category", "").strip("` ")
             tgt = _first_line(flds, "Target", "").strip("` ")
-            if parsed["valid"] and st in totals:
+            if eligible and st in totals:
                 totals[st] += 1
-            if parsed["valid"] and pr in priorities and st != "rejected":
+            if eligible and pr in priorities and st != "rejected":
                 priorities[pr] += 1
             item = {
                 "report": rp.name,
@@ -743,7 +1132,7 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                 "priority": pr,
                 "category": cat,
                 "target": tgt,
-                "target_file": _target_file(tgt),
+                "target_file": parsed["targets"].get(c["id"], ""),
                 "target_key": _normalize_target_key(tgt),
                 "status": st,
                 "depends_on": (flds.get("Depends On") or "none").strip("` \n"),
@@ -753,7 +1142,7 @@ def cmd_inventory(args: argparse.Namespace) -> int:
             if "Source" in flds:
                 item["source"] = flds["Source"].strip("` \n")
             card_items.append(item)
-            if parsed["valid"] and st != "rejected":
+            if eligible and st != "rejected":
                 all_active_cards.append(item)
 
         reports_summary.append({
@@ -765,13 +1154,20 @@ def cmd_inventory(args: argparse.Namespace) -> int:
             "card_count": len(card_items),
             "cards": card_items,
             "stale": len(drifted_files) > 0,
-            "inputs_verified": bool(ms_resolved and sha_map and not drifted_files),
+            "inputs_verified": bool(ms_resolved and parsed["valid"] and not drifted_files and not ext_missing),
+            "external_status": parsed["external_status"],
+            "manuscript_version": parsed["version"],
+            "warnings": parsed.get("warnings", []),
+            "audit_verifier": parsed.get("audit_verifier"),
+            "included_in_triage": eligible,
             "unmatched_manuscripts": sorted(map(str, seen_ms - report_paths_matched)),
         })
 
     unmatched = sorted(map(str, seen_ms - matched_paths)) if report_paths else []
+    unmatched_external = sorted(map(str, set(external) - matched_external))
     conflicts: list[dict[str, Any]] = []
     seen_pairs: set[tuple[str, str]] = set()
+    sources = {rp.name: row["sources"] for rp, row in zip(report_paths, records)}
     by_target: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
     for item in all_active_cards:
         if item["target_key"] not in GENERIC_TARGETS:
@@ -783,8 +1179,12 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                 a, b = items[i], items[j]
                 # Supplementary and Extended Data references may point to a
                 # shared display item from both the main and supporting file.
-                if (a["target_file"] != b["target_file"]
-                        and not tkey.startswith(("supplementary ", "extended data "))):
+                if sources[a["report"]].keys().isdisjoint(sources[b["report"]]):
+                    continue
+                if a["target_file"] != b["target_file"] and (
+                    not tkey.startswith(("supplementary ", "extended data "))
+                    or Path(a["target_file"]).name == Path(b["target_file"]).name
+                ):
                     continue
                 pair = tuple(sorted((a["id"], b["id"])))
                 if pair in seen_pairs:
@@ -834,20 +1234,42 @@ def cmd_inventory(args: argparse.Namespace) -> int:
 
     discovered_run_dirs: list[str] = []
     active_run_dirs: list[str] = []
-    if len(reports_summary) == 0:
-        for child in sorted(rdir.iterdir()):
-            if child.is_dir() and child.name not in SKIP_SUBDIRS:
-                has_meta = (child / "run_meta.json").is_file()
-                has_md = any(p.is_file() and p.name not in SKIP_NAMES for p in child.glob("*.md"))
-                if has_meta or has_md or _pending_review(child):
-                    discovered_run_dirs.append(child.name)
-                if has_md or _pending_review(child):
-                    active_run_dirs.append(child.name)
-
-    pending_review = _pending_review(rdir)
+    run_status = {}
+    pending_folders = {}
+    if status["pending_review"]:
+        pending_folders[str(rdir)] = status
+    for child in sorted(rdir.iterdir()) if rdir.is_dir() else []:
+        if child.name in SKIP_SUBDIRS or not child.is_dir():
+            continue
+        child_status = _run_status(child)
+        if child_status["state"] != "empty" or (child / "run_meta.json").is_file():
+            run_status[child.name] = child_status
+            discovered_run_dirs.append(child.name)
+        if child_status["state"] in ("active", "pending"):
+            active_run_dirs.append(child.name)
+        if child_status["pending_review"]:
+            pending_folders[str(child)] = child_status
+    pending_review = bool(pending_folders)
+    issues = [_resume_hint(Path(name), row) for name, row in pending_folders.items()]
+    if unchecked_external:
+        issues.append("External sources unchecked for " + ", ".join(unchecked_external)
+                      + ". Supply each authorised --external file to verify intake.")
+    if unmatched_external:
+        issues.append("No matching intake for supplied external file(s): " + ", ".join(unmatched_external))
+    issues.extend(scope_errors)
+    hashes = records[0]["live_hashes"] if records else {p: sha256_file(p) for p in ms_resolved}
+    external_hashes = records[0]["external_hashes"] if records else {}
     data = {
         "reports_dir": str(rdir),
+        **status,
         "pending_review": pending_review,
+        "pending_run_dirs": list(pending_folders),
+        "run_status": run_status,
+        "source_hashes": {str(path): sha for path, sha in hashes.items()},
+        "external_hashes": {str(path): sha for path, sha in external_hashes.items()},
+        "scope_errors": scope_errors,
+        "unchecked_external": unchecked_external,
+        "unmatched_external": unmatched_external,
         "unmatched_manuscripts": unmatched,
         "hash_check_requested": bool(ms_resolved),
         "run_meta": run_meta,
@@ -856,7 +1278,7 @@ def cmd_inventory(args: argparse.Namespace) -> int:
         "report_count": len(reports_summary),
         "invalid_report_count": len(invalid_reports),
         "invalid_reports": invalid_reports,
-        "polish_only_eligible": len(reports_summary) == 0 and len(active_run_dirs) == 0 and not pending_review,
+        "polish_only_eligible": not (reports_summary or active_run_dirs or pending_review or scope_errors or external),
         "totals": totals,
         "active_priorities": priorities,
         "stale_reports": stale_reports,
@@ -877,11 +1299,14 @@ def cmd_inventory(args: argparse.Namespace) -> int:
     ]
     if reports_summary and not ms_resolved:
         lines.append("Source hashes unchecked. Supply each authorised --manuscript path to check staleness.")
+    if issues or invalid_reports or stale_reports or unmatched:
+        lines.append("Resolve all inventory issues before treating a zero active count as a disposition.")
     if unmatched:
         lines.append("No matching report for supplied manuscript(s): " + ", ".join(unmatched))
-    if pending_review:
-        lines.append("Unfinished deep review. Resume it before editing.")
-    elif len(reports_summary) == 0:
+    lines.extend(issues)
+    if status["state"] in ("cancelled", "abandoned", "archived"):
+        lines.append(f'Run state: {status["state"]}.')
+    if not reports_summary and not issues:
         if active_run_dirs:
             latest_run = rdir / active_run_dirs[-1]
             lines.append(
@@ -900,6 +1325,7 @@ def cmd_inventory(args: argparse.Namespace) -> int:
         flag = f" [STALE: {', '.join(stale_map[r['file']])}]" if r["stale"] else ""
         vflag = "" if r["valid"] else f" [INVALID: {len(r['errors'])} errors]"
         lines.append(f"  - {r['file']} ({r['skill']}): {r['card_count']} cards, self-review={r['self_review_status']}{flag}{vflag}")
+        lines.extend(f"      ! {warn}" for warn in r["warnings"])
         if not r["valid"]:
             lines.extend(f"      * {err}" for err in r["errors"])
     if conflicts:
@@ -950,11 +1376,17 @@ def cmd_inventory(args: argparse.Namespace) -> int:
                 f"{_md_code_cell(src_ref)} | {_md_code_cell(item['category'])} | "
                 f"{_md_code_cell(item['target_key'] or item['target'])} | {c_str} | {d_str} | {safe_title} |"
             )
+        if issues or invalid_reports or stale_reports or unmatched:
+            md_lines.extend(["", "**Resolve all inventory issues before acting on card totals.**"])
+        if reports_summary and not ms_resolved:
+            md_lines.extend(["", "Source hashes unchecked. Supply each authorised --manuscript path."])
         if unmatched:
             md_lines.extend(["", "**No matching report for supplied manuscript(s):** " + ", ".join(unmatched)])
-        if pending_review:
-            md_lines.extend(["", "**Unfinished deep review. Resume it before editing.**"])
-        elif len(reports_summary) == 0:
+        for issue in issues:
+            md_lines.extend(["", f"**{issue}**"])
+        for row in reports_summary:
+            md_lines.extend(f"- {row['file']}: {warning}" for warning in row["warnings"])
+        if not reports_summary and not issues:
             if active_run_dirs:
                 latest_run = rdir / active_run_dirs[-1]
                 md_lines.append("")
@@ -990,40 +1422,55 @@ def cmd_inventory(args: argparse.Namespace) -> int:
         print("\n".join(md_lines))
     else:
         emit(data, args.json, lines)
-    return 1 if read_failed or (args.strict and (invalid_reports or pending_review or cycle or unmatched or stale_reports)) else 0
+    blocked = (invalid_reports or pending_review or cycle or unmatched or stale_reports or scope_errors
+               or unmatched_external or (ms_resolved and unchecked_external))
+    return 1 if read_failed or (args.strict and blocked) else 0
 
 
 # ---------------------------------------------------------------------------
 # Snapshot, Restore & Round Archiving
 # ---------------------------------------------------------------------------
 
+def _backup_reports(*paths: Path) -> tuple[Path, ...]:
+    """Apply a conventional run-level lock even for alternate case or links."""
+    parents = (directory for p in paths for directory in (p.parent, resolve_path(p.parent, "backup parent")))
+    return tuple(d.parent for d in parents if is_named_directory(d, "backups"))
+
+
 def cmd_snapshot(args: argparse.Namespace) -> int:
-    if not str(args.out).strip():
-        print("ERROR: Snapshot --out cannot be empty.", file=sys.stderr)
-        return 1
-    raw_out = Path(args.out)
-    if raw_out.is_symlink() and not raw_out.exists():
-        print(f"ERROR: Snapshot --out is a broken symlink: {raw_out}", file=sys.stderr)
-        return 1
+    import secrets
+    from ms_core import snapshot_targets
+    from ms_transaction import MISSING, reports_context, require_revision, restore_hint, revision
+
     try:
-        out_dir = raw_out.resolve()
-    except (OSError, RuntimeError) as exc:
-        print(f"ERROR: Invalid snapshot --out path '{args.out}': {exc}", file=sys.stderr)
+        raw_out = absolute_path(args.out, "Snapshot --out")
+        out_dir = resolve_path(raw_out, "snapshot --out")
+        context = getattr(args, "reports_dir", None)
+        reports = absolute_path(context, "--reports-dir") if context is not None else None
+        if reports is not None:
+            _validate_reports_dir(reports)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     if out_dir.exists() and not out_dir.is_dir():
         print(f"ERROR: Snapshot --out path exists and is not a directory: {out_dir}", file=sys.stderr)
         return 1
     manifest_path = out_dir / "manifest.json"
-    has_manifest = False
-    if manifest_path.exists() or manifest_path.is_symlink():
-        if not manifest_path.is_file() or not is_valid_snapshot_manifest(manifest_path):
-            print(
-                f"ERROR: Snapshot --out '{out_dir}' contains a non-snapshot or corrupt manifest.json; "
-                "refusing to overwrite.",
-                file=sys.stderr,
-            )
-            return 1
-        has_manifest = True
+    files_dir = out_dir / "files"
+    if files_dir.is_symlink() or manifest_path.is_symlink():
+        print(f"ERROR: Snapshot files and manifest cannot be symlinks: {out_dir}", file=sys.stderr)
+        return 1
+
+    # The manifest is the only commit point. New files are never referenced
+    # by the previous manifest, even on --overwrite or process interruption.
+    before = revision(manifest_path)
+    has_manifest = before != MISSING
+    try:
+        old = load_snapshot_manifest(out_dir)["files"] if has_manifest else []
+    except ValueError as exc:
+        print(f"ERROR: Snapshot --out '{out_dir}' contains a non-snapshot or corrupt manifest.json; "
+              f"refusing to overwrite. {exc}", file=sys.stderr)
+        return 1
     if has_manifest and not args.overwrite:
         print(f"ERROR: Snapshot already exists at {out_dir}. Pass a fresh --out path or --overwrite.", file=sys.stderr)
         return 1
@@ -1034,50 +1481,31 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    journal = out_dir / "journal.jsonl"
+    if any("proposed_sha256" in e for e in old) or journal.exists() or journal.is_symlink():
+        print(f"ERROR: Refusing to overwrite a recovery record at {out_dir}.", file=sys.stderr)
+        return 1
 
-    seen_paths: set[Path] = set()
-    unique_paths: list[Path] = []
+    raw_targets = []
+    unique_paths: dict[Path, None] = {}
     for fstr in args.files:
-        if not str(fstr).strip():
-            print("ERROR: Snapshot --files cannot contain empty paths.", file=sys.stderr)
-            return 1
         raw_p = Path(fstr)
         if raw_p.is_symlink() and not raw_p.exists():
             print(f"ERROR: Snapshot --files path is a broken symlink: {raw_p}", file=sys.stderr)
             return 1
         try:
-            src = raw_p.resolve()
-        except (OSError, RuntimeError) as exc:
-            print(f"ERROR: Invalid snapshot --files path '{fstr}': {exc}", file=sys.stderr)
+            src = resolve_path(fstr, "snapshot --files")
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
             return 1
         if src.is_dir():
             print(f"ERROR: Snapshot --files expects file paths, got directory: {src}", file=sys.stderr)
             return 1
-        if src not in seen_paths:
-            seen_paths.add(src)
-            unique_paths.append(src)
-
-    import secrets
-    import shlex
-    from ms_transaction import MISSING, require_revision, revision
-
-    files_dir = out_dir / "files"
-    if files_dir.is_symlink() or manifest_path.is_symlink():
-        print(f"ERROR: Snapshot files and manifest cannot be symlinks: {out_dir}", file=sys.stderr)
-        return 1
-    for src in unique_paths:
-        if src.is_relative_to(out_dir) or out_dir.is_relative_to(src):
-            print(f"ERROR: Snapshot input and backup paths overlap: {src}", file=sys.stderr)
-            return 1
-
-    # The manifest is the only commit point. New files are never referenced
-    # by the previous manifest, even on --overwrite or process interruption.
-    before = revision(manifest_path)
-    if (before != MISSING) != has_manifest:
-        print(f"ERROR: Snapshot changed during planning: {out_dir}", file=sys.stderr)
-        return 1
+        raw_targets.append(raw_p)
+        unique_paths[src] = None
     try:
-        old = load_snapshot_manifest(out_dir)["files"] if has_manifest else []
+        snapshot_targets(list(unique_paths), out_dir)
+        contexts = reports_context(raw_targets, reports)
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -1092,6 +1520,8 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
         if os.name != "nt":
             os.chmod(out_dir, 0o700)
         files_dir.mkdir(mode=0o700, exist_ok=has_manifest)
+        # Compare actual identities once even a new backup parent exists.
+        contexts = reports_context([], extra=tuple(map(Path, contexts)) + _backup_reports(raw_out, out_dir))
         for idx, (src, initial) in enumerate(originals.items()):
             rel = None
             size = 0
@@ -1115,6 +1545,7 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
         manifest = {
             "created_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "backup_dir": str(out_dir),
+            "reports_dirs": contexts,
             "files": entries,
         }
         for entry in entries:
@@ -1141,7 +1572,7 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
                 print(f"WARNING: Manifest changed. Inspect the snapshot at {out_dir}.", file=sys.stderr)
         except OSError as cleanup:
             print(f"WARNING: Check snapshot staging files at {out_dir}: {cleanup}", file=sys.stderr)
-        if not isinstance(exc, OSError):
+        if not isinstance(exc, (OSError, ValueError)):
             raise
         print(f"ERROR: Snapshot failed for '{out_dir}': {exc}", file=sys.stderr)
         return 1
@@ -1164,8 +1595,7 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
         except OSError as exc:
             print(f"WARNING: Previous backup retained at {stale}: {exc}", file=sys.stderr)
 
-    cli_path = (Path(__file__).resolve().parent / "report_tools.py").resolve()
-    restore_cmd = shlex.join(["python3", str(cli_path), "restore", "--backup", str(out_dir)])
+    restore_cmd = restore_hint(out_dir, reports)
     manifest["restore_command"] = restore_cmd
     lines = [
         f"Snapshot created: {out_dir}",
@@ -1177,31 +1607,31 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
 
 
 def cmd_restore(args: argparse.Namespace) -> int:
-    if not str(args.backup).strip():
-        print("ERROR: Restore --backup cannot be empty.", file=sys.stderr)
-        return 1
-    raw_bk = Path(os.path.abspath(args.backup))
+    from ms_transaction import Change, MISSING, Revision, commit, recovery_plan, reports_context, revision
+
     try:
-        bk_dir = raw_bk.resolve()
-    except (OSError, RuntimeError) as exc:
-        print(f"ERROR: Invalid restore --backup path '{args.backup}': {exc}", file=sys.stderr)
-        return 1
-    try:
+        raw_bk = absolute_path(args.backup, "Restore --backup")
+        bk_dir = resolve_path(raw_bk, "restore --backup")
+        manifest_path = bk_dir / "manifest.json"
+        before = revision(manifest_path)
         manifest = load_snapshot_manifest(bk_dir)
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    extra_rdirs: list[Path] = []
-    for bk_cand in (raw_bk, bk_dir):
-        if bk_cand.parent.name == "backups":
-            extra_rdirs.append(bk_cand.parent.parent)
+    targets = [Path(e["original_path"]) for e in manifest["files"]]
+    reports = getattr(args, "reports_dir", None)
     try:
+        # Keep the run even when the backup was moved, and keep each linked
+        # input's original parent even when the restore command is copied.
+        extra = _backup_reports(raw_bk, bk_dir, Path(manifest["backup_dir"]))
+        extra += tuple(Path(p) for p in manifest.get("reports_dirs", []))
+        contexts = reports_context(targets, reports, extra)
         allowed, lock_lines = enforce_manuscript_write_lock(
-            target_paths=[Path(e["original_path"]) for e in manifest["files"]],
-            reports_dir=getattr(args, "reports_dir", None),
+            target_paths=targets,
+            reports_dir=reports,
             global_config=getattr(args, "global_config", None),
-            extra_reports_dirs=extra_rdirs,
+            extra_reports_dirs=[Path(p) for p in contexts],
             dry_run=bool(args.dry_run),
         )
     except Exception as exc:
@@ -1212,75 +1642,34 @@ def cmd_restore(args: argparse.Namespace) -> int:
             print(ll, file=sys.stderr)
         return 1
 
-    from ms_transaction import Change, MISSING, Revision, commit, revision
-
-    files_root = bk_dir / "files"
-    if files_root.is_symlink():
-        print(f"ERROR: Invalid snapshot backup entry 'files': {files_root}", file=sys.stderr)
+    inputs = {path: revision(path) for path in targets}
+    journal = bk_dir / "journal.jsonl"
+    journal_before = revision(journal)
+    try:
+        recovery = recovery_plan(bk_dir, manifest["files"], inputs)
+    except (ValueError, RuntimeError) as exc:
+        print(f"ERROR: Cannot read recovery journal: {exc}", file=sys.stderr)
         return 1
-    inputs = {}
-    resolved_bk_files: dict[int, Path] = {}
-    for idx, entry in enumerate(manifest["files"]):
-        orig = Path(entry["original_path"])
-        if not orig.is_absolute() or ".." in orig.parts or orig in inputs or orig.is_relative_to(bk_dir):
-            print(f"ERROR: Invalid or duplicate restore target: {orig}", file=sys.stderr)
-            return 1
-        for anc in orig.parents:
-            if (anc.exists() or anc.is_symlink()) and not anc.is_dir():
-                print(
-                    f"ERROR: Restore parent path component is not a directory: {anc} (for target {orig})",
-                    file=sys.stderr,
-                )
-                return 1
-            if anc.is_symlink():
-                print(f"ERROR: Restore target path changed or ambiguous: {orig}", file=sys.stderr)
-                return 1
-        if orig.is_dir():
-            print(f"ERROR: Restore target is a directory (refusing to overwrite): {orig}", file=sys.stderr)
-            return 1
-        inputs[orig] = revision(orig)
-        if not entry["existed"]:
-            continue
-        mode = entry.get("orig_mode")
-        if mode is not None and (type(mode) is not int or not 0 <= mode <= 0o777):
-            print(f"ERROR: Invalid restore permissions for {orig}", file=sys.stderr)
-            return 1
-        backup_path = bk_dir / entry["backup_rel"]
-        try:
-            # From Python 3.13, non-strict resolution silently stops at symlink loops.
-            bk_file = backup_path.resolve(strict=True)
-        except FileNotFoundError:
-            print(f"ERROR: Backup file missing: {backup_path}", file=sys.stderr)
-            return 1
-        except (OSError, RuntimeError) as exc:
-            print(f"ERROR: Invalid snapshot backup entry '{entry['backup_rel']}': {exc}", file=sys.stderr)
-            return 1
-        if not bk_file.is_relative_to(files_root):
-            print(
-                f"ERROR: Backup manifest entry escapes snapshot files directory: {entry['backup_rel']}",
-                file=sys.stderr,
-            )
-            return 1
-        if not bk_file.is_file():
-            print(f"ERROR: Backup file missing: {bk_file}", file=sys.stderr)
-            return 1
-        actual = sha256_file(bk_file)
-        if actual != entry["sha256"]:
-            print(
-                f"ERROR: Backup integrity mismatch for {bk_file} (expected {entry['sha256']}, got {actual}).",
-                file=sys.stderr,
-            )
-            return 1
-        resolved_bk_files[idx] = bk_file
+    divergent = [str(p) for p, status in recovery.items() if status.endswith("diverged")]
+    if divergent and not args.dry_run:
+        print("ERROR: Recovery target diverged. Inspect manually before recovery: "
+              + ", ".join(divergent), file=sys.stderr)
+        return 1
 
-    # Stage restorations first, then removals. Recovery covers both, including
-    # a missing pre-restore file and an unlink interrupted after the OS call.
+    # Stage restorations first, then removals. Only journaled recovery has
+    # a known proposed revision. Ordinary snapshots intentionally roll back
+    # later edits, including newly created files tracked as originally absent.
     changes = {}
     restored: list[str] = []
     removed: list[str] = []
-    for idx, bk_file in resolved_bk_files.items():
-        entry = manifest["files"][idx]
-        orig = Path(entry["original_path"])
+    for orig, entry in zip(targets, manifest["files"]):
+        if recovery and recovery[orig] != "proposed":
+            continue
+        if not entry["existed"]:
+            if inputs[orig] != MISSING:
+                removed.append(str(orig))
+            continue
+        bk_file = bk_dir / entry["backup_rel"]
         mode = entry.get("orig_mode")
         if os.name == "nt":
             mode = None
@@ -1288,12 +1677,12 @@ def cmd_restore(args: argparse.Namespace) -> int:
             mode = bk_file.stat().st_mode & 0o777
         changes[orig] = Change(bk_file, Revision(entry["sha256"], mode))
         restored.append(str(orig))
-    for orig, initial in inputs.items():
-        if orig not in changes and initial != MISSING:
-            changes[orig] = Change(None, MISSING)
-            removed.append(str(orig))
+    for path in removed:
+        changes[Path(path)] = Change(None, MISSING)
     if not args.dry_run:
-        commit(changes, inputs)
+        inputs[manifest_path] = before
+        inputs[journal] = journal_before
+        commit(changes, inputs, reports_dirs=contexts)
 
     result = {
         "backup_dir": str(bk_dir),
@@ -1305,6 +1694,12 @@ def cmd_restore(args: argparse.Namespace) -> int:
         f"Restore {'(DRY RUN) ' if args.dry_run else ''}complete from {bk_dir}",
         f"Restored {len(restored)} file(s); removed {len(removed)} newly created file(s).",
     ] + [f"  - restored: {r}" for r in restored] + [f"  - removed:  {rm}" for rm in removed]
+    if recovery:
+        result["recovery_status"] = {str(p): state for p, state in recovery.items()}
+        result["blocked_by_divergence"] = divergent
+        lines.extend(f"  - {state}: {p}" for p, state in recovery.items())
+        if divergent:
+            lines.append("WARNING: Restore blocked by divergent files. Inspect manually.")
     emit(result, args.json, lines)
     return 0
 
@@ -1325,105 +1720,358 @@ def _round_order(folder: Path) -> tuple[int, str, str, int]:
     return 0, stamp, label[:suffix.start()] if suffix else label, int(suffix[1]) if suffix else 1
 
 
+def _archive_hash(path: Path) -> str:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"Missing, linked or nonregular archive input: {path}")
+    return sha256_file(path)
+
+
+def _archive_dependencies(folder: Path) -> dict[str, str]:
+    """Record the exact evidence roots. The original seals bind their own inputs."""
+    deep, reg = folder / "deep", folder / "regression"
+    if deep.is_symlink() or reg.is_symlink():
+        raise ValueError("Refusing linked review or comparison directory.")
+    paths = [deep / k for k in ("plan.json", "final.json", "receipts.json")]
+    paths.extend(reg / k for k in ("plan.json", "reassessment.json", "unchanged.json", "abandoned.json"))
+    paths.extend(reg.glob("position-*.json"))
+    for d in reg.glob("round-*"):
+        if d.is_symlink():
+            raise ValueError(f"Refusing linked comparison round: {d}")
+        paths.append(d / "verdict.json")
+    return {p.relative_to(folder).as_posix(): _archive_hash(p)
+            for p in paths if p.exists() or p.is_symlink()}
+
+
+def _round_manifest(directory: Path, *, pending: bool = False) -> dict:
+    from ms_review import read
+    path = directory / "manifest.json"
+    seal = directory / "manifest.sha256"
+    if directory.is_symlink() or seal.is_symlink() or not seal.is_file() or (
+        read_text_utf8(seal).strip() != _archive_hash(path)
+    ):
+        raise ValueError(f"Missing, linked or changed archive manifest: {path}")
+    data = read(path)
+    if (not isinstance(data, dict) or data.get("schema") != 1
+            or data.get("run") != directory.parent.parent.name
+            or data.get("sequence") != _round_order(directory)[0]
+            or not data.get("sequence") or not isinstance(data.get("files"), dict)
+            or not data["files"] or not isinstance(data.get("dependencies"), dict)
+            or (not pending and directory.name != data.get("round"))):
+        raise ValueError(f"Invalid or misplaced archive manifest: {path}")
+    return data
+
+
+def _check_archive_set(directory: Path, manifest: dict) -> None:
+    files = {p.name: _archive_hash(p) for p in directory.glob("*.md")}
+    if files != manifest["files"]:
+        raise ValueError(f"Changed or incomplete archived report set: {directory}")
+    if _archive_dependencies(directory.parent.parent) != manifest["dependencies"]:
+        raise ValueError(f"Review or comparison evidence changed since archival: {directory}")
+
+
+def _recorded_rounds(folder: Path):
+    history = folder / "history"
+    if history.is_symlink():
+        raise ValueError(f"Refusing linked archive directory {history}")
+    pending = history / ".pending-archive"
+    if pending.exists() or pending.is_symlink():
+        raise ValueError("Incomplete archive. Retry archive-round before continuing.")
+    for d in history.glob("round_*"):
+        if not d.is_symlink() and d.is_dir() and any(
+                p.exists() or p.is_symlink() for p in (d / "manifest.json", d / "manifest.sha256")):
+            yield d, _round_manifest(d)
+
+
+def review_report_dir(folder: Path) -> Path:
+    """Resolve the complete review, never a latest-per-filename history merge."""
+    matches = [(d, m) for d, m in _recorded_rounds(folder)
+               if "deep/final.json" in m["dependencies"] or "regression/plan.json" in m["dependencies"]]
+    if not matches:
+        return folder
+    if len(matches) != 1 or any(p.name not in SKIP_NAMES for p in folder.glob("*.md")):
+        raise ValueError("Mixed active and archived reports or ambiguous review archive.")
+    directory, manifest = matches[0]
+    _check_archive_set(directory, manifest)
+    return directory
+
+
+def has_unchanged_archive(folder: Path) -> bool:
+    """A closed, unchanged comparison can be archived without opening round 0."""
+    path = folder / "regression" / "plan.json"
+    if not path.is_file() or (folder / "regression").is_symlink():
+        return False
+    directory = review_report_dir(folder)
+    return directory != folder and _round_manifest(directory).get("unchanged_regression_plan_sha256") == _archive_hash(path)
+
+
+def _recover_archive(folder: Path) -> None:
+    """Restore a pending move without replacing any intervening edits."""
+    import secrets
+    pending = folder / "history" / ".pending-archive"
+    if not pending.exists() and not pending.is_symlink():
+        return
+    record = _round_manifest(pending, pending=True)
+    metadata = {".round-sequence", "manifest.json", "manifest.sha256"}
+    for moved in list(pending.iterdir()):
+        if moved.name in metadata:
+            continue
+        if not moved.match("*.md") or _archive_hash(moved) != record["files"].get(moved.name):
+            raise ValueError(f"Archive recovery needs manual inspection. Preserve {pending} and {folder}.")
+        original = folder / moved.name
+        # Both directories are on the same filesystem. An exclusive link also
+        # permits recovery after interruption between this operation and unlink.
+        if original.is_symlink() or (original.exists() and not original.samefile(moved)):
+            raise ValueError(f"Archive interrupted. Preserve both {original} and {moved} and reconcile before retry.")
+        if not original.exists():
+            os.link(moved, original)
+        moved.unlink()
+    if not record["files"].keys() <= {p.name for p in folder.glob("*.md") if p.is_file() and not p.is_symlink()}:
+        raise ValueError(f"Missing files during recovery. Reconcile {pending} and {folder} before retry.")
+    # Retire the intact journal before removing only our own control files.
+    retired = pending.with_name(".archive-recovered-" + secrets.token_hex(12))
+    pending.rename(retired)
+    for name in metadata:
+        (retired / name).unlink()
+    retired.rmdir()
+
+
+def _publish_archive(folder: Path, label: str, record: dict) -> Path:
+    """Stage an intact journal, move and verify the reports, then publish by rename."""
+    import tempfile
+    history = folder / "history"
+    sequence = 1 + max((_round_order(p)[0] for p in history.glob("round_*")
+                        if p.is_dir() and not p.is_symlink()), default=0)
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
+    suffix = f"_{re.sub(r'[^A-Za-z0-9_-]+', '_', label)}" if label else ""
+    base = f"round_{stamp}{suffix}"
+    dest = history / base
+    counter = 2
+    while dest.exists() or dest.is_symlink():
+        dest = history / f"{base}_{counter}"
+        counter += 1
+    pending = history / ".pending-archive"
+    record.update(schema=1, run=folder.name, round=dest.name, sequence=sequence, label=label)
+    with tempfile.TemporaryDirectory(dir=history, prefix=".archive-start-") as tmp:
+        stage = Path(tmp) / "journal"
+        stage.mkdir()
+        write_text_atomic(stage / ".round-sequence", f"{sequence}\n")
+        write_text_atomic(stage / "manifest.json", json.dumps(record, indent=2, sort_keys=True) + "\n")
+        write_text_atomic(stage / "manifest.sha256", _archive_hash(stage / "manifest.json") + "\n")
+        stage.rename(pending)
+    try:
+        for name, digest in record["files"].items():
+            src = folder / name
+            if _archive_hash(src) != digest:
+                raise ValueError(f"Changed during archival: {src}")
+            src.rename(pending / name)
+        if _round_manifest(pending, pending=True) != record:
+            raise ValueError("Pending archive metadata changed before publication.")
+        _check_archive_set(pending, record)
+        if record.get("sources_verified"):
+            for path, digest in record["sources"].items():
+                if _archive_hash(Path(path)) != digest:
+                    raise ValueError(f"Source changed during archival: {path}")
+        if any(p.name not in record["kept_files"] for p in folder.glob("*.md")):
+            raise ValueError("Reports changed during archival.")
+        pending.rename(dest)
+    except BaseException:
+        _recover_archive(folder)
+        raise
+    return dest
+
+
+def _unchanged_convergence(deep: Path, plan: dict, verified: dict) -> None:
+    from ms_review import read
+    if verified.get("coherent") is False:
+        raise ValueError("Editorial conflicts unresolved. Use --label reviewed.")
+    if verified.get("direction") == "hold":
+        raise ValueError("Scientific direction unresolved. Use --label reviewed.")
+    if (verified.get("comprehension") or {}).get("verdict") != "pass":
+        raise ValueError("Whole-manuscript comprehension did not pass. Use --label reviewed.")
+    # An eligible alternate thesis cannot repair an unsupported assertion in
+    # the unchanged manuscript. Include failed challenges and inherited holds.
+    claims = read(deep / "claims.json")["claims"]
+    blocked = {k.split(":")[1] for k in verified["unresolved"] + verified["dropped"]
+               if k.startswith(("claim:", "challenge:"))}
+    if plan["schema"] >= 6:
+        blocked.update(set(claims) - set(read(deep / "final.json")["verified_claims"]))
+    retained = sorted(k for k in blocked if any(
+        plan["blocks"][b]["tier"] in ("main", "supplement") for b in claims[k]["blocks"]))
+    if retained:
+        raise ValueError(f"Scientific checks unresolved for {retained}. Use --label reviewed.")
+
+
+def _unchanged_cards(folder: Path, reports: list[Path], plan: dict | None) -> dict[str, str]:
+    """Record structured dispositions, never infer completion from an approval or a log sentence."""
+    from ms_regression import load
+    from ms_review import read, receipts
+    cards = {card["id"]: card["fields"] for path in reports for card in parse_report(path)["cards"]}
+    resolved = {key: "rejected" for key, fields in cards.items() if card_status(fields) == "rejected"}
+    root = folder / "regression"
+    proof = folder / "deep" / "receipts.json"
+    if plan and proof.is_file():
+        # verify_archive already checked receipts on a planned unchanged synthesis.
+        # A review-only decision may also explicitly decline or defer all moves.
+        if not (root / "plan.json").is_file():
+            receipts(proof.parent, plan, proof)
+        for key, item in read(proof).items():
+            if item["state"] not in ("deferred", "rejected"):
+                raise ValueError(f"{key}: an applied transfer requires a revision comparison.")
+            resolved.setdefault(key, item["state"])
+    if cards.keys() - resolved.keys() and (root / "reassessment.json").is_file():
+        # verify_archive checked the planned experiment roster, actual outcomes,
+        # audit and approved decision. Matching an ID alone cannot settle an edit.
+        requested = load(root, "plan.json")["position"]["experiments"]
+        results = read(root / "reassessment.json")["assessment"]["results"]
+        analyses = {"verify_experiment", "sensitivity_check", "false_falsification_check", "leakage_audit",
+                    "external_validation", "mechanistic_analysis", "baseline_benchmark", "ablation_study",
+                    "boundary_failure_analysis", "scaling_case_study", "optional_external_experiment",
+                    "compute_verification", "new_analysis", "rebuttal_experiment", "novelty_analysis",
+                    "rescue_candidate"}
+        done = {key for key in requested if key in cards and key not in resolved
+                and _unquote_token(cards[key]["Category"]) in analyses
+                and results[key]["outcome"] != "NOT_RUN" and results[key]["verified"] is True}
+        for key in done:
+            if set(parse_dependencies(cards[key]["Depends On"])) <= done:
+                resolved[key] = "verified experiment"
+    pending = sorted(cards.keys() - resolved.keys())
+    if pending:
+        raise ValueError(f"Unchanged manuscript has unresolved cards: {pending}. "
+                         "Record actual author decisions or use --label reviewed.")
+    return resolved
+
+
+def _standalone_disposition(args, reports: list[Path], label: str) -> dict:
+    """Only explicit paths authorise live source reads outside the report set."""
+    manuscripts = _authorised_inputs(getattr(args, "manuscript", []), "--manuscript")
+    external = _authorised_inputs(getattr(args, "external", []), "--external")
+    supplied = manuscripts + external
+    if len(set(supplied)) != len(supplied):
+        raise ValueError("Repeated source in archive disposition.")
+    records = _inventory_records(reports, manuscripts, external)
+    for path, row in zip(reports, records):
+        if not row["valid"] or row["drifted_files"] or row["external_status"] == "stale":
+            raise ValueError(f"Invalid or stale report {path.name}. Check inventory --strict before disposition.")
+    active = {card["id"]: parse_dependencies(card["fields"]["Depends On"])
+              for row in records for card in row["cards"] if card_status(card["fields"]) != "rejected"}
+    if dependency_cycle({k: [v for v in deps if v in active] for k, deps in active.items()}):
+        raise ValueError("Active dependency cycle. Check inventory --strict.")
+    matched = set().union(*(row["matched_paths"] for row in records))
+    cited = set().union(*(row["matched_external"] for row in records))
+    if (manuscripts and matched != set(manuscripts)) or (external and cited != set(external)) or _scope_errors(records):
+        raise ValueError("Unmatched or mixed manuscript or external source. Check inventory --strict.")
+    missing = (not manuscripts or any(row["external_status"] == "unchecked" for row in records))
+    if missing and (label == "rejected" or supplied):
+        raise ValueError("Supply --manuscript and any --external sources to verify this disposition.")
+    hashes = {**records[0]["live_hashes"], **records[0]["external_hashes"]}
+    return dict(sources_verified=not missing, sources={str(p): digest for p, digest in hashes.items()})
+
+
+def _archive_round(args: argparse.Namespace) -> dict:
+    from ms_lifecycle import planning_lock
+    from ms_regression import verify_archive
+    from ms_review import close, load_plan
+    folder = resolve_path(args.reports_dir, "--reports-dir")
+    if not folder.is_dir():
+        raise ValueError(f"Reports directory not found: {folder}")
+    history = folder / "history"
+    if history.is_symlink():
+        raise ValueError(f"Refusing linked archive directory {history}")
+    if (history / ".pending-archive").exists() or (history / ".pending-archive").is_symlink():
+        with planning_lock(history):
+            _recover_archive(folder)
+    only = getattr(args, "only", []) or []
+    if only and args.keep_file:
+        raise ValueError("Cannot combine --only and --keep-file.")
+    available = {p.name: p for p in folder.glob("*.md")}
+    if only:
+        names = set()
+        for item in only:
+            p = Path(item)
+            if p.parent != Path(".") and resolve_path(p.parent, "--only") != folder:
+                raise ValueError(f"--only path '{item}' is outside --reports-dir '{folder}'.")
+            if p.name not in available:
+                raise ValueError(f"--only file '{item}' not found among active *.md files in {folder}.")
+            names.add(p.name)
+    else:
+        keep = {"DEFERRED_BACKLOG.md"} | {Path(k).name for k in args.keep_file or []}
+        names = set(available) - keep
+    label = (args.label or "").strip().casefold()
+    disposition = label in {"reviewed", "rejected", "converged"}
+    dependencies = _archive_dependencies(folder)
+    deep = folder / "deep"
+    reviewed = "deep/plan.json" in dependencies
+    comparison = "regression/plan.json" in dependencies
+    if reviewed and "deep/final.json" not in dependencies:
+        raise ValueError("Finish the review before archiving its reports.")
+    if not reviewed and "deep/final.json" in dependencies:
+        raise ValueError("Missing review plan.")
+    if _standalone_state(folder) == "pending":
+        raise ValueError("Finish or explicitly cancel the pending standalone review.")
+    if (reviewed or comparison or disposition) and set(available) - names - {"DEFERRED_BACKLOG.md"}:
+        raise ValueError("Archive the complete report and log set together.")
+    digests = {name: _archive_hash(available[name]) for name in sorted(names)}
+    record = dict(files=digests, kept_files=sorted(set(available) - names), dependencies=dependencies)
+    compared = verify_archive(folder, label)
+    reports = [available[n] for n in digests if n not in SKIP_NAMES]
+    abandoned = "regression/abandoned.json" in dependencies
+    if reviewed:
+        plan = load_plan(deep, live=not (compared or abandoned))
+        verified = close(deep, plan, check_only=True, historical=(label == "reviewed"))
+        if not compared and label == "converged":
+            _unchanged_convergence(deep, plan, verified)
+        record.update(review_schema=plan["schema"], sources={s["path"]: s["sha256"] for s in plan["sources"]},
+                      sources_verified=not (compared or abandoned), historical_only=verified.get("historical_only", False))
+    elif label == "converged" and not (compared or (comparison and "EXPERIMENT_LOG.md" in digests)):
+        raise ValueError("Convergence requires a verified review or comparison. Use --label reviewed.")
+    elif reports:
+        # Keep selective maintenance available for malformed legacy files.
+        # Plain notes in a flat directory do not constitute a report disposition.
+        supplied = getattr(args, "manuscript", []) or getattr(args, "external", [])
+        if disposition or supplied or (not only and ((folder / "run_meta.json").exists() or
+                any(read_text_utf8(p).lstrip().startswith("---") for p in reports))):
+            record.update(_standalone_disposition(args, reports, label))
+    if label == "converged" and not compared and reports:
+        record["card_dispositions"] = _unchanged_cards(folder, reports, plan if reviewed else None)
+    if label == "rejected":
+        statuses = {card_status(card["fields"]) for path in reports for card in parse_report(path)["cards"]}
+        if statuses != {"rejected"}:
+            raise ValueError("A rejected disposition requires at least one rejection and no active cards.")
+    if comparison and not (compared or abandoned):
+        record["unchanged_regression_plan_sha256"] = dependencies["regression/plan.json"]
+    result = dict(reports_dir=str(folder), archive_dir=None, moved_files=list(digests), kept_files=record["kept_files"])
+    if not names:
+        return result
+    if (reviewed or comparison) and review_report_dir(folder) != folder:
+        raise ValueError("This review is already archived. Use a fresh run.")
+    record["check_version"] = "0.23.0"
+    if "sources_verified" in record:
+        result["sources_verified"] = record["sources_verified"]
+    if record.get("historical_only"):
+        result["historical_only"] = True
+    history.mkdir(exist_ok=True)
+    with planning_lock(history):
+        result["archive_dir"] = str(_publish_archive(folder, args.label, record))
+    return result
+
+
 def cmd_archive_round(args: argparse.Namespace) -> int:
     try:
-        rdir = resolve_path(args.reports_dir, "--reports-dir")
-    except ValueError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 1
-    if not rdir.is_dir():
-        print(f"ERROR: Reports directory not found: {rdir}", file=sys.stderr)
-        return 1
-    if (rdir/"deep"/"plan.json").is_file() and not (rdir/"deep"/"final.json").is_file():
-        print("ERROR: Finish the review before archiving its reports.", file=sys.stderr)
-        return 1
-    # Comparison records live outside the active reports. A frozen review alone
-    # cannot certify a revised draft. Preserve read-only and no-change archives.
-    try:
-        from ms_regression import verify_archive
-        compared = verify_archive(rdir, (args.label or "").strip().casefold())
-        if not compared and (rdir/"deep"/"plan.json").is_file() and (args.label or "").strip().casefold()=="converged":
-            from ms_review import close, load_plan, location
-            deep = location(str(rdir))
-            plan = load_plan(deep, live=False)
-            if plan["schema"] >= 3:
-                verified = close(deep, load_plan(deep), check_only=True)
-                if verified.get("coherent") is False:
-                    raise ValueError("Editorial conflicts unresolved. Use --label reviewed.")
-                if verified.get("direction")=="hold":
-                    raise ValueError("Scientific direction unresolved. Use --label reviewed.")
-                if verified["comprehension"]["verdict"] != "pass":
-                    raise ValueError("Whole-manuscript comprehension did not pass. Use --label reviewed.")
+        data = _archive_round(args)
     except (ValueError, KeyError, TypeError, IndexError, RuntimeError, AttributeError, OSError) as exc:
         print(f"ERROR: Cannot record convergence or archive the revision. {exc}", file=sys.stderr)
         return 1
-    only_raw = getattr(args, "only", None) or []
-    keep_raw = args.keep_file or []
-    if only_raw and keep_raw:
-        print("ERROR: Cannot combine --only and --keep-file.", file=sys.stderr)
-        return 1
-    if only_raw:
-        available_md = {p.name: p for p in rdir.glob("*.md") if p.is_file()}
-        only_names: list[str] = []
-        for raw_item in only_raw:
-            if not str(raw_item).strip():
-                print("ERROR: --only cannot contain empty file names.", file=sys.stderr)
-                return 1
-            op = Path(raw_item)
-            try:
-                op_parent_resolved = op.parent.resolve() if op.parent != Path(".") else None
-            except (OSError, RuntimeError) as exc:
-                print(f"ERROR: Invalid --only path '{raw_item}': {exc}", file=sys.stderr)
-                return 1
-            if op_parent_resolved is not None and op_parent_resolved != rdir:
-                print(f"ERROR: --only path '{raw_item}' is outside --reports-dir '{rdir}'.", file=sys.stderr)
-                return 1
-            if op.name not in available_md:
-                print(f"ERROR: --only file '{raw_item}' not found among active *.md files in {rdir}.", file=sys.stderr)
-                return 1
-            if op.name not in only_names:
-                only_names.append(op.name)
-        only_set = set(only_names)
-        to_move = sorted(available_md[n] for n in only_set)
-        keep_set = set(available_md) - only_set
+    moved = data["moved_files"]
+    if moved:
+        lines = [f"Archived {len(moved)} report/log file(s) to {data['archive_dir']}"] + [f"  - {m}" for m in moved]
+        if data.get("sources_verified") is False:
+            lines.append("The original live sources were not reverified.")
+        if data.get("historical_only"):
+            lines.append("Historical record only. This confers no current approval.")
     else:
-        keep_set = {Path(k).name for k in keep_raw}
-        to_move = sorted(p for p in rdir.glob("*.md") if p.is_file() and p.name not in keep_set)
-    if not to_move:
-        data = {"reports_dir": str(rdir), "archive_dir": None, "moved_files": [], "kept_files": sorted(keep_set)}
-        emit(data, args.json, [f"No report/log files to archive in {rdir}."])
-        return 0
-
-    ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
-    suffix = f"_{re.sub(r'[^A-Za-z0-9_-]+', '_', args.label)}" if args.label else ""
-    hist_root = rdir / "history"
-    if hist_root.is_symlink():
-        print(f"ERROR: Refusing linked archive directory {hist_root}", file=sys.stderr)
-        return 1
-    hist_root.mkdir(parents=True, exist_ok=True)
-    sequence = 1 + max((_round_order(p)[0] for p in hist_root.glob("round_*")
-                        if p.is_dir() and not p.is_symlink()), default=0)
-    base_name = f"round_{ts}{suffix}"
-    dest = hist_root / base_name
-    counter = 2
-    while True:
-        try:
-            dest.mkdir(parents=False, exist_ok=False)
-            break
-        except FileExistsError:
-            dest = hist_root / f"{base_name}_{counter}"
-            counter += 1
-
-    write_text_atomic(dest / ".round-sequence", f"{sequence}\n")
-    moved: list[str] = []
-    for p in to_move:
-        shutil.move(str(p), str(dest / p.name))
-        moved.append(p.name)
-
-    data = {"reports_dir": str(rdir), "archive_dir": str(dest), "moved_files": moved, "kept_files": sorted(keep_set)}
-    lines = [f"Archived {len(moved)} report/log file(s) to {dest}"] + [f"  - {m}" for m in moved]
-    if keep_set:
-        lines.append(f"Kept active: {sorted(keep_set)}")
+        lines = [f"No report/log files to archive in {data['reports_dir']}."]
+    if data["kept_files"]:
+        lines.append(f"Kept active: {data['kept_files']}")
     emit(data, args.json, lines)
     return 0
 
@@ -1444,10 +2092,10 @@ def _default_global_config() -> Path:
 
 def _default_global_config_path() -> Path:
     if "MS_STUDIO_GLOBAL_CONFIG" in os.environ:
-        env_override = os.environ["MS_STUDIO_GLOBAL_CONFIG"].strip()
-        if not env_override:
+        env_override = os.environ["MS_STUDIO_GLOBAL_CONFIG"]
+        if not env_override.strip():
             raise ValueError("MS_STUDIO_GLOBAL_CONFIG environment variable is set but empty.")
-        return Path(os.path.abspath(env_override))
+        return absolute_path(env_override, "MS_STUDIO_GLOBAL_CONFIG")
     return _default_global_config()
 
 
@@ -1456,10 +2104,13 @@ def _load_config_file(path: Path | None) -> dict[str, bool]:
         return {}
     if path.is_symlink() and not path.exists():
         raise ValueError(f"Broken symlink at config path: {path}")
-    if path.exists() and not path.is_file():
-        raise ValueError(f"Config path is not a regular file: {path}")
-    if not path.exists():
+    resolve_path(path, "config path")
+    try:
+        path.stat()
+    except FileNotFoundError:
         return {}
+    if not path.is_file():
+        raise ValueError(f"Config path is not a regular file: {path}")
 
     def unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         values: dict[str, Any] = {}
@@ -1493,6 +2144,7 @@ def _validate_reports_dir(
         return
     if reports_dir.is_symlink() and not reports_dir.exists():
         raise ValueError(f"Broken symlink at {flag}: {reports_dir}")
+    resolve_path(reports_dir, flag)
     if reports_dir.exists() and not reports_dir.is_dir():
         raise ValueError(f"{flag} is not a directory: {reports_dir}")
     if require_parent and not reports_dir.exists() and not reports_dir.parent.is_dir():
@@ -1543,8 +2195,8 @@ def cmd_init_run(args: argparse.Namespace) -> int:
     if str(args.reports_root).strip() == "":
         print("ERROR: --reports-root cannot be empty.", file=sys.stderr)
         return 1
-    raw_root = Path(os.path.abspath(args.reports_root))
     try:
+        raw_root = absolute_path(args.reports_root, "--reports-root")
         _validate_reports_dir(raw_root, require_parent=True, flag="--reports-root")
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -1576,6 +2228,7 @@ def cmd_init_run(args: argparse.Namespace) -> int:
             counter += 1
 
     meta = {
+        "records_schema": 2,
         "run_id": run_id,
         "started_at": ts_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "agent": agent,
@@ -1606,14 +2259,23 @@ def _effective_config(global_path: Path, reports_dir: Path | None) -> dict[str, 
     parent_entries: list[tuple[Path, dict[str, bool]]] = []
     if reports_dir is not None:
         has_run_meta = (reports_dir / "run_meta.json").is_file()
-        seen_parents: set[str] = set()
-        for parent_dir in (reports_dir.parent, reports_dir.resolve().parent):
-            if has_run_meta or parent_dir.name == "manuscript_reports":
-                pkey = os.path.abspath(parent_dir)
-                if pkey not in seen_parents:
-                    seen_parents.add(pkey)
-                    p_cfg = Path(pkey) / "studio_config.json"
-                    parent_entries.append((p_cfg, _load_config_file(p_cfg)))
+        # A run link can have two distinct parents with independent
+        # policies. Also resolve the link's *container*, which may itself
+        # be reached through a link/.. hop or an alternate spelling.
+        seen_parents: set[Path] = set()
+        physical = resolve_path(reports_dir, "--reports-dir")
+        parents = [physical.parent]
+        if reports_dir.name != "..":
+            parents.insert(0, reports_dir.parent)
+        for parent_dir in parents:
+            resolved = resolve_path(parent_dir, "reports parent")
+            if resolved in seen_parents:
+                continue
+            if (has_run_meta or is_named_directory(parent_dir, "manuscript_reports")
+                    or is_named_directory(resolved, "manuscript_reports")):
+                seen_parents.add(resolved)
+                p_cfg = parent_dir / "studio_config.json"
+                parent_entries.append((p_cfg, _load_config_file(p_cfg)))
 
     merged_p_ov: dict[str, bool] = {}
     for k in DEFAULT_STUDIO_CONFIG:
@@ -1705,28 +2367,27 @@ def enforce_manuscript_write_lock(
         raise ValueError("--reports-dir cannot be empty.")
     if dry_run:
         return True, []
-    gpath = Path(os.path.abspath(global_config)) if global_config else None
+    gpath = absolute_path(global_config, "--global-config") if global_config else None
     candidate_rdirs: list[Path] = []
     seen: set[str] = set()
 
     def _add(p: Path) -> None:
-        key = os.path.abspath(p)
-        if key not in seen:
-            seen.add(key)
-            candidate_rdirs.append(Path(key))
+        logical = absolute_path(p, "reports directory")
+        # Never deduplicate by resolved run alone. Two links can impose
+        # distinct parent locks on the same physical run.
+        if str(logical) not in seen:
+            seen.add(str(logical))
+            candidate_rdirs.append(logical)
 
     if reports_dir is not None:
         _add(Path(reports_dir))
     for extra in (extra_reports_dirs or []):
-        if extra.exists() or extra.is_symlink():
-            _add(extra)
+        _add(extra)
     for tp in target_paths:
-        raw_parent = Path(os.path.abspath(tp)).parent
-        res_parent = tp.resolve().parent
+        raw_parent = absolute_path(tp, "manuscript target").parent
+        res_parent = resolve_path(tp, "manuscript target").parent
         for parent in (raw_parent, res_parent):
-            cand = parent / "manuscript_reports"
-            if cand.exists() or cand.is_symlink():
-                _add(cand)
+            _add(parent / "manuscript_reports")
 
     if not candidate_rdirs:
         allowed, _, lines = check_write_allowed("manuscript", gpath, None)
@@ -1747,8 +2408,8 @@ def cmd_config(args: argparse.Namespace) -> int:
         print("ERROR: --global-config cannot be empty.", file=sys.stderr)
         return 1
     try:
-        global_path = Path(os.path.abspath(args.global_config)) if args.global_config else _default_global_config_path()
-        reports_dir = Path(os.path.abspath(args.reports_dir)) if args.reports_dir else None
+        global_path = absolute_path(args.global_config, "--global-config") if args.global_config else _default_global_config_path()
+        reports_dir = absolute_path(args.reports_dir, "--reports-dir") if args.reports_dir else None
 
         if args.config_cmd == "set":
             if args.read_only and args.allow_all:
@@ -1854,8 +2515,8 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
 
     if raw_root:
         try:
-            root_p = Path(raw_root).resolve()
-        except (OSError, RuntimeError) as exc:
+            root_p = resolve_path(raw_root, "--reports-root")
+        except (ValueError, OSError, RuntimeError) as exc:
             print(f"ERROR: Invalid --reports-root path '{raw_root}': {exc}", file=sys.stderr)
             return 1
         if not root_p.is_dir():
@@ -1864,14 +2525,11 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
         for child in sorted(root_p.iterdir()):
             if child.is_dir() and child.name not in SKIP_SUBDIRS:
                 has_meta = (child / "run_meta.json").is_file()
-                has_md = any(p.is_file() and p.name not in SKIP_NAMES for p in child.glob("*.md"))
+                has_md = bool(_report_files(child))
                 pending = _pending_review(child)
                 if active_only and not (has_md or pending):
                     continue
-                has_hist = (child / "history").is_dir() and any(
-                    (r.is_dir() and r.name.startswith("round_") and any(p.is_file() and p.name not in SKIP_NAMES for p in r.glob("*.md")))
-                    for r in (child / "history").iterdir()
-                )
+                has_hist = _archived_reports(child)
                 if has_meta and not has_md and not has_hist and not pending:
                     meta_obj = _load_run_meta(child)
                     lbl = meta_obj.get("label") if meta_obj is not None else None
@@ -1891,8 +2549,8 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
             print("ERROR: --run path cannot be empty.", file=sys.stderr)
             return 1
         try:
-            rp = Path(rr).resolve()
-        except (OSError, RuntimeError) as exc:
+            rp = resolve_path(rr, "--run")
+        except (ValueError, OSError, RuntimeError) as exc:
             print(f"ERROR: Invalid --run path '{rr}': {exc}", file=sys.stderr)
             return 1
         if not rp.is_dir():
@@ -1909,7 +2567,16 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
     all_high_cards: list[dict[str, Any]] = []
     read_failed = False
     for rdir in run_dirs:
-        pending = _pending_review(rdir)
+        status = _run_status(rdir)
+        pending = status["pending_review"]
+        sealed_dir = None
+        sealed = None
+        roster_errors = []
+        if not pending and (rdir / "deep" / "final.json").is_file():
+            try:
+                sealed_dir, sealed = _check_review_roster(rdir)
+            except (ValueError, OSError, TypeError, KeyError) as exc:
+                roster_errors.append(f"Check the sealed review with review-status: {exc}")
         meta = _load_run_meta(rdir) or {}
         run_id = str(meta.get("run_id") or rdir.name)
         agent = str(meta.get("agent") or "unknown")
@@ -1918,15 +2585,17 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
 
         # Merge latest report per filename across archived rounds (oldest->newest) and active reports
         # so staged Wave-1 + Wave-2 /ms-studio runs compare all specialist reports without double-counting.
-        active_mds = sorted(p for p in rdir.glob("*.md") if p.is_file() and p.name not in SKIP_NAMES)
+        active_mds = sorted(sealed) if sealed is not None else _report_files(rdir)
         by_name: dict[str, tuple[Path, str]] = {}
-        if not active_only and (rdir / "history").is_dir():
+        if sealed_dir and sealed_dir != rdir and not active_only:
+            for cp in _report_files(sealed_dir):
+                by_name[cp.name] = (cp, sealed_dir.name)
+        elif not sealed_dir and not active_only and not (rdir / "history").is_symlink() and (rdir / "history").is_dir():
             rounds = sorted((p for p in (rdir / "history").iterdir()
                              if p.is_dir() and not p.is_symlink() and p.name.startswith("round_")),
                             key=_round_order)
             for cand_round in rounds:
-                cand_mds = sorted(p for p in cand_round.glob("*.md") if p.is_file() and p.name not in SKIP_NAMES)
-                for cp in cand_mds:
+                for cp in _report_files(cand_round):
                     by_name[cp.name] = (cp, cand_round.name)
         for ap in active_mds:
             by_name[ap.name] = (ap, "__active__")
@@ -1948,19 +2617,17 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
         active_cards = 0
         invalid_files: list[str] = []
         report_errors: dict[str, list[str]] = {}
-        for rp in report_paths:
-            parsed = parse_report(rp)
+        records = _inventory_records(report_paths, [], [], sealed=sealed)
+        scope_errors = roster_errors + _scope_errors(records)
+        for rp, parsed in zip(report_paths, records):
             if not parsed["valid"]:
                 invalid_files.append(rp.name)
                 report_errors[rp.name] = parsed["errors"]
                 read_failed |= bool(parsed.get("read_error"))
                 continue
-            if pending:
+            if pending or scope_errors:
                 continue
-            # Require the same frozen inputs as well as file and scope.
-            hashes = sorted((k.replace("\\", "/"), v.lower())
-                            for k, v in parsed["frontmatter"]["manuscript_sha256"].items())
-            version = hashlib.sha256(json.dumps(hashes).encode("utf-8")).hexdigest()
+            version = parsed["version"]
             for c in parsed["cards"]:
                 flds = c["fields"]
                 st = card_status(flds)
@@ -1978,14 +2645,14 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
                     "model": model,
                     "id": c["id"],
                     "priority": pr,
-                    "category": _first_line(flds, "Category", "").strip("` "),
+                    "category": card_category(flds),
                     "target_key": tkey,
-                    "target_file": _target_file(tgt),
+                    "target_file": parsed["targets"].get(c["id"], ""),
                     "manuscript_version": version,
                     "title": c["title"],
                 }
                 if tkey not in GENERIC_TARGETS:
-                    target_hits[(_target_file(tgt), version, tkey)][str(rdir)].append(card_rec)
+                    target_hits[(card_rec["target_file"], version, tkey)][str(rdir)].append(card_rec)
                 if pr == "HIGH":
                     all_high_cards.append(card_rec)
 
@@ -1997,7 +2664,8 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
             "started_at": started_at,
             "created_at": started_at,
             "source": "pending" if pending else source,
-            "pending_review": pending,
+            **status,
+            "scope_errors": scope_errors,
             "report_errors": report_errors,
             "report_count": len(report_paths),
             "active_card_count": active_cards,
@@ -2065,8 +2733,10 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
     lines.append("")
     for warning in warnings:
         lines.append(f"**Warning** {warning}")
-    if pending_runs:
-        lines.append("Unfinished reviews excluded from target overlap: " + ", ".join(pending_runs))
+    for row in runs_summary:
+        if row["pending_review"]:
+            lines.append(_resume_hint(Path(row["run_dir"]), row))
+        lines.extend(f'{row["run_id"]}: {error}' for error in row["scope_errors"])
     lines.append("Target overlap requires matching source paths and manuscript hashes. It does not establish independent agreement.")
     if consensus_targets:
         lines.append(f"## Target overlap (flagged by >=2 runs: {len(consensus_targets)})")
@@ -2090,7 +2760,7 @@ def cmd_compare_runs(args: argparse.Namespace) -> int:
                 f"`{u['target_file'] or '(unspecified)'} · {u['manuscript_version'][:12]}` "
                 f"`{u['target_key'] or 'general'}`: {u['title']}"
             )
-    invalid_runs = [r for r in runs_summary if r["invalid_reports"]]
+    invalid_runs = [r for r in runs_summary if r["invalid_reports"] or r["scope_errors"]]
     if invalid_runs:
         lines.append("")
         lines.append(f"**Invalid reports detected across {len(invalid_runs)} run(s):**")

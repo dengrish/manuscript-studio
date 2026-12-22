@@ -22,7 +22,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2
 ## Guardrails
 
 1. **Read-Only on Manuscript Files:** Write ONLY `<run_dir>/01_lit_novelty.md` (plus optional `<run_dir>/skill_feedback/ms-novelty.md` per `report_contract.md` §5). Never edit `draft.md`, `SUPPLEMENTARY*.md`, `REFERENCES*.md`, or code.
-2. **Zero Hallucinated Citations (4-Level Faithfulness Gate):** Every recommended reference must be verified via live search/database lookup for: (1) existence, (2) exact authors/year/title/journal/DOI or preprint ID, (3) accessible URL/source, and (4) actual claim match in abstract or full text. Never cite a paper from memory alone.
+2. **Zero Hallucinated Citations (4-Level Faithfulness Gate):** Verify each recommended reference against an authorised index or source for (1) existence, (2) exact authors/year/title/journal/DOI or preprint ID, (3) accessible URL/source, and (4) actual claim match in abstract or full text. Never cite a paper from memory alone.
 3. **Truthful Novelty Framing Only:** Recommend stronger positioning, synthesis angles, or genuinely new analyses—never hype, priority overclaims, or suppression of closely related prior art.
 
 ## Procedure
@@ -37,7 +37,7 @@ Read [report_contract.md](../../shared/references/report_contract.md) (§§0–2
 ### Step 2 — Adversarial External Literature Search
 **Use relevant installed literature-search integrations first.** Follow the [literature search protocol](../../shared/references/literature.md). Check which skills, tools and indexes are accessible before choosing queries. In life sciences, use installed PubMed/NCBI Entrez discovery, PMC article lookup and bioRxiv/medRxiv version and publication links for the tasks they support. Use subject-specific integrations in other fields. Fill coverage gaps with authorised public web searches and primary sources. Never transmit unpublished claims, manuscript text or private data.
 
-Search public concepts for each claim and method. Record the date, integrations actually used, query families, access limits and any fallback in the report or assigned receipt. In coordinated work, search from the public brief first, lock the search account and only then compare it with the manuscript and bibliography.
+Search public concepts for each claim and method. Record the date, integrations actually used, query families, access limits and any fallback in the report or assigned receipt. In coordinated work, reserve the claim IDs used in the public brief. Save the first account before opening the private comparison or any external review. Return `search_access` and `searches` following [the receipt schema](../../shared/references/literature.md#search-evidence-for-coordinated-reviews). Distinguish blocked access, no match within the scope, metadata only, an inspected abstract and an inspected primary passage. Check a known item or broaden the query before interpreting an empty result. An abbreviated preview cannot verify omitted wording.
 
 - **Equivalent results:** Search through the date of review, including foundational papers, recent preprints, competing baselines and neighbouring fields under different terminology. Trace citations backwards and forwards. For each close match record the primary passage or theorem, earliest public version containing this result, any later corrections, applicable assumptions, competing explanation and the smallest defensible difference. Distinguish priority, replication, generalisation and application. Record search coverage and unresolved sources. A search miss cannot establish priority.
 - **Competing baselines:** Identify state-of-the-art methods/resources reviewers will expect cited or benchmarked against.
@@ -46,7 +46,8 @@ Search public concepts for each claim and method. Record the date, integrations 
 ### Step 3 — Build the Prior-Art Overlap Matrix & Recommendations
 1. Construct a **Prior-Art Overlap Matrix** in the report:
    `| Claim | Closest Prior Work (Author, Year, DOI/ID) | Overlap Level (Distinct in searched sources / Incremental / Previously Reported / Contradicted / Unresolved) | Differentiation Strategy |`
-2. Draft structured Recommendation Cards (`[LIT-01]`, `[LIT-02]`, ...) per [report_contract.md](../../shared/references/report_contract.md) using categories:
+2. In coordinated work, give the coordinator the specific claim and one-based receipt references for each proposed comparison or citation. Explain unresolved coverage and any evidence that resolves it. Keep priority open for abstract-only checks and negative searches. Explain what the closest work established, what this paper adds and how the difference changes a decision.
+3. Draft structured Recommendation Cards (`[LIT-01]`, `[LIT-02]`, ...) per [report_contract.md](../../shared/references/report_contract.md) using categories:
    - `add_citation` — Exact insertion target, verified bibliographic entry (DOI/URL), and 1-sentence reason it is needed.
    - `replace_secondary_citation` — Swap review/secondary citation for the verified primary source.
    - `reframe` — Concrete, truthful re-anchoring of existing results to highlight what is genuinely distinct relative to closest prior work (e.g., broader scope, stronger mechanistic resolution, overturning an assumption, unifying two separate literatures).

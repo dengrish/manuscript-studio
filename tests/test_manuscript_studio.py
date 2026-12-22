@@ -839,7 +839,7 @@ Original note 2 citing [3].
             self.assertIn("## Online Methods", new_draft)
             self.assertIn("Methods cite [3] and use Supplementary Note 2.", new_draft)
             # Inline code and CI interval untouched!
-            self.assertIn("code `arr[1]`, interval CI [1, 3], then [1, 2]", new_draft)
+            self.assertIn("code `arr[1]`, interval CI [1, 3], then [2, 1]", new_draft)
             # Shared-bib Supplement updated cleanly without touching note headings
             new_supp = supp.read_text(encoding="utf-8")
             self.assertIn("Original note 1 citing [2].", new_supp)
@@ -1225,7 +1225,7 @@ See Fig. 1a, b and supplementary Fig. 1. Compute cost was $5 per genome (max=$10
 
 | Metric | Expr |
 |---|---|
-| Pipe in code | ``a | b`` |
+| Pipe in code | ``a \\| b`` |
 
 <!-- FIGURE-PLACEHOLDER: Fig. 1 | status: pending-render -->
 **Fig. 1 | Speedup across cohorts.**
@@ -1470,11 +1470,11 @@ recommendation_count: 1
 ### [CON-01] Pending figure placeholder check
 - **Priority:** LOW
 - **Category:** `pending_figure_placeholder`
-- **Target:** `draft.md :: Fig. 2a`
+- **Target:** `a/draft.md :: Fig. 2a`
 - **Status:** `proposed`
 - **Depends On:** `none`
 - **Potential Conflicts:** `none`
-- **Evidence & Rationale:** `draft.md:45` still contains `<!-- FIGURE-PLACEHOLDER: Fig. 2 | status: pending-render -->` awaiting render.
+- **Evidence & Rationale:** `a/draft.md:45` still contains `<!-- FIGURE-PLACEHOLDER: Fig. 2 | status: pending-render -->` awaiting render.
 - **Action:** Render via `/ms-figures render` when text locks.
 - **Self-Review Check:** `VERIFIED` — line 45 confirmed.
 
@@ -2818,7 +2818,7 @@ recommendation_count: 1
                                     opt for a in n_p._actions for opt in a.option_strings if opt.startswith("--")
                                 }
 
-        cmd_re = re.compile(r'report_tools\.py["\']?\s+([a-z-]+(?:\s+(?:show|check|set))?)((?:[^\n`]|\\\n)*)')
+        cmd_re = re.compile(r'(?:report_tools\.py|\$TOOLS)["\']?[ \t]+([a-z-]+(?:\s+(?:show|check|set))?)((?:[^\n`]|\\\n)*)')
         docs_to_check = [(sname, PLUGIN_ROOT / "skills" / sname / "SKILL.md") for sname in EXPECTED_SKILLS]
         docs_to_check.append(("report_contract.md", PLUGIN_ROOT / "shared" / "references" / "report_contract.md"))
         docs_to_check.append(("README.md", PLUGIN_ROOT / "README.md"))
@@ -3420,7 +3420,7 @@ class TestV091AuditHardening(unittest.TestCase):
             (run_dir / "11_open_review.md").write_text(
                 f"---\nskill: ms-open\ngenerated_at: \"2026-12-09T04:00:00Z\"\nmanuscript_files:\n  - draft.md\n"
                 f"manuscript_sha256:\n  draft.md: \"{sha}\"\ntarget_venue: \"Nature\"\nself_review_status: PASSED\n"
-                f"recommendation_count: 0\n---\n\n## Self-Review Audit Log\n- Checked 0.\n",
+                f"recommendation_count: 0\n---\n\n## Recommendations\nNo changes recommended.\n\n## Self-Review Audit Log\n- **Verifier:** fixture-reviewer\n- Checked 0.\n",
                 encoding="utf-8",
             )
             cp_parent = run_cli("inventory", "--reports-dir", str(reports_root), "--json")
@@ -5851,7 +5851,7 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
             self.assertEqual(len(ren_data["placeholder_citation_warnings"]), 1)
             self.assertIn("unremapped bracketed number '[2]'", ren_data["placeholder_citation_warnings"][0])
             new_d = d.read_text(encoding="utf-8")
-            self.assertIn("Phase 1 [1], Fig. 1 [1, 2], and Borzoi-4 [1, 2]", new_d)
+            self.assertIn("Phase 1 [1], Fig. 1 [2, 1], and Borzoi-4 [2, 1]", new_d)
             self.assertIn("AUROC 88 [82, 94] and median 2 [0–5]", new_d)
             self.assertIn("reconciling ref. [1]; code `ref[2]` and `axes[2]`; interval `[2.1%, 37.5%]`", new_d)
             self.assertIn("**Draft legend:** **a**, Summary [1].", new_d)
@@ -5992,7 +5992,7 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
             new_s = s.read_text(encoding="utf-8")
             self.assertIn("cites [1], Supplementary Note 1 (Supplementary Note 1.1; Section 1.1)", new_d)
             self.assertIn("Supplementary Table 1 (`Table_2_raw.csv`; unlike Gayoso et al.'s Supplementary Table 2)", new_d)
-            self.assertIn("Supplementary Notes 1–2", new_d)
+            self.assertIn("Supplementary Notes 2 and 1", new_d)
             self.assertIn("### 1.1 Beta sub-analysis", new_s)
             self.assertIn("Beta details in Section 1.1 and Supplementary Table 1.", new_s)
             # Reordered TOC, GFM index rows, table captions+attached tables, and Note blocks!
@@ -6123,8 +6123,8 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
             self.assertIn("Supplementary Notes 1.1 and 1.2, Sections 1.1 and 1.2, and Gayoso et al.'s Section 2.1", nd)
             self.assertIn("[Table S1](tables/Table S3.csv)", nd)
             self.assertIn("![img](figs/Table S2.png)", nd)
-            self.assertIn("Tables S1–S3", nd)
-            self.assertIn("Supplementary Tables 1 and 3 show effects.", nd)
+            self.assertIn("Tables S1, S3, and S2", nd)
+            self.assertIn("Supplementary Tables 3 and 1 show effects.", nd)
             # Fenced code block NOT reordered; HTML comments preserved; GFM rows reordered cleanly without gluing lines!
             self.assertIn("```markdown\n- **Supplementary Note 2 |** Fenced demo B\n- **Supplementary Note 1 |** Fenced demo A\n```", ns)
             self.assertIn("<!-- keep-between-comment -->", ns)
@@ -6323,7 +6323,7 @@ class TestEvolutionM1M2Hardening(unittest.TestCase):
             dl_after = d_lst.read_text(encoding="utf-8")
             sl_after = s_lst.read_text(encoding="utf-8")
             # Range + conjunction list fully remapped ({4:1, 1:2, 2:3, 3:4, 5:5})
-            self.assertIn("First Supplementary Table 1, then (Supplementary Tables 1–3) and Supplementary Table 4.", dl_after)
+            self.assertIn("First Supplementary Table 1, then (Supplementary Tables 2–3 and 1) and Supplementary Table 4.", dl_after)
             # Dotted subsections + S-prefix + §2.1 remapped ({2:1, 3:2, 1:3}) while prose decimals after comma stay intact
             self.assertIn("Supplementary Notes 1.1 and 2.1, Notes S1.1 and S2.1, see §1.1, then Supplementary Note 3.", dl_after)
             self.assertIn("In Supplementary Note 1.1, 0.05 was used and in Supplementary Note 3.2, 2.5 mg/kg was given.", dl_after)
@@ -7097,9 +7097,18 @@ class TestWholePluginHardeningAudit(unittest.TestCase):
             hist.mkdir()
             (hist / "round_20261213_120000_w1").symlink_to(root / "does_not_exist")
             with mock.patch.object(ms_reports.datetime, "datetime", _FixedDateTime):
-                cp_ok = run_cli(
-                    "archive-round", "--reports-dir", str(rdir), "--only", str(sym_inside), "--label", "w1", "--json"
-                )
+                def selective_archive():
+                    return run_cli(
+                        "archive-round", "--reports-dir", str(rdir), "--only", str(sym_inside), "--label", "w1", "--json"
+                    )
+                blocked = selective_archive()
+                self.assertEqual(blocked.returncode, 1)
+                self.assertIn("linked", blocked.stderr)
+                self.assertTrue(sym_inside.is_symlink())
+                self.assertEqual(real_rep.read_bytes(), b"# Report 1\n")
+                sym_inside.unlink()
+                sym_inside.write_bytes(real_rep.read_bytes())
+                cp_ok = selective_archive()
             self.assertEqual(cp_ok.returncode, 0, cp_ok.stdout + cp_ok.stderr)
             arc = json.loads(cp_ok.stdout)
             self.assertTrue(arc["archive_dir"].endswith("round_20261213_120000_w1_2"))
@@ -8007,7 +8016,7 @@ class TestExternalReviewIngest(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            cp_inv = run_cli("inventory", "--reports-dir", str(rdir), "--manuscript", str(draft), "--strict", "--json")
+            cp_inv = run_cli("inventory", "--reports-dir", str(rdir), "--manuscript", str(draft), "--external", str(ext_file), "--strict", "--json")
             self.assertEqual(cp_inv.returncode, 0, cp_inv.stdout + cp_inv.stderr)
             inv = json.loads(cp_inv.stdout)
             self.assertEqual(inv["stale_reports"], [])
@@ -8085,7 +8094,7 @@ class TestExternalReviewIngest(unittest.TestCase):
             rel: json.loads((PLUGIN_ROOT / rel).read_text(encoding="utf-8"))["version"]
             for rel in ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json")
         }
-        self.assertEqual(set(versions.values()), {"0.22.0"}, f"Manifest version mismatch: {versions}")
+        self.assertEqual(set(versions.values()), {"0.23.0"}, f"Manifest version mismatch: {versions}")
 
     def test_whole_manuscript_gate_contract_and_documented_examples(self) -> None:
         import ms_comprehension as story

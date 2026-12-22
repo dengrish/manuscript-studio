@@ -6,7 +6,11 @@ All paths below are relative to `deep/`. The coordinator keeps source keys and a
 
 ## Before dispatch
 
-Alongside `story.json`, prepare `advance.json`. Record the most defensible account, including uncertainty, before collecting answers. Reference main-text blocks. Identify the original title and abstract with exact text, without adding cues. For Figure 1 use a frozen `--evidence` file ID with an optional verbatim caption, or `{"text":"…"}` for a complete in-text diagram or table. A caption, description or placeholder alone cannot substitute for a visual. Supply only the actual figure with its caption, never raw build notes, paths or access to the entire evidence file. For schema 5 and later copy the complete title line including its Markdown and the entire abstract body, preserving paragraph breaks and all display equations, including opening or closing delimiters. Keep adjacent captions distinct. A confirmed range cannot cut a display in half or leave a displayed equation out of a detected abstract. For nonstandard layouts or inline visuals give a one-based inclusive `lines` pair and a `confirmed` explanation of how you verified that this is the complete unit. Use separate, non-overlapping ranges. A rendered figure must be a frozen visual file. Confirm its identity and page manually. Supply a caption from the main file with its own range when needed. The examples below are fictional.
+Alongside `story.json`, prepare `advance.json`. Before collecting answers, record the most defensible account, its uncertainties and the supporting main-text block IDs. Verify the following against the rendered opening.
+
+- Copy the complete title line with its Markdown. Copy the full abstract body without its heading. Keep nested subheadings, validation results, limitations, paragraph breaks, listings and complete equations with their delimiters. Stop at the next peer or higher heading or a standalone `<!-- END-ABSTRACT -->`. An opening Summary can serve as an abstract. A closing Summary belongs to the body.
+- For Figure 1 supply a frozen `--evidence` visual ID and the original caption when present. Check the file and page manually. For an inline table or diagram use `text` with the complete visual and its caption. A legend alone cannot substitute for the figure.
+- For inline visuals and nonstandard layouts include one-based inclusive `lines` and explain the check in `confirmed`. Use separate, non-overlapping ranges. A confirmed range cannot change the boundaries of a recognised abstract. Withhold paths, source notes and unrelated pages from readers. The worked examples are fictional.
 
 ~~~json
 {
@@ -57,33 +61,39 @@ For `whole_read` jobs, first save the open-ended account, then collect the four 
 }
 ~~~
 
-Use `memory` in `unclear` for a material recall gap. Neither surprise nor personal adoption is compulsory. An accurate reason for taking no action is a valid answer. These are prompted follow-ups. Judge what the reader could infer from the paper. Do not infer long-term retention or test outside knowledge of the literature.
+Use `memory` in `unclear` for a material recall gap. Store answers under `recall` only. The assessor supplies the grade for `memory`. Neither surprise nor personal adoption is compulsory. An accurate reason for taking no action is a valid answer. These are prompted follow-ups. Judge what the reader could infer from the paper. Do not infer long-term retention or test outside knowledge of the literature.
 
 ## Before structural proposals
 
 For new runs preserve [rival scientific hypotheses](positioning.md) through Wave 8. This hierarchy freezes a provisional interpretation and can be superseded with reasons. At the end of Wave 6, reconcile the private hypothesis with the evidence in `hierarchy.json`. Give each role a concrete account, frozen block IDs and a placement rationale. Distinguish the primary contribution from enabling work, empirical findings, demonstrations, applications and supporting evidence. Roles can share evidence. Use `{"absent":"reason"}` wherever a role does not fit. If no central contribution is defensible, state that explicitly and hold the hierarchy. Cite the closest verified alternative or explain the limits of the search. Record any correction to the initial interpretation. Do not force agreement with it.
 
-Cite at least one Wave 5 assignment that performed the literature search (`ms-novelty`). Follow the [literature search guidance](literature.md) to use installed integrations. Identify the question, nearest result, version and source location in the receipt. Additional Wave 5 `ms-peer-review` comparisons may support the assessment. Ingesting external suggestions alone cannot establish priority. A combined seat must save its literature check before opening those suggestions. Exclude compromised checks. If no eligible search is available, set `checks` to an empty list and supply a nonempty `prior_gap` explaining why. A declared gap requires a Wave 8 hold on the hierarchy.
+For each prior-work claim, compare what the closest source established, what this manuscript adds and which inference changes. Follow the [literature record rules](literature.md). Use one stable claim ID from Wave 5 through the Wave 7 register. In `checks` cite eligible Wave 5 jobs, including an independent `ms-novelty` search where available. In `prior_work` give each claim a status, one-based search record references and a reason. The example uses the first inspected passage from a fictional search.
+
+Include every searched claim and each central comparison in `prior_work`. Set `checks` to exactly the jobs credited in those records. A completed `no-match` supports only a statement about the searched scope. An unavailable search leaves a `gap` with `records` set to `[]`. If another reader resolved it, cite the verified record and explain each replacement under `resolutions`, keyed by the original record ID. Ingestion alone and compromised checks cannot establish priority. If no eligible searches remain, use `checks: []`. Include `prior_gap` for a missing eligible novelty search or an unresolved central comparison and hold the hierarchy in Wave 8. Continue unrelated editorial assessments.
 
 ~~~json
 {
   "roles":{
     "central":{"account":"Identify missed fault types under matched conditions.","blocks":["F1.3-3"],"placement":"State the advance in the abstract."},
-    "enabling":{"account":"Paired tests.","blocks":["F1.5-5"],"placement":"Explain pairing before the comparison."},
-    "empirical":{"account":"Intermittent failures escaped.","blocks":["F1.7-7"],"placement":"Retain the exception."},
+    "enabling":{"account":"Both tests ran on the same machines.","blocks":["F1.3-3"],"placement":"Explain pairing before the comparison."},
+    "empirical":{"account":"Intermittent failures escaped.","blocks":["F1.3-3"],"placement":"Retain the exception."},
     "demonstration":{"absent":"No separate demonstration."},
     "application":{"absent":"No deployment study."},
     "supporting":{"absent":"No further analyses."}
   },
   "closest":"The earlier pooled comparison identified in the literature audit.",
   "difference":"This analysis separates fault types. Pairing itself is established.",
-  "checks":["W5-0001"],"revision":"Narrow the novelty claim to the diagnostic comparison."
+  "checks":["W5-0001"],
+  "prior_work":{"C1":{"status":"verified","records":["W5-0001:1"],"reason":"The cited analysis pooled fault types."}},
+  "revision":"Narrow the novelty claim to the diagnostic comparison."
 }
 ~~~
 
 ## Wave 7 alternatives
 
-Use the hierarchy to guide [placement](placement.md), [competing arguments](adjudication.md) and `presentation.json`. In schema 7 map each version to its source claims under `abstract_claims`. Give three genuinely different, complete, venue-appropriate abstracts using the same evidence. Lead with the intellectual contribution, the strongest discovery, or the practical problem and solution. The frozen original competes too. Check length and mandatory structure under the actual venue rules. Never fill a numerical quota. Show the most informative example and the limitation that changes its interpretation. Mere changes of emphasis or punctuation cannot distinguish the versions. Reviewers should identify the changed lead or conclusion in their comparison and check meaningful differences in signs, quantities and case-sensitive identifiers.
+Use the hierarchy to guide [placement](placement.md), [competing arguments](adjudication.md) and `presentation.json`. In `role_claims`, map every present role to the IDs of the assertions it actually uses. Each ID must share a cited block and the links must cover every supporting block for that role. Omit absent roles or give them empty lists. Include verbatim assertions and paraphrases. Two claims in one paragraph can have different evidential status. Here a single observation in F1.3-3 supplies the comparison, the pairing and the missed fault. The three roles therefore share C1 from the [sample claim register](adjudication.md#claim-register). If the roles rely on separate findings, link their distinct IDs.
+
+Map each version to its source claims under `abstract_claims`. Give three genuinely different, complete, venue-appropriate abstracts using the same evidence. Lead with the intellectual contribution, the strongest discovery, or the practical problem and solution. The frozen original competes too. Check length and mandatory structure under the actual venue rules. Never fill a numerical quota. Show the most informative example and the limitation that changes its interpretation. Mere changes of emphasis or punctuation cannot distinguish the versions. Reviewers should identify the changed lead or conclusion in their comparison and check meaningful differences in signs, quantities and case-sensitive identifiers.
 
 For each proposed abstract, keep every referenced claim in its list. Where a claim is quoted solely to correct or withdraw it, record a reason under `abstract_corrections` keyed first by version and then by that claim ID. For an illustration use `illustration.corrections` keyed by claim ID. For example, `"abstract_corrections":{"discovery":{"C1":"Withdraws the unsupported extrapolation."}}`. Omit these optional maps when all references are affirmative. Check each exception against the actual wording. A corrective reference cannot support a positive assertion.
 
@@ -92,6 +102,7 @@ Consider an intuitive worked example against the existing figure, another data p
 ~~~json
 {
   "budget":"Illustrative 60-word cap. All three are within it.",
+  "role_claims":{"central":["C1"],"enabling":["C1"],"empirical":["C1"]},
   "abstract_claims":{"contribution":["C1"],"discovery":["C1"],"problem":["C1"]},
   "abstracts":{
     "contribution":"We compare fault tests by pairing readings on each machine and distinguishing fault types. The faster test missed intermittent failures. Its negative result therefore cannot exclude these faults in the tested machines.",
@@ -123,6 +134,8 @@ Omit `original` only when unavailable. Never endorse an inaccurate version. For 
 
 After all neutral readings, assess the assigned targets with `verdict` and `reason`. For `advance:<ID>` assess the five answers and `memory`. For `opening:<ID>` assess the exact questions for that stage. Use the [same grades and repair fields](comprehension.md) as for whole-paper readings. Assess the meaning in context. A reader who remembers a number but misses the intellectual advance has a material gap. A misleading promise, missed mechanism or unsupported claim is equally important. A title need not explain the entire method. Diagnose whether a difficulty first appears or disappears as context changes.
 
-For `hierarchy` supply `evidence`, `priority`, `comparison` across the four reading levels and `placement`. Audit the original interpretation against primary evidence and the closest prior work. For `illustration` supply `mechanism`, `fidelity` and `comparison` to the strongest alternative. Use `pass` or `hold`. A good diagnosis can recommend changing the text. Keep unresolved issues visible.
+For `hierarchy` supply `evidence`, `priority`, `comparison` across the four reading levels and `placement`. Verify every role against its linked assertions, including paraphrases and limitations. Hold an unsupported mapping. Check the decisive passage and scope of any literature search. On a pass include `priority_scope` of `verified` or `no-match` as specified in [literature](literature.md). An unassessed central comparison requires a hold. For `illustration` supply `mechanism`, `fidelity` and `comparison` to the strongest alternative. Use `pass` or `hold`. A good diagnosis can recommend changing the text. Keep unresolved issues visible.
+
+Report the scientific status of each role separately from how clearly readers understood it. A reader can remember an unsupported result accurately. If a linked claim or prerequisite loses a challenge, show the disputed interpretation and missing evidence in the handover. Never endorse it on the strength of the reading grade. An unrelated hold elsewhere in the paragraph does not by itself invalidate the role.
 
 Report the overall verdict and the distinct opening, whole-paper and contribution results. A complete unprimed reader's material misunderstanding fails the story. Missing or compromised required coverage or a disputed hierarchy precludes a pass. An absent-by-design figure is exempt from the opening test only. Report candidate preferences and illustration judgments separately from the original's verdict. Link `CONTRIBUTION.md` and `COMPREHENSION.md`. On revision repeat the blind tests on the revised text with fresh readers, under the authorised budget. Withhold sign-off if a retest is unavailable.
