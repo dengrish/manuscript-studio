@@ -103,6 +103,44 @@ class TestSectionAndTableCaps(unittest.TestCase):
             self.assertEqual(counts["abstract_words"], 2)
             self.assertEqual(counts["main_body_words"], 2)
 
+    def test_html_entity_author_bylines_precede_opening_abstract(self):
+        for author in (
+            "**Jane Doe**<sup>1</sup> & **John Smith**<sup>1,2,3&#42;</sup>",
+            "**Jane Doe**<sup>1,&dagger;</sup> &amp; **John Q. Smith**<sup>2,&#42;</sup>",
+            "Jane Doe<sup>1,2,\\*</sup>, John Smith<sup>2</sup>",
+        ):
+            text = (
+                "# A title\n"
+                + author
+                + "\n<sup>1</sup>Department of Biology, Example University.\n"
+                + "<sup>&#42;</sup>Correspondence: Jane Doe\n"
+                + "## Abstract\nShort message.\n<!-- END-ABSTRACT -->\n"
+                + "Opening line.\n## Results\nFull message."
+            )
+            scanned = ms.scan_markdown(text)[0]
+            self.assertEqual(ms.opening_abstract(scanned), (5, 6), author)
+            counts = self.check(text)
+            self.assertEqual(counts["abstract_words"], 2, author)
+            self.assertEqual(counts["main_body_words"], 4, author)
+        # Bold corresponding-author headers with leading footnote markers also precede opening abstracts.
+        for corr in (
+            "<sup>&dagger;</sup> **Corresponding author:** Jane Doe",
+            "__Corresponding authors:__ Jane Doe",
+        ):
+            text = (
+                "# A title\nJane Doe\n" + corr
+                + "\n## Abstract\nShort message.\n<!-- END-ABSTRACT -->\nOpening line.\n## Results\nFull message."
+            )
+            self.assertEqual(ms.opening_abstract(ms.scan_markdown(text)[0]), (4, 5), corr)
+        # Non-matching repeated &-separated bylines must fail in linear time without backtracking.
+        self.assertFalse(ms._is_preamble_meta("Jane Doe" + "      &amp; Jane Doe" * 12 + " x"))
+        # Real prose before an Abstract heading must still prevent misclassifying it as opening.
+        prose_before = (
+            "# A title\nThis opening paragraph reports our primary finding.\n"
+            "## Abstract\nLate summary.\n## Results\nFull message."
+        )
+        self.assertIsNone(ms.opening_abstract(ms.scan_markdown(prose_before)[0]))
+
     def test_subordinate_headings_and_explicit_boundaries(self):
         text = ("# Abstract\nOne finding.\n## Validation\nThe effect vanished.\n"
                 "```\n<!-- END-ABSTRACT -->\n```\n"

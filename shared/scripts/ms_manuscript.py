@@ -421,8 +421,9 @@ def section_label(ln: MdLine, link_refs: set[str] | None = None) -> str:
 
 
 def _is_preamble_meta(p: str) -> bool:
-    if re.match(r"^(?:(?:\*\*|__)(?:Authors?|Affiliations?|Correspondence|Keywords)\b|"
-                r"(?:Authors?|Affiliations?|Correspondence|Corresponding author|Keywords)\s*:)", p, re.I):
+    p = html.unescape(p).replace("\u00a0", " ").strip()
+    if re.match(r"^(?:(?:\\?[*]|[†‡§])*\s*)?(?:(?:\*\*|__)(?:Authors?|Affiliations?|Correspondence|Corresponding authors?|Keywords)\b|"
+                r"(?:Authors?|Affiliations?|Correspondence|Corresponding authors?|Keywords)\s*:)", p, re.I):
         return True
     w = _count_words(p)
     if w <= 30:
@@ -437,8 +438,8 @@ def _is_preamble_meta(p: str) -> bool:
         ):
             return True
         if not re.search(r"[.!?]\s*$", p):
-            _aname = r"[*_]*[A-Z][A-Za-z'’-]+(?:\s+[A-Z]\.?)*\s+[A-Z][A-Za-z'’-]+(?:[*_\d^†‡]|,\d)*"
-            if re.fullmatch(rf"{_aname}(?:\s*(?:,\s*and\s+|,\s*|\s+and\s+|\s*&\s*){_aname})*", p):
+            _aname = r"[*_]*[A-Z][A-Za-z'’-]+(?:\s+[A-Z]\.?)*\s+[A-Z][A-Za-z'’-]+(?:\\?[*]|[_^\d†‡§]|,\s*(?:\\?[*]|[\d†‡§]))*"
+            if re.fullmatch(rf"{_aname}(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s*&\s*){_aname})*", p):
                 return True
     return False
 

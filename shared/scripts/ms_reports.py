@@ -2253,7 +2253,7 @@ def _archive_local(args: argparse.Namespace, folder: Path) -> dict:
         return result
     if (reviewed or comparison) and review_report_dir(folder) != folder:
         raise ValueError("This review is already archived. Use a fresh run.")
-    record["check_version"] = "0.25.0"
+    record["check_version"] = "0.25.1"
     if "sources_verified" in record:
         result["sources_verified"] = record["sources_verified"]
     if record.get("historical_only"):

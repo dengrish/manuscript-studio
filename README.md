@@ -6,11 +6,15 @@
 
 **Modular scientific manuscript review, analysis, and synthesis plugin for Markdown manuscripts — compatible with Google Antigravity, Claude Code, and OpenAI Codex.**
 
-## Manuscript Studio 0.25.0
+## Manuscript Studio 0.25.1
 
 `/ms-studio` and `/ms-review` use the same deep review. Choose the **number of distinct review workers**. If you omit it, Studio asks before dispatching anyone. Independent adjudicators count toward that total. The host manages actual agents. The coordinator and any later writing or release work are accounted for separately. A run can be read-only or proceed to a gated revision.
 
 Start with the author decision brief in `deep/SUMMARY.md`. It names the proposed paper, strongest rival, up to five verified changes, decisive test and unresolved risks. The same [claim register](shared/references/adjudication.md) supports competing theses, sections, abstracts, placements and the final audit. A refuted premise also retires the conclusions that depend on it.
+
+### What changed in 0.25.1
+
+- **Recognise HTML entities and escaped footnote markers in author bylines.** `_is_preamble_meta()` now unescapes HTML entities (such as `&#42;`, `&dagger;`, and `&amp;`) and accepts comma-separated or escaped footnote markers so opening abstracts after rich-Markdown author/correspondence headers are detected accurately across preflight, clarity, and contribution gates.
 
 ### What changed in 0.25.0
 
